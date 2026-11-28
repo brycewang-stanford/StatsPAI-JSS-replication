@@ -31,6 +31,7 @@ studies with binary data." *American Journal of Epidemiology*, 159(7),
 from __future__ import annotations
 
 import inspect as _inspect
+import warnings
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -169,6 +170,11 @@ def _z_crit(alpha: float) -> float:
     return float(stats.norm.ppf(1 - alpha_float / 2))
 
 
+def _ci_label(level: float) -> str:
+    """'95% CI' style label for a confidence level in (0, 1)."""
+    return f"{100 * level:g}% CI"
+
+
 # --------------------------------------------------------------------------- #
 #  Result dataclasses
 # --------------------------------------------------------------------------- #
@@ -187,13 +193,24 @@ class OR2x2Result(ResultProtocolMixin):
     c: float
     d: float
     method: str
+    # Conditional maximum-likelihood OR (the estimate R ``fisher.test``
+    # reports); set for ``method="exact"`` only.
+    conditional_mle: Optional[float] = None
+
+    # Confidence level of ``ci`` (1 - alpha), used for the summary label.
+    level: float = 0.95
 
     def summary(self) -> str:
         lo, hi = self.ci
-        return (
+        text = (
             f"Odds Ratio ({self.method})\n"
-            f"  OR = {self.estimate:.4f}   95% CI [{lo:.4f}, {hi:.4f}]   "
+            f"  OR = {self.estimate:.4f}"
+            f"   {_ci_label(self.level)} [{lo:.4f}, {hi:.4f}]   "
             f"p = {self.p_value:.4g}\n"
+        )
+        if self.conditional_mle is not None:
+            text += f"  conditional MLE = {self.conditional_mle:.4f}\n"
+        return text + (
             f"  2x2 table: [[{self.a:.0f}, {self.b:.0f}], "
             f"[{self.c:.0f}, {self.d:.0f}]]"
         )
@@ -211,11 +228,15 @@ class RR2x2Result(ResultProtocolMixin):
     risk_unexposed: float
     method: str
 
+    # Confidence level of ``ci`` (1 - alpha), used for the summary label.
+    level: float = 0.95
+
     def summary(self) -> str:
         lo, hi = self.ci
         return (
             f"Relative Risk ({self.method})\n"
-            f"  RR = {self.estimate:.4f}   95% CI [{lo:.4f}, {hi:.4f}]   "
+            f"  RR = {self.estimate:.4f}"
+            f"   {_ci_label(self.level)} [{lo:.4f}, {hi:.4f}]   "
             f"p = {self.p_value:.4g}\n"
             f"  Risk (exposed)   = {self.risk_exposed:.4f}\n"
             f"  Risk (unexposed) = {self.risk_unexposed:.4f}"
@@ -234,11 +255,15 @@ class RD2x2Result(ResultProtocolMixin):
     risk_unexposed: float
     method: str
 
+    # Confidence level of ``ci`` (1 - alpha), used for the summary label.
+    level: float = 0.95
+
     def summary(self) -> str:
         lo, hi = self.ci
         return (
             f"Risk Difference ({self.method})\n"
-            f"  RD = {self.estimate:+.4f}   95% CI [{lo:+.4f}, {hi:+.4f}]   "
+            f"  RD = {self.estimate:+.4f}"
+            f"   {_ci_label(self.level)} [{lo:+.4f}, {hi:+.4f}]   "
             f"p = {self.p_value:.4g}"
         )
 
@@ -254,12 +279,16 @@ class ARResult(ResultProtocolMixin):
     prevalence_exposed: float
     rr: float
 
+    # Confidence level of ``ci`` (1 - alpha), used for the summary label.
+    level: float = 0.95
+
     def summary(self) -> str:
         lo, hi = self.paf_ci
         return (
             "Attributable Risk\n"
             f"  AF (exposed) = {self.ar_exposed:.4f}\n"
-            f"  PAF (Levin)  = {self.paf:.4f}   95% CI [{lo:.4f}, {hi:.4f}]\n"
+            f"  PAF (Levin)  = {self.paf:.4f}"
+            f"   {_ci_label(self.level)} [{lo:.4f}, {hi:.4f}]\n"
             f"  Prevalence exposed = {self.prevalence_exposed:.4f}\n"
             f"  RR = {self.rr:.4f}"
         )
@@ -280,11 +309,15 @@ class IRRResult(ResultProtocolMixin):
     pt_unexposed: float
     method: str
 
+    # Confidence level of ``ci`` (1 - alpha), used for the summary label.
+    level: float = 0.95
+
     def summary(self) -> str:
         lo, hi = self.ci
         return (
             f"Incidence Rate Ratio ({self.method})\n"
-            f"  IRR = {self.estimate:.4f}   95% CI [{lo:.4f}, {hi:.4f}]   "
+            f"  IRR = {self.estimate:.4f}"
+            f"   {_ci_label(self.level)} [{lo:.4f}, {hi:.4f}]   "
             f"p = {self.p_value:.4g}\n"
             f"  Rate (exposed)   = {self.rate_exposed:.6f}  "
             f"({self.events_exposed:.0f}/{self.pt_exposed:.1f} person-time)\n"
@@ -296,15 +329,45 @@ class IRRResult(ResultProtocolMixin):
 
 @dataclass
 class NNTResult(ResultProtocolMixin):
+    """Number needed to treat (benefit) or harm.
+
+    ``estimate`` is ``1 / |RD|`` and ``ci`` the interval for that
+    magnitude. ``ci_signed`` holds the reciprocals ``1 / RD`` of the
+    risk-difference limits in ascending order (what R ``epiR`` reports).
+    When the risk-difference interval contains zero, ``ci_disjoint`` is
+    True: the compatible NNTs are ``1 / |L|`` or more on the benefit side
+    and ``1 / U`` or more on the harm side (Altman's "NNTB x to infinity
+    to NNTH y"), ``ci_signed`` holds ``(1/L, 1/U)`` and ``ci`` is
+    ``(1 / max(|L|, U), inf)``.
+    """
+
     estimate: float
     ci: tuple[float, float]
     risk_difference: float
+    ci_signed: tuple[float, float] = (float("nan"), float("nan"))
+    ci_disjoint: bool = False
+
+    # Confidence level of ``ci`` (1 - alpha), used for the summary label.
+    level: float = 0.95
 
     def summary(self) -> str:
         lo, hi = self.ci
         # NNT is reported as NNT-Benefit or NNT-Harm; RD sign drives it.
+        # Negative RD (lower risk in the exposed / treated row) is benefit.
         tag = "NNT Benefit" if self.risk_difference < 0 else "NNT Harm"
-        return f"{tag}\n" f"  NNT = {self.estimate:.2f}   95% CI [{lo:.2f}, {hi:.2f}]"
+        head = f"{tag}\n  NNT = {self.estimate:.2f}"
+        if not self.ci_disjoint:
+            return head + f"   {_ci_label(self.level)} [{lo:.2f}, {hi:.2f}]"
+        s_lo, s_hi = self.ci_signed
+        # s_lo = 1/L <= 0 (benefit side), s_hi = 1/U >= 0 (harm side).
+        sides = [("NNTB", abs(s_lo)), ("NNTH", abs(s_hi))]
+        if self.risk_difference > 0:
+            sides.reverse()
+        (t1, v1), (t2, v2) = sides
+        return head + (
+            f"   {_ci_label(self.level)} {t1} {v1:.2f} to infinity to {t2} {v2:.2f}"
+            "  (risk-difference interval includes 0)"
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -320,6 +383,7 @@ def odds_ratio(
     *,
     method: str = "woolf",
     alpha: float = 0.05,
+    correction: Optional[str] = None,
 ) -> OR2x2Result:
     """Odds ratio from a 2x2 table.
 
@@ -334,15 +398,41 @@ def odds_ratio(
     a, b, c, d : float
         Cell counts, or pass a 2x2 array-like as ``a``.
     method : {"woolf", "exact"}, default "woolf"
-        Confidence-interval method.  "woolf" uses the asymptotic
-        log-OR standard error; "exact" uses the Fisher-style
-        conditional non-central hypergeometric CI (via
-        :func:`scipy.stats.fisher_exact`).
+        Inference method.  "woolf" uses the asymptotic log-OR standard
+        error and the Wald test; "exact" uses the exact conditional
+        (noncentral hypergeometric) interval and Fisher's exact test.
+        The point estimate ``estimate`` is the sample OR ``ad / (bc)``
+        under both methods, as Stata ``cc`` / ``cci``.
     alpha : float, default 0.05
+    correction : {None, "haldane"}, default None
+        Only used by ``method="woolf"``. ``None``: with a zero cell the
+        estimate is the plain ratio (0 or ``inf``; NaN for 0/0) and the
+        Woolf interval and Wald p-value are NaN, with a warning, as Stata
+        ``cci, woolf`` reports no interval there. ``"haldane"``: add 0.5
+        to every cell when any cell is zero and report that ratio and its
+        finite interval.
+
+        .. versionchanged:: 1.42
+           The Haldane correction used to be applied by default, so a
+           zero cell moved the point estimate (``0, 10, 5, 20`` gave
+           0.1774 instead of 0).
 
     Returns
     -------
     OR2x2Result
+        With ``method="exact"``, ``conditional_mle`` also holds the
+        conditional maximum-likelihood OR, the estimate R
+        ``fisher.test`` reports and the one the exact interval is built
+        around.
+
+    Notes
+    -----
+    The exact limits solve the two tail equations of the noncentral
+    hypergeometric distribution to machine precision. R ``fisher.test``
+    and Stata ``cci, exact`` solve the same equations with looser root
+    finders, so their limits differ from these in the fourth or fifth
+    significant digit (R up to 1.2e-3 relative, Stata up to 2.2e-4 on the
+    tables in the tests); R's conditional MLE differs by about 1e-5.
 
     Examples
     --------
@@ -362,12 +452,53 @@ def odds_ratio(
             diagnostics={"method": method},
         )
 
-    # Haldane correction for log-OR SE path.
+    if correction not in (None, "haldane"):
+        raise MethodIncompatibility(
+            f"correction must be None or 'haldane', got {correction!r}.",
+            recovery_hint="Omit correction= for the plain ratio (Stata cci) or "
+            "pass correction='haldane' to add 0.5 to every cell when one is "
+            "zero.",
+            diagnostics={"correction": correction},
+        )
+    has_zero = min(a, b, c, d) == 0
+    if method == "woolf" and correction is None and has_zero:
+        # Plain ratio, as Stata cci: log OR is infinite, so there is no
+        # Woolf interval or Wald test.
+        num, den = a * d, b * c
+        if den > 0:
+            or_plain = num / den
+        else:
+            or_plain = float("inf") if num > 0 else float("nan")
+        warnings.warn(
+            "odds_ratio: no Woolf interval or Wald p-value with a zero cell "
+            f"({a:g}, {b:g}, {c:g}, {d:g}); ci and p_value are NaN. Pass "
+            "correction='haldane' for the continuity-corrected ratio and "
+            "interval, or method='exact'.",
+            UserWarning,
+            stacklevel=2,
+        )
+        nan = float("nan")
+        return OR2x2Result(
+            estimate=float(or_plain),
+            se_log=nan,
+            ci=(nan, nan),
+            p_value=nan,
+            a=a,
+            b=b,
+            c=c,
+            d=d,
+            method=method,
+            level=1 - alpha,
+        )
+
+    # Haldane correction for the log-OR SE (the exact path's Woolf fallback
+    # and the reported se_log need a finite value).
     a_c, b_c, c_c, d_c = _haldane_correction(a, b, c, d)
     or_point = (a_c * d_c) / (b_c * c_c)
     log_or = np.log(or_point)
     se_log = float(np.sqrt(1 / a_c + 1 / b_c + 1 / c_c + 1 / d_c))
 
+    cmle: Optional[float] = None
     if method == "woolf":
         z = _z_crit(alpha)
         ci = (float(np.exp(log_or - z * se_log)), float(np.exp(log_or + z * se_log)))
@@ -375,7 +506,8 @@ def odds_ratio(
         z_stat = log_or / se_log if se_log > 0 else 0.0
         p = float(2 * stats.norm.sf(abs(z_stat)))
     else:
-        # Fisher's exact returns an unconditional MLE OR and p-value.
+        # Fisher's exact returns the sample (unconditional MLE) OR and the
+        # exact p-value.
         table = np.array([[a, b], [c, d]], dtype=int)
         try:
             res = stats.fisher_exact(table, alternative="two-sided")
@@ -393,6 +525,7 @@ def odds_ratio(
                 obj = _scipy_or(table, kind="conditional")
                 ci_lo, ci_hi = obj.confidence_interval(confidence_level=1 - alpha)
                 ci = (float(ci_lo), float(ci_hi))
+                cmle = float(obj.statistic)
                 or_point = or_exact
             except Exception as exc:
                 from ..core._fallback import warn_fallback
@@ -427,6 +560,8 @@ def odds_ratio(
         c=c,
         d=d,
         method=method,
+        conditional_mle=cmle,
+        level=1 - alpha,
     )
     try:
         from ..output._lineage import attach_provenance as _attach_prov
@@ -434,7 +569,7 @@ def odds_ratio(
         _attach_prov(
             _result,
             function="sp.epi.odds_ratio",
-            params={"method": method, "alpha": alpha},
+            params={"method": method, "alpha": alpha, "correction": correction},
             data=None,
             overwrite=False,
         )
@@ -455,10 +590,29 @@ def relative_risk(
     d: Optional[float] = None,
     *,
     alpha: float = 0.05,
+    correction: Optional[str] = None,
 ) -> RR2x2Result:
     """Relative risk (risk ratio) with Katz log-RR confidence interval.
 
-    Uses the Haldane correction when any cell is zero.
+    Parameters
+    ----------
+    a, b, c, d : float
+        Cell counts (exposed cases, exposed non-cases, unexposed cases,
+        unexposed non-cases), or pass a 2x2 array-like as ``a``.
+    alpha : float, default 0.05
+    correction : {None, "haldane"}, default None
+        ``None``: the plain ratio ``(a / (a + b)) / (c / (c + d))``, as
+        Stata ``cs`` / ``csi``. A zero ``a`` gives 0 and a zero ``c`` gives
+        ``inf``; the Katz interval and the Wald p-value need ``a > 0`` and
+        ``c > 0`` and are NaN otherwise, with a warning (Stata reports no
+        interval there either). ``"haldane"``: add 0.5 to every cell when
+        any cell is zero (Haldane-Anscombe) and report that ratio and its
+        finite interval.
+
+        .. versionchanged:: 1.42
+           The Haldane correction used to be applied by default, so a
+           zero cell moved the point estimate (``0, 80, 20, 80`` gave
+           0.0301 instead of 0).
 
     Examples
     --------
@@ -479,7 +633,45 @@ def relative_risk(
             diagnostics={"n_exposed": n1, "n_unexposed": n0},
         )
 
-    a_c, b_c, c_c, d_c = _haldane_correction(a, b, c, d)
+    if correction not in (None, "haldane"):
+        raise MethodIncompatibility(
+            f"correction must be None or 'haldane', got {correction!r}.",
+            recovery_hint="Omit correction= for the plain ratio (Stata cs) or "
+            "pass correction='haldane' to add 0.5 to every cell when one is "
+            "zero.",
+            diagnostics={"correction": correction},
+        )
+    z = _z_crit(alpha)
+    if correction is None and (a == 0 or c == 0):
+        # Plain ratio, as Stata cs: 0 when a = 0, inf when c = 0 (Stata
+        # prints '.'). log RR is infinite, so there is no Katz interval.
+        rr = 0.0 if a == 0 and c > 0 else (float("inf") if a > 0 else float("nan"))
+        warnings.warn(
+            "relative_risk: no Katz interval or Wald p-value with a zero "
+            f"case count (a={a:g}, c={c:g}); ci and p_value are NaN. Pass "
+            "correction='haldane' for the continuity-corrected ratio and "
+            "interval.",
+            UserWarning,
+            stacklevel=2,
+        )
+        nan = float("nan")
+        return RR2x2Result(
+            estimate=float(rr),
+            se_log=nan,
+            ci=(nan, nan),
+            p_value=nan,
+            risk_exposed=float(a / n1),
+            risk_unexposed=float(c / n0),
+            method="katz-log",
+            level=1 - alpha,
+        )
+
+    if correction == "haldane":
+        a_c, b_c, c_c, d_c = _haldane_correction(a, b, c, d)
+    else:
+        # A zero b or d leaves the ratio and the Katz variance finite; Stata
+        # cs reports both on the raw counts.
+        a_c, b_c, c_c, d_c = a, b, c, d
     p1 = a_c / (a_c + b_c)
     p0 = c_c / (c_c + d_c)
     rr = p1 / p0
@@ -491,7 +683,6 @@ def relative_risk(
     se_log = float(
         np.sqrt(1.0 / a_c - 1.0 / (a_c + b_c) + 1.0 / c_c - 1.0 / (c_c + d_c))
     )
-    z = _z_crit(alpha)
     log_rr = np.log(rr)
     ci = (float(np.exp(log_rr - z * se_log)), float(np.exp(log_rr + z * se_log)))
     z_stat = log_rr / se_log if se_log > 0 else 0.0
@@ -505,6 +696,7 @@ def relative_risk(
         risk_exposed=float(a / n1),
         risk_unexposed=float(c / n0),
         method="katz-log",
+        level=1 - alpha,
     )
 
 
@@ -535,6 +727,7 @@ def prevalence_ratio(*args: Any, **kwargs: Any) -> RR2x2Result:
         risk_exposed=result.risk_exposed,
         risk_unexposed=result.risk_unexposed,
         method="prevalence-ratio",
+        level=result.level,
     )
 
 
@@ -632,6 +825,7 @@ def risk_difference(
         risk_exposed=float(p1),
         risk_unexposed=float(p0),
         method=method,
+        level=1 - alpha,
     )
 
 
@@ -647,15 +841,46 @@ def attributable_risk(
     d: Optional[float] = None,
     *,
     alpha: float = 0.05,
+    prevalence: str = "estimated",
 ) -> ARResult:
     """Attributable fractions in exposed + in population (Levin 1953).
 
-    Computes:
+    Computes, from the raw counts:
       - AF_exposed = (RR - 1) / RR
-      - PAF = P_e * (RR - 1) / [1 + P_e * (RR - 1)]
+      - PAF = P_e * (RR - 1) / [1 + P_e * (RR - 1)] = (R - R_0) / R
 
-    where P_e is prevalence of exposure.  CI for PAF uses the delta
-    method on log(1 - PAF).
+    where P_e is the proportion exposed, R the overall risk and R_0 the
+    risk among the unexposed (Stata ``cs`` / ``csi``).
+
+    The PAF interval is the delta method on ``log(1 - PAF)``, where
+    ``1 - PAF = R_0 / R``. ``prevalence`` says whether the exposure
+    prevalence ``P_e = (a + b) / N`` is an estimate or a design constant:
+
+    * ``"estimated"`` (default): the table is one random sample (a
+      cross-sectional survey, or a cohort enrolled without regard to
+      exposure), so ``P_e`` is estimated from it and its sampling error
+      enters the interval. The variance is the multinomial delta method
+      on the four cells. This is Stata ``punaf, vce(unconditional)``
+      after ``glm y x, family(binomial) link(log) vce(robust)`` except for
+      the robust ``N / (N - 1)`` factor, which is left out here.
+    * ``"fixed"``: the exposure groups were sampled separately with sizes
+      fixed by design and ``P_e`` is known. The variance is the Katz
+      variance of ``log RR`` scaled by ``d log(1 - PAF) / d log RR``, as
+      Stata ``punaf`` with the default conditional ``margins`` variance.
+
+    Under random sampling the ``"fixed"`` interval is too narrow when the
+    outcome is common: with ``P_e = 0.3``, ``R_0 = 0.45``, ``RR = 2`` and
+    ``N = 400`` it covered 91.4% in a simulation against 94.7% for
+    ``"estimated"``.
+
+    The interval needs events in both exposure groups. With ``a = 0`` or
+    ``c = 0`` the point estimates are still the plug-in values (``PAF = 1``
+    when no unexposed case occurred) but ``paf_ci`` is ``(nan, nan)`` with
+    a warning; Stata ``cs`` reports no interval there either.
+
+    .. versionchanged:: 1.42
+       ``prevalence="estimated"`` is the default; the interval used to
+       hold ``P_e`` fixed in every case (``"fixed"`` keeps it).
 
     Examples
     --------
@@ -667,28 +892,81 @@ def attributable_risk(
     (0.3333, 0.5)
     """
     a, b, c, d = _coerce_2x2(a, b, c, d)
-    rr_res = relative_risk(a, b, c, d, alpha=alpha)
-    rr = rr_res.estimate
+    z = _z_crit(alpha)
+    if prevalence not in ("estimated", "fixed"):
+        raise MethodIncompatibility(
+            f"prevalence must be 'estimated' or 'fixed', got {prevalence!r}.",
+            recovery_hint="Use 'estimated' when the table is one random "
+            "sample and 'fixed' when the exposure groups were sampled "
+            "separately with fixed sizes.",
+            diagnostics={"prevalence": prevalence},
+        )
+    n1 = a + b
+    n0 = c + d
+    if n1 == 0 or n0 == 0:
+        raise DataInsufficient(
+            "Empty exposure row in 2x2 table.",
+            recovery_hint=("Each exposure row must contain at least one observation."),
+            diagnostics={"n_exposed": n1, "n_unexposed": n0},
+        )
+    if a + c == 0:
+        raise DataInsufficient(
+            "No case in the 2x2 table: attributable fractions are undefined.",
+            recovery_hint=(
+                "Attributable fractions need at least one case (a + c > 0)."
+            ),
+            diagnostics={"a": a, "c": c},
+        )
     n_total = a + b + c + d
-    p_exposed = (a + b) / n_total if n_total > 0 else 0.0
-    af_exposed = (rr - 1) / rr if rr > 0 else np.nan
-    numer = p_exposed * (rr - 1)
-    paf = numer / (1 + numer) if (1 + numer) > 0 else np.nan
+    p_exposed = (a + b) / n_total
+    # Plug-in values on the raw counts. Until 1.40.2 a zero anywhere in the
+    # table moved the point estimates to the Haldane-corrected RR (10, 0, 5,
+    # 5 gave PAF 0.3125 for the true 1/3).
+    if c > 0:
+        rr = (a / n1) / (c / n0)
+        af_exposed = (rr - 1) / rr if rr > 0 else float("-inf")
+        numer = p_exposed * (rr - 1)
+        paf = numer / (1 + numer)
+    else:
+        # No unexposed case: RR is infinite and every case is attributable.
+        rr = float("inf")
+        af_exposed = 1.0
+        numer = float("inf")
+        paf = 1.0
 
-    # Delta-method CI on log(1 - PAF) via log(RR) variance (Greenland 2001)
-    # 1 - PAF = 1 / (1 + P_e*(RR-1))
-    # var[log(1 - PAF)] approximated via var[log(RR)] times the
-    # squared derivative of log(1 - PAF) with respect to log(RR).
-    if rr > 0 and paf < 1:
+    if a > 0 and c > 0:
+        if prevalence == "fixed":
+            # Delta method on log(1 - PAF) via the Katz var(log RR):
+            # 1 - PAF = 1 / (1 + P_e (RR - 1)),
+            # d log(1 - PAF) / d log RR = -P_e RR / (1 + P_e (RR - 1)).
+            se_log_rr = float(np.sqrt(1.0 / a - 1.0 / n1 + 1.0 / c - 1.0 / n0))
+            d_deriv = -p_exposed * rr / (1 + numer)
+            se_lnq = abs(d_deriv) * se_log_rr
+        else:
+            # Multinomial delta method on log(1 - PAF) = log c - log(c + d)
+            # - log(a + c) + log N. The gradient g sums to zero against the
+            # counts (the function is scale free), so the variance is
+            # sum_i g_i^2 n_i.
+            g = np.array(
+                [
+                    -1.0 / (a + c) + 1.0 / n_total,
+                    1.0 / n_total,
+                    1.0 / c - 1.0 / n0 - 1.0 / (a + c) + 1.0 / n_total,
+                    -1.0 / n0 + 1.0 / n_total,
+                ]
+            )
+            se_lnq = float(np.sqrt(np.sum(g**2 * np.array([a, b, c, d]))))
         one_minus_paf = 1 - paf
-        # d(log(1-PAF))/d(logRR) = -P_e * RR / (1 + P_e*(RR-1))
-        d_deriv = -p_exposed * rr / (1 + numer)
-        se_lnq = abs(d_deriv) * rr_res.se_log
-        z = _z_crit(alpha)
         lo = 1 - np.exp(np.log(one_minus_paf) + z * se_lnq)
         hi = 1 - np.exp(np.log(one_minus_paf) - z * se_lnq)
         paf_ci = (float(lo), float(hi))
     else:
+        warnings.warn(
+            "attributable_risk: no interval for the PAF without events in "
+            f"both exposure groups (a={a:g}, c={c:g}); paf_ci is (nan, nan).",
+            UserWarning,
+            stacklevel=2,
+        )
         paf_ci = (float("nan"), float("nan"))
 
     return ARResult(
@@ -697,6 +975,7 @@ def attributable_risk(
         paf_ci=paf_ci,
         prevalence_exposed=float(p_exposed),
         rr=float(rr),
+        level=1 - alpha,
     )
 
 
@@ -724,8 +1003,11 @@ def incidence_rate_ratio(
         Person-time at risk in each group (any time unit, as long as
         consistent).
     method : {"exact", "wald"}
-        "exact" uses the F-distribution-based Poisson CI (Breslow-Day);
-        "wald" uses log-rate SE.
+        "exact": the exact conditional (Clopper-Pearson) interval and the
+        exact conditional binomial test, as R ``poisson.test(c(D1, D0),
+        c(PT1, PT0))``; with non-integer counts the p-value is the Wald one.
+        "wald": ``log IRR +/- z se`` with ``se = sqrt(1/D1 + 1/D0)`` and the
+        Wald test, a zero count replaced by 0.5 in both.
 
     Examples
     --------
@@ -816,6 +1098,7 @@ def incidence_rate_ratio(
             pt_exposed=pt_exposed,
             pt_unexposed=pt_unexposed,
             method=method,
+            level=1 - alpha,
         )
 
     irr = rate1 / rate0 if rate0 > 0 else np.inf
@@ -824,10 +1107,18 @@ def incidence_rate_ratio(
     e0 = max(events_unexposed, 0.5)
     se_log = float(np.sqrt(1 / e1 + 1 / e0))
 
+    # The Wald log-IRR on the same 0.5-floored counts as its SE. With both
+    # counts positive this is log(irr) exactly; with a zero count it stays
+    # finite (until 1.40.2 a zero count gave log(inf) or log(0): p = 0 for
+    # 3 vs 0 events and p = 1 for 0 vs 3).
+    log_irr_w = float(np.log((e1 / pt_exposed) / (e0 / pt_unexposed)))
+
     if method == "wald":
         z = _z_crit(alpha)
-        log_irr = np.log(irr) if irr > 0 else np.nan
-        ci = (float(np.exp(log_irr - z * se_log)), float(np.exp(log_irr + z * se_log)))
+        ci = (
+            float(np.exp(log_irr_w - z * se_log)),
+            float(np.exp(log_irr_w + z * se_log)),
+        )
     else:
         # Conditional on total events, D1 ~ Binomial(D, pi) where
         # pi = (lambda1 * PT1) / (lambda1*PT1 + lambda0*PT0)
@@ -854,10 +1145,26 @@ def incidence_rate_ratio(
             hi_irr = (hi_pi / (1 - hi_pi)) * ratio if hi_pi < 1 else np.inf
             ci = (float(lo_irr), float(hi_irr))
 
-    # Two-sided Wald p-value on log-IRR
-    log_irr = np.log(irr) if irr > 0 else 0.0
-    z_stat = log_irr / se_log if se_log > 0 else 0.0
-    p = float(2 * stats.norm.sf(abs(z_stat)))
+    integer_counts = (
+        float(events_exposed).is_integer() and float(events_unexposed).is_integer()
+    )
+    if method == "exact" and integer_counts:
+        # Exact conditional test, the companion of the exact interval:
+        # D1 ~ Binomial(D1 + D0, PT1 / (PT1 + PT0)) under IRR = 1, two-sided
+        # as R poisson.test(c(D1, D0), c(PT1, PT0)). Until 1.40.2 the exact
+        # method reported the Wald p-value.
+        p = float(
+            stats.binomtest(
+                int(events_exposed),
+                int(events_exposed + events_unexposed),
+                pt_exposed / (pt_exposed + pt_unexposed),
+            ).pvalue
+        )
+    else:
+        # Two-sided Wald p-value on log-IRR (non-integer counts have no
+        # exact binomial test)
+        z_stat = log_irr_w / se_log if se_log > 0 else 0.0
+        p = float(2 * stats.norm.sf(abs(z_stat)))
 
     return IRRResult(
         estimate=float(irr),
@@ -870,6 +1177,7 @@ def incidence_rate_ratio(
         pt_exposed=float(pt_exposed),
         pt_unexposed=float(pt_unexposed),
         method=method,
+        level=1 - alpha,
     )
 
 
@@ -892,6 +1200,14 @@ def number_needed_to_treat(
     negative RD -> NNT-Benefit (treatment reduces risk);
     positive RD -> NNT-Harm.
 
+    When the RD interval ``(L, U)`` excludes zero, ``ci`` is
+    ``(1/|U|, 1/|L|)`` sorted, matching R ``epiR::epi.2by2``. When it
+    includes zero the set of compatible NNTs is disjoint: ``1/|L|`` or more
+    on one side and ``1/U`` or more on the other, reported by Altman
+    (1998) as "NNTB 1/|L| to infinity to NNTH 1/U". ``ci_disjoint`` is then
+    True, ``ci_signed`` is ``(1/L, 1/U)`` (epiR's pair) and ``ci`` is the
+    interval for the magnitude, ``(1 / max(|L|, U), inf)``.
+
     Examples
     --------
     >>> import statspai as sp
@@ -900,32 +1216,50 @@ def number_needed_to_treat(
     5.0
     >>> round(res.risk_difference, 3)  # treated arm has lower risk
     -0.2
+
+    References
+    ----------
+    Altman, D. G. (1998). Confidence intervals for the number needed to
+    treat. BMJ 317(7168), 1309-1312. doi:10.1136/bmj.317.7168.1309
     """
     rd_res = risk_difference(a, b, c, d, alpha=alpha, method="wald")
     rd = rd_res.estimate
-    if abs(rd) < 1e-12:
-        return NNTResult(
-            estimate=float("inf"),
-            ci=(float("inf"), float("inf")),
-            risk_difference=float(rd),
-        )
+    lo, hi = (float(v) for v in rd_res.ci)
 
-    # If CI crosses zero, NNT CI is a union of two half-lines.  Report
-    # as (infinity, finite) with a signal via the result summary.
-    lo, hi = rd_res.ci
-    nnt = 1 / abs(rd)
-    if lo < 0 < hi:
-        # Spans both benefit and harm
+    def _recip(x: float, side: float) -> float:
+        # 1/x with a limit of exactly zero sent to the infinity on ``side``.
+        if x == 0:
+            return float("inf") if side > 0 else float("-inf")
+        return 1.0 / x
+
+    nnt = 1 / abs(rd) if abs(rd) >= 1e-12 else float("inf")
+    if lo == 0 and hi == 0:
+        # Zero-variance table with RD = 0: no finite NNT is compatible.
         ci = (float("inf"), float("inf"))
+        ci_signed = (float("inf"), float("inf"))
+        disjoint = False
+    elif lo < 0 < hi:
+        # Spans both benefit and harm (Altman 1998): the compatible
+        # |NNT| run from 1/max(|L|, U) to infinity.
+        ci = (1.0 / max(abs(lo), hi), float("inf"))
+        ci_signed = (1.0 / lo, 1.0 / hi)
+        disjoint = True
+    elif hi <= 0:
+        # Benefit side; a limit at exactly 0 means NNT up to infinity
+        # (until 1.40.2 it raised ZeroDivisionError).
+        ci_signed = (_recip(hi, -1.0), _recip(lo, -1.0))
+        ci = (abs(ci_signed[1]), abs(ci_signed[0]))
+        disjoint = False
     else:
-        # NNT is 1/|RD|.  The CI bound *closer to zero* on the RD
-        # scale gives the *larger* NNT (treatment less certainly
-        # effective).  We therefore sort by NNT magnitude directly.
-        nnt_endpoints = (1 / abs(hi), 1 / abs(lo))
-        ci = (min(nnt_endpoints), max(nnt_endpoints))
+        ci_signed = (_recip(hi, 1.0), _recip(lo, 1.0))
+        ci = (ci_signed[0], ci_signed[1])
+        disjoint = False
 
     return NNTResult(
         estimate=float(nnt),
         ci=(float(ci[0]), float(ci[1])),
         risk_difference=float(rd),
+        ci_signed=(float(ci_signed[0]), float(ci_signed[1])),
+        ci_disjoint=disjoint,
+        level=1 - alpha,
     )

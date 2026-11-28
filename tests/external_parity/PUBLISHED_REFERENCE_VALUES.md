@@ -217,3 +217,58 @@ in the repository. Pinned regression tests live in
 
 Test: `test_cdlz_bunching_table1.py`, from the column's regression
 coefficients (`data/cdlz_table1_col1.json`).
+
+## Rust (1987) bus engine replacement (REAL data, fetched)
+
+`sp.datasets.rust_bus()` (Zenodo record 3385050, the files of Rust's
+`nfxp.zip`), discretised as Rust's `stordat.gpr`; `sp.ddc` on the
+`rust_sample` rows with `transition=` the frequencies of the `increment`
+column and `vce='opg'`.
+
+| Statistic (groups 1-4, beta = .9999, 90 bins) | Published | StatsPAI | Source |
+| --- | --- | --- | --- |
+| RC | 9.7558 (1.227) | 9.7557 (1.2265) | Econometrica 55(5), Table IX |
+| theta_11 | 2.6275 (0.618) | 2.6276 (0.6173) | Table IX |
+| theta_30, theta_31 | .3489, .6394 | .3488, .6394 | Table IX |
+| Partial log-likelihood | -300.250 | -300.2502 | Table VIII, model 19 |
+| Full log-likelihood | -6055.250 | -6055.250 | Table IX |
+
+Also reproduced: Table V (all eight groups), Table VI (seven poolings),
+Table VIII (linear and quadratic, three samples, both discount factors),
+Tables IX and X (three samples, both discount factors, parameters, BHHH
+standard errors, log-likelihoods, myopia and heterogeneity statistics),
+and ruspy's group 4 replication to 1e-9 in the log-likelihood. Three
+printed values disagree with the data and are recorded in the test:
+Table X group 4 `RC` (printed 10.896, data 10.0896), Table IX groups 1-3
+`beta = 0` log-likelihood (printed -2710.746, 0.02 below the sum of the
+paper's own Tables VI and VIII), and Table VI pooled 1-4 `theta_31`
+(printed .348 for .34882). Second sources: Ferrall's replication page
+(Tables IX, X) and ruspy (group 4).
+
+Citation: Rust, J. (1987). Optimal Replacement of GMC Bus Engines: An
+Empirical Model of Harold Zurcher. *Econometrica*, 55(5), 999-1033.
+`paper.bib` key `rust1987optimal`.
+
+Test: `test_rust1987_bus.py`.
+
+With `stage='full'` (Rust's third stage, the joint likelihood of choices
+and increments) every BHHH standard error and log-likelihood of Tables IX
+and X at beta = .9999 matches the printed digit, and the parameters do in
+five of six cells. Two further misprints are recorded in the test: the
+pooled 90-bin `theta_30` standard error (printed .0052 for .00528) and the
+Table X pooled `theta_33` standard error at beta = 0 (printed .0143, which
+repeats the estimate; the data give .0013).
+
+## Einav, Finkelstein and Cullen (2010) Online Appendix Table A2
+
+`sp.efc_welfare` solver with the published Panel B demand and cost
+coefficients (rows 1-5: linear, probit, linear through (1, $0), linear
+through (0, $800), quadratic through both).
+
+| Statistic | Published | StatsPAI | Source |
+| --- | --- | --- | --- |
+| Q_eq, P_eq, Q_eff, P_eff, DWL (rows 1-5) | Panel A, 25 numbers | all within the range implied by the rounding of the Panel B coefficients | QJE 125(3), Online Appendix Table A2 |
+
+Citation: `paper.bib` key `einav2010estimating`.
+
+Test: `test_efc2010_appendix_table_a2.py`.

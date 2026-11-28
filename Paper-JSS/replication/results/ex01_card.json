@@ -1,5 +1,5 @@
 {
-  "dataset": "sp.datasets.card_1995() (calibrated replica)",
+  "dataset": "sp.datasets.card_1995() (public extract, wooldridge::card)",
   "n": 3010,
   "ols": {
     "beta_educ": 0.07400899420057876,
@@ -10,8 +10,8 @@
     "se_educ": 0.04923323612102635
   },
   "dml_plr": {
-    "theta": 0.07411211761583836,
-    "se": 0.0037484013505153183
+    "theta": 0.07455613571602714,
+    "se": 0.003733149483142304
   },
   "causal_forest": {
     "method": "aipw_continuous",

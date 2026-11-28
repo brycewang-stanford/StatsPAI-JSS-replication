@@ -31,6 +31,8 @@ from scipy import stats
 from scipy.special import expit as _expit
 
 from .._aliases import accepts_aliases
+from .._frame_input import accepts_frames
+from .._input_validation import MissingPolicy, checks_input
 from ..core._call_record import records_call
 from ..core._vcov_spec import markout_clusters
 from ..core.results import EconometricResults
@@ -182,7 +184,72 @@ def _hessian(
     return _as_float_array(X.T @ (d2[:, np.newaxis] * X))
 
 
-def _warn_if_separated(y: np.ndarray, p_hat: np.ndarray) -> None:
+# Separation LP: problems with more cells than this are not certified (the
+# dense LP would cost more than the fit) and keep the hedged wording.
+_SEPARATION_LP_MAX_CELLS = 5_000_000
+# fitted probabilities this close to 0 or 1 open the separation LP
+_NEAR_BOUNDARY = 1e-6
+
+
+def _separating_direction(
+    y: np.ndarray, X: np.ndarray, weights: Optional[np.ndarray] = None
+) -> Optional[bool]:
+    """Whether some direction ``b`` separates the outcomes (an LP check).
+
+    The binary-response MLE fails to exist exactly when some ``b`` gives
+    ``(2 y_i - 1) x_i'b >= 0`` for every observation with at least one
+    inequality strict (complete or quasi-complete separation). Maximising
+    ``sum_i (2 y_i - 1) x_i'b`` over the box
+    ``|b_j| <= 1`` subject to those inequalities finds such a ``b`` when
+    one exists. The columns are scaled to unit maximum so the box does not
+    favour a regressor's units. Rows with zero weight do not enter the
+    likelihood and are left out.
+
+    Returns True (separated), False (no separating direction: the MLE
+    exists) or None (not checked: problem too large or the solver failed).
+    """
+    y_arr = np.asarray(y, dtype=float).ravel()
+    X_arr = np.asarray(X, dtype=float)
+    if X_arr.ndim == 1:
+        X_arr = X_arr.reshape(-1, 1)
+    if weights is not None:
+        keep = np.asarray(weights, dtype=float).ravel() > 0
+        y_arr, X_arr = y_arr[keep], X_arr[keep]
+    if X_arr.shape[0] == 0 or X_arr.size > _SEPARATION_LP_MAX_CELLS:
+        return None
+    if not np.all(np.isfinite(X_arr)):
+        return None
+    col_max = np.max(np.abs(X_arr), axis=0)
+    used = col_max > 0
+    if not np.any(used):
+        return False
+    A = (2.0 * y_arr - 1.0)[:, None] * (X_arr[:, used] / col_max[used])
+    from scipy.optimize import linprog
+
+    try:
+        sol = linprog(
+            -A.sum(axis=0),
+            A_ub=-A,
+            b_ub=np.zeros(A.shape[0]),
+            bounds=[(-1.0, 1.0)] * A.shape[1],
+            method="highs",
+        )
+    except (ValueError, np.linalg.LinAlgError):
+        return None
+    if sol.status != 0 or sol.x is None:
+        return None
+    margin = A @ sol.x
+    # a certificate: no row on the wrong side (beyond the solver's
+    # feasibility tolerance) and some row strictly on the right one
+    return bool(margin.min() >= -1e-7 and margin.max() > 1e-6)
+
+
+def _warn_if_separated(
+    y: np.ndarray,
+    p_hat: np.ndarray,
+    X: Optional[np.ndarray] = None,
+    weights: Optional[np.ndarray] = None,
+) -> Optional[str]:
     """Warn on (quasi-)complete separation, where the MLE does not exist.
 
     Under separation Newton-Raphson does not diverge loudly: it "converges"
@@ -190,48 +257,102 @@ def _warn_if_separated(y: np.ndarray, p_hat: np.ndarray) -> None:
     the reported estimates and standard errors are artefacts of the stopping
     rule, not a finite optimum.
 
-    Two signatures, either one enough:
+    Two cheap signals open the check:
 
     * every observation is classified correctly by the sign of the fitted
       index. That *is* complete separation: a linear index that puts all
       the ones on one side and all the zeros on the other can be scaled up
       without bound, each step raising the likelihood.
     * some fitted probabilities are 0 or 1 to machine precision (R ``glm``
-      warns on the same event). A finite maximum of a binary likelihood
-      does not put an observation there; it is what quasi-complete
-      separation looks like, e.g. a category in which the outcome never
-      varies.
+      warns on the same event). That is what quasi-complete separation
+      looks like (a category in which the outcome never varies), but a
+      finite optimum can put an observation there too: an outlying
+      regressor value under a steep but well-identified slope (GitHub
+      issue #53). With the design ``X`` the separation is then decided by
+      the linear program of :func:`_separating_direction`; only a found
+      separating direction is reported as non-existence of the MLE.
 
     An earlier version also required 99 percent of the fitted probabilities
     to lie within 0.01 of the boundary. With a few dozen observations one
     point near the separating threshold was enough to silence the warning
     while the slope ran into the thousands.
+
+    Returns ``"complete"``, ``"quasi-complete"`` (separation found),
+    ``"suspected"`` (boundary probabilities, no design to check),
+    ``"boundary"`` (boundary probabilities, the data are not separated)
+    or None.
     """
     y_arr = np.asarray(y).ravel()
     p = np.asarray(p_hat).ravel()
     if p.size == 0 or np.unique(y_arr).size < 2:
-        return
+        return None
     complete = np.array_equal((p >= 0.5).astype(int), y_arr.astype(int))
     eps = 10.0 * np.finfo(float).eps
     n_boundary = int(np.sum((p < eps) | (p > 1.0 - eps)))
-    if not complete and n_boundary == 0:
-        return
-    from ..exceptions import ConvergenceWarning
+    # With the design at hand the LP also runs when probabilities are near
+    # (not yet at) the bound: the iterations often stop on a quasi-separated
+    # category with p around 1 - 1e-9, which the machine-precision signal
+    # missed. The LP decides; nearness alone claims nothing.
+    n_near = int(np.sum((p < _NEAR_BOUNDARY) | (p > 1.0 - _NEAR_BOUNDARY)))
+    if not complete and n_boundary == 0 and (X is None or n_near == 0):
+        return None
+    from ..exceptions import ConvergenceWarning, StatsPAIWarning
     from ..exceptions import warn as _sp_warn
+
+    separated: Optional[bool] = True if complete else None
+    if not complete and X is not None:
+        separated = _separating_direction(y_arr, X, weights)
+    if separated is None and n_boundary == 0 and not complete:
+        return None
+
+    if separated is False:
+        if n_boundary == 0:
+            return None
+        _sp_warn(
+            StatsPAIWarning,
+            f"{n_boundary} fitted probabilities are numerically 0 or 1, but "
+            "the data are not separated (no linear combination of the "
+            "regressors splits the two outcomes; checked by linear "
+            "programming), so the maximum-likelihood estimates exist and "
+            "the fit is a finite optimum. Those observations lie far out "
+            "in the regressor space; their probabilities are reported as "
+            "computed rather than floored.",
+            recovery_hint=(
+                "Check the observations with extreme fitted probabilities "
+                "for outlying regressor values or a misspecified functional "
+                "form."
+            ),
+            diagnostics={"n_boundary": n_boundary, "separated": False},
+            stacklevel=3,
+        )
+        return "boundary"
 
     if complete:
         what = (
             "Complete separation detected: the linear index classifies every "
-            "observation correctly"
+            "observation correctly, so the maximum-likelihood estimates do "
+            "not exist"
         )
+        verdict = "complete"
+    elif separated:
+        what = (
+            f"Quasi-complete separation detected: {n_near} fitted "
+            f"probabilities are within {_NEAR_BOUNDARY:g} of 0 or 1 and a "
+            "linear combination "
+            "of the regressors splits the two outcomes (checked by linear "
+            "programming), so the maximum-likelihood estimates do not exist"
+        )
+        verdict = "quasi-complete"
     else:
         what = (
             f"Quasi-complete separation suspected: {n_boundary} fitted "
-            "probabilities are numerically 0 or 1"
+            "probabilities are numerically 0 or 1. If the data are "
+            "separated, the maximum-likelihood estimates do not exist"
         )
+        verdict = "suspected"
     _sp_warn(
         ConvergenceWarning,
-        what + ", so the maximum-likelihood estimates do not exist. The "
+        what + ". The "
         "reported coefficients and standard errors are driven by the "
         "optimizer's stopping rule, not a finite optimum, and should not be "
         "interpreted.",
@@ -241,8 +362,10 @@ def _warn_if_separated(y: np.ndarray, p_hat: np.ndarray) -> None:
             "prior='weakly_informative')), drop the perfectly separating "
             "predictor, or pool sparse categories."
         ),
+        diagnostics={"n_boundary": n_boundary, "separation": verdict},
         stacklevel=3,
     )
+    return verdict
 
 
 def _binary_r2(
@@ -290,6 +413,7 @@ def _newton_raphson(
     weights: Optional[np.ndarray] = None,
     maxiter: int = 100,
     tol: float = 1e-8,
+    info: Optional[Dict[str, Any]] = None,
 ) -> Tuple[np.ndarray, np.ndarray, float, int]:
     """
     Newton-Raphson MLE for binary choice models.
@@ -300,6 +424,9 @@ def _newton_raphson(
     H : Hessian at convergence
     ll : log-likelihood at convergence
     n_iter : iterations used
+
+    ``info``, when given, receives ``converged`` (the log-likelihood
+    change fell below ``tol`` within ``maxiter`` iterations).
     """
     cdf_func, pdf_func, pdf_deriv_func = _LINKS[link]
     n, k = X.shape
@@ -339,6 +466,8 @@ def _newton_raphson(
             step_size *= 0.5
         beta = beta_new
 
+    if info is not None:
+        info["converged"] = converged
     if not converged:
         warnings.warn(
             f"Newton-Raphson did not converge after {maxiter} iterations. "
@@ -501,8 +630,21 @@ def _hosmer_lemeshow(
     return chi2, p_value
 
 
-def _roc_auc(y: np.ndarray, p_hat: np.ndarray) -> float:
-    """Area under the ROC curve (Mann-Whitney U statistic)."""
+def _roc_auc(
+    y: np.ndarray, p_hat: np.ndarray, weights: Optional[np.ndarray] = None
+) -> float:
+    """Area under the ROC curve (Mann-Whitney U statistic).
+
+    With ``weights`` it is the weighted statistic
+    ``sum_{i: y=1} sum_{j: y=0} w_i w_j [1(p_i > p_j) + 1(p_i = p_j) / 2]
+    / (sum_{y=1} w * sum_{y=0} w)``: the AUC of the data with each row
+    repeated ``w`` times. Stata ``lroc`` after ``logit [fw=]`` and
+    ``logit [iw=]`` reports exactly this number (Stata 18, checked to
+    1e-15); ``lroc`` refuses ``[pw=]``, and sampling weights get the same
+    weighted statistic, the estimate of the population AUC.
+    """
+    if weights is not None:
+        return _weighted_roc_auc(y, p_hat, np.asarray(weights, dtype=float))
     pos = p_hat[y == 1]
     neg = p_hat[y == 0]
     if len(pos) == 0 or len(neg) == 0:
@@ -521,6 +663,23 @@ def _roc_auc(y: np.ndarray, p_hat: np.ndarray) -> float:
     rank_sum = ranks[labels == 1].sum()
     u = rank_sum - n1 * (n1 + 1) / 2
     return float(u / (n1 * n0))
+
+
+def _weighted_roc_auc(y: np.ndarray, p_hat: np.ndarray, w: np.ndarray) -> float:
+    """Weighted Mann-Whitney AUC, ``O(n log n)`` by sorting the scores."""
+    if not np.isfinite(p_hat).all():
+        return np.nan
+    w1 = np.where(y == 1, w, 0.0)
+    w0 = np.where(y == 0, w, 0.0)
+    total1, total0 = float(w1.sum()), float(w0.sum())
+    if not (total1 > 0 and total0 > 0):
+        return np.nan
+    # weights of each arm at every distinct score, in increasing order
+    scores, inverse = np.unique(p_hat, return_inverse=True)
+    pos = np.bincount(inverse, weights=w1, minlength=len(scores))
+    neg = np.bincount(inverse, weights=w0, minlength=len(scores))
+    below = np.cumsum(neg) - neg  # control weight strictly below each score
+    return float(np.sum(pos * (below + 0.5 * neg)) / (total1 * total0))
 
 
 def _classification_table(
@@ -703,6 +862,9 @@ def _fit_binary(
         var_names = list(X_df.columns)
         dep_var = y_df.columns[0]
     elif y is not None and x is not None and data is not None:
+        from ..core.utils import refuse_label_columns
+
+        refuse_label_columns(data, list(x), function="logit / probit")
         cols = [y] + list(x)
         clean = data[cols].dropna()
         y_vec = clean[y].values.astype(float)
@@ -776,9 +938,15 @@ def _fit_binary(
                 diagnostics={"n_obs": int(len(y_vec))},
             )
         else:
-            raise ValueError(
+            raise MethodIncompatibility(
                 f"Dependent variable must be binary (0/1). "
-                f"Found values: {unique_vals[:10]}"
+                f"Found values: {unique_vals[:10]}",
+                recovery_hint="Recode the outcome as 0/1 (e.g. "
+                "(data[y] > threshold).astype(int)). A two-level outcome "
+                "stored as 1/2 or as labels must be mapped to 0/1 first; for "
+                "a fractional outcome in [0, 1] use sp.fracreg, for counts "
+                "sp.poisson.",
+                diagnostics={"values": [float(v) for v in unique_vals[:10]]},
             )
 
     n, k = X_mat.shape
@@ -850,7 +1018,10 @@ def _fit_binary(
     cdf_func, pdf_func, pdf_deriv_func = _LINKS[link]
 
     # ── Estimation ──────────────────────────────────────────────────────
-    beta, H, ll, n_iter = _newton_raphson(y_vec, X_mat, link, w, maxiter, tol)
+    _nr_info: Dict[str, Any] = {}
+    beta, H, ll, n_iter = _newton_raphson(
+        y_vec, X_mat, link, w, maxiter, tol, info=_nr_info
+    )
 
     # ── Variance-covariance ─────────────────────────────────────────────
     # Stata conventions (core._vcov.ml_vcov): vce(robust) carries N/(N-1),
@@ -884,7 +1055,7 @@ def _fit_binary(
 
     # ── Diagnostics ─────────────────────────────────────────────────────
     p_hat = cdf_func(X_mat @ beta)
-    _warn_if_separated(y_vec, p_hat)
+    _warn_if_separated(y_vec, p_hat, X_mat, w)
     lr_chi2 = 2.0 * (ll - ll_null)
     lr_df = k - 1
     lr_pvalue = stats.chi2.sf(lr_chi2, lr_df) if lr_df > 0 else np.nan
@@ -893,7 +1064,8 @@ def _fit_binary(
     bic = -2.0 * ll + np.log(n) * k
     cls_table = _classification_table(y_vec, p_hat)
     hl_chi2, hl_pval = _hosmer_lemeshow(y_vec, p_hat)
-    auc = _roc_auc(y_vec, p_hat)
+    # under the fit's weights, as Stata's lroc after a weighted logit
+    auc = _roc_auc(y_vec, p_hat, w)
 
     # ── Marginal effects ────────────────────────────────────────────────
     me_df = None
@@ -953,6 +1125,7 @@ def _fit_binary(
         "cluster": cluster,
         "se_type": se_type,
         "n_iter": n_iter,
+        "converged": bool(_nr_info.get("converged", False)),
         "odds_ratio": or_series,
         "marginal_effects": me_df,
         "classification": cls_table,
@@ -977,6 +1150,9 @@ def _fit_binary(
         "var_names": var_names,
         # Likelihood-based: z / chi2 inference, as Stata's logit/probit.
         "inference": "z",
+        # Estimation weights, row-aligned with X (sp.logit_gof after a
+        # frequency / importance-weighted fit); None when unweighted.
+        "fit_weights": None if w is None else np.asarray(w, dtype=float),
         # Unweighted per-observation log-likelihood (sp.vuong).
         "llobs": np.where(
             y_vec == 1,
@@ -1040,7 +1216,8 @@ def _fit_binary(
         # Stata svy: t with the design degrees of freedom
         data_info.pop("inference", None)
         data_info["df_inference"] = svy_df
-        data_info["sample_index"] = row_index
+    # labels of the rows the fit used (e(sample)), in fit order
+    data_info["sample_index"] = row_index
     result = EconometricResults(
         params=params,
         std_errors=se_series,
@@ -1078,6 +1255,7 @@ def _fit_binary(
     return result
 
 
+@accepts_frames
 def _bound_result_predict(
     beta: np.ndarray,
     X_mat: np.ndarray,
@@ -1201,6 +1379,7 @@ def _bound_classification_table(
 
 @records_call("logit")
 @accepts_aliases(vce="robust")
+@checks_input("logit", outcome=("formula", "y"))
 @records_provenance("sp.logit")
 @markout_clusters
 def logit(
@@ -1220,6 +1399,8 @@ def logit(
     perfect_prediction: str = "drop",
     weights_as: Optional[str] = None,
     design: Optional[Any] = None,
+    *,
+    missing: MissingPolicy = "drop",
 ) -> EconometricResults:
     """
     Logit (logistic) regression via maximum likelihood.
@@ -1290,11 +1471,24 @@ def logit(
         too: the estimator is refitted with every replicate's weights
         and the replicate variance replaces the linearisation (R
         ``svrepdesign`` / Stata ``svy brr`` / ``svy jackknife``).
+    missing : {'drop', 'raise'} or dict, default 'drop'
+        Rows with a missing value in a column the call uses (outcome,
+        regressors, weights, cluster). ``'drop'`` deletes them listwise and
+        reports the count; ``'raise'`` refuses the data with a
+        ``DataInsufficient`` that names each column and its count.
+        A dict sets the rule per role, e.g. ``{'response': 'raise',
+        'predictors': 'drop'}``: ``'response'`` is the outcome,
+        ``'predictors'`` every other column the call uses (weights and
+        cluster included), and a role left out is ``'drop'``.
 
     Returns
     -------
     EconometricResults
         Fitted model with ``.summary()``, ``.predict()``, diagnostics, etc.
+        ``model_info['auc']`` is the area under the ROC curve of the
+        fitted probabilities, weighted by the fit's weights when there are
+        any (Stata ``lroc`` after a ``[fw=]`` or ``[iw=]`` fit gives the
+        same number).
 
     Examples
     --------
@@ -1342,6 +1536,7 @@ def logit(
 
 @records_call("probit")
 @accepts_aliases(vce="robust")
+@checks_input("probit", outcome=("formula", "y"))
 @records_provenance("sp.probit")
 @markout_clusters
 def probit(
@@ -1360,6 +1555,8 @@ def probit(
     perfect_prediction: str = "drop",
     weights_as: Optional[str] = None,
     design: Optional[Any] = None,
+    *,
+    missing: MissingPolicy = "drop",
 ) -> EconometricResults:
     """
     Probit regression via maximum likelihood.
@@ -1428,11 +1625,24 @@ def probit(
         too: the estimator is refitted with every replicate's weights
         and the replicate variance replaces the linearisation (R
         ``svrepdesign`` / Stata ``svy brr`` / ``svy jackknife``).
+    missing : {'drop', 'raise'} or dict, default 'drop'
+        Rows with a missing value in a column the call uses (outcome,
+        regressors, weights, cluster). ``'drop'`` deletes them listwise and
+        reports the count; ``'raise'`` refuses the data with a
+        ``DataInsufficient`` that names each column and its count.
+        A dict sets the rule per role, e.g. ``{'response': 'raise',
+        'predictors': 'drop'}``: ``'response'`` is the outcome,
+        ``'predictors'`` every other column the call uses (weights and
+        cluster included), and a role left out is ``'drop'``.
 
     Returns
     -------
     EconometricResults
         Fitted model with ``.summary()``, ``.predict()``, diagnostics, etc.
+        ``model_info['auc']`` is the area under the ROC curve of the
+        fitted probabilities, weighted by the fit's weights when there are
+        any (Stata ``lroc`` after a ``[fw=]`` or ``[iw=]`` fit gives the
+        same number).
 
     Examples
     --------
@@ -1556,6 +1766,10 @@ def cloglog(
     -------
     EconometricResults
         Fitted model with ``.summary()``, ``.predict()``, diagnostics, etc.
+        ``model_info['auc']`` is the area under the ROC curve of the
+        fitted probabilities, weighted by the fit's weights when there are
+        any (Stata ``lroc`` after a ``[fw=]`` or ``[iw=]`` fit gives the
+        same number).
 
     Examples
     --------

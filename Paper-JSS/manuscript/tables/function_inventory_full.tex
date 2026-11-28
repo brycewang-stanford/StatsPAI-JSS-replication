@@ -4,7 +4,7 @@
 \setlength{\LTleft}{0pt}
 \setlength{\LTright}{0pt}
 \begin{longtable}{p{0.24\textwidth}p{0.14\textwidth}p{0.54\textwidth}}
-\caption{Full public function inventory at \statspai{} 1.40.2.}\label{tab:function-inventory-full}\\
+\caption{Full public function inventory at \statspai{} 1.46.7.}\label{tab:function-inventory-full}\\
 \toprule
 Function & Category & Description \\
 \midrule
@@ -67,12 +67,13 @@ Function & Category & Description \\
     \texttt{MCMCDiagnostic} & bayes & A convergence diagnostic for each parameter of a chain. \\
     \texttt{PPCResult} & bayes & Result of :func:`ppc`. \\
     \texttt{PSISResult} & bayes & Result of :func:`psis`. \\
+    \texttt{SemiparametricBayesResult} & bayes & Posterior of :func:`semiparametric\_bayes`. \\
     \texttt{abc} & bayes & Simulation-based Bayesian inference for models without a tractable likelihood: rejection ABC with optional local line... \\
     \texttt{bart} & bayes & Bayesian additive regression trees: a sum of many small trees sampled by Bayesian backfitting. Finds nonlinearities a... \\
     \texttt{bayes\_\allowbreak{}arima} & bayes & Bayesian ARIMA(p, d, q) with the exact Gaussian likelihood (Kalman filter) and a proper uniform prior over the statio... \\
     \texttt{bayes\_\allowbreak{}bootstrap} & bayes & Bayesian bootstrap (Rubin 1981): posterior draws of least squares coefficients, or of any weighted statistic, under f... \\
     \texttt{bayes\_\allowbreak{}did} & bayes & Bayesian Difference-in-Differences with staggered adoption -- hierarchical ATT(g,t) posterior with optional cohort /... \\
-    \texttt{bayes\_\allowbreak{}dml} & bayes & Bayesian Double Machine Learning (DiTraglia \& Liu 2025): Normal-Normal conjugate update on a DML point estimate, with... \\
+    \texttt{bayes\_\allowbreak{}dml} & bayes & Bayesian Double Machine Learning (DiTraglia \& Liu 2025): Normal-Normal conjugate update on a DML point estimate. \\
     \texttt{bayes\_\allowbreak{}factor} & bayes & Bayes factors and posterior model probabilities from the marginal likelihoods of two or more fitted Bayesian models (... \\
     \texttt{bayes\_\allowbreak{}fuzzy\_\allowbreak{}rd} & bayes & Bayesian fuzzy RD: joint model of first-stage jump in treatment probability and outcome jump, yielding posterior over... \\
     \texttt{bayes\_\allowbreak{}hte\_\allowbreak{}iv} & bayes & Bayesian IV with linear CATE-by-covariate heterogeneity. \\
@@ -114,6 +115,7 @@ Function & Category & Description \\
     \texttt{psis} & bayes & Pareto smoothed importance sampling: stabilises importance weights by replacing the largest with order statistics of... \\
     \texttt{raftery\_\allowbreak{}diag} & bayes & Raftery-Lewis (1992) run-length diagnostic: thinning, burn-in and total length needed to estimate a posterior quantil... \\
     \texttt{savage\_\allowbreak{}dickey} & bayes & Savage-Dickey density ratio: the Bayes factor of a point restriction on one coefficient (default zero) against the fi... \\
+    \texttt{semiparametric\_\allowbreak{}bayes} & bayes & Locally robust, semiparametrically efficient Bayesian inference (Mueller and Norets 2026). A parametric baseline (Stu... \\
     \texttt{stochvol} & bayes & Stochastic volatility model for returns by MCMC: the log variance follows a stationary AR(1) with its own shock. Retu... \\
     \texttt{waic} & bayes & Widely applicable information criterion: within-sample log predictive density minus the posterior variance of each po... \\
     \texttt{BridgeResult} & bridge & Result of a bridging-theorem comparison. \\
@@ -156,6 +158,8 @@ Function & Category & Description \\
     \texttt{DTEResult} & causal & Container for distributional treatment effect estimates. \\
     \texttt{DYNOTEARSResult} & causal & Output of :func:`dynotears`. \\
     \texttt{DeepIV} & causal & Deep Instrumental Variables estimator (Hartford et al. 2017). \\
+    \texttt{DiDStep} & causal & One step of the protocol: what was asked, what was found, what next. \\
+    \texttt{DiDWorkflow} & causal & A DiD study as nine graded steps. \\
     \texttt{DistIVResult} & causal & Distributional IV: complier LATE per quantile. \\
     \texttt{DistRDResult} & causal & RDD effect on the distribution of the outcome at the cutoff. \\
     \texttt{DoseResponse} & causal & Generalized Propensity Score dose-response estimator. \\
@@ -165,9 +169,11 @@ Function & Category & Description \\
     \texttt{DoubleMLPLIV} & causal & Partially linear IV DML -- endogenous D with continuous/binary Z. \\
     \texttt{DoubleMLPLR} & causal & Partially linear regression DML (continuous or binary D, no IV). \\
     \texttt{DynamicDMLResult} & causal & Output of :func:`dynamic\_dml`. \\
+    \texttt{ExpectedInstrumentResult} & causal & Simulated expectation of a formula instrument over its shock design. \\
     \texttt{FCIResult} & causal & Partial Ancestral Graph (PAG) learned by :func:`fci`. \\
     \texttt{FullMatchResult} & causal & Result of :func:`full\_match`. \\
     \texttt{FunctionalCATEResult} & causal & Output of FOCaL functional CATE estimator. \\
+    \texttt{FuzzyDiDResult} & causal & :class:`CausalResult` of :func:`fuzzy\_did`. \\
     \texttt{GESResult} & causal & Result of :func:`ges` -- a CPDAG (Markov equivalence class). \\
     \texttt{GEstimation} & causal & G-estimation for dynamic treatment regimes via SNMM. \\
     \texttt{GenMatchResult} & causal & Output of :func:`sp.genmatch` (Diamond-Sekhon genetic matching). \\
@@ -183,6 +189,8 @@ Function & Category & Description \\
     \texttt{KernelIVResult} & causal & Output of kernel IV regression. \\
     \texttt{KinkUnifiedResult} & causal & Joint RDD + RKD + Bunching estimate at a common cutoff. \\
     \texttt{LLMAnnotatorResult} & causal & Output of :func:`llm\_annotator\_correct`. \\
+    \texttt{LLMClientRequired} & causal & No LLM client was given (or none could be resolved). \\
+    \texttt{LLMCodingResult} & causal & Output of :func:`llm\_code\_responses`. \\
     \texttt{LLMConstrainedDAGResult} & causal & Output of :func:`llm\_dag\_constrained`. \\
     \texttt{LLMDAGProposal} & causal & Result of an LLM (or heuristic) DAG proposal. \\
     \texttt{LMForestResult} & causal & A fitted linear-model forest. \\
@@ -251,6 +259,7 @@ Function & Category & Description \\
     \texttt{aggte\_\allowbreak{}from\_\allowbreak{}influence} & causal & Aggregate Callaway-Sant'Anna group-time ATTs directly from an influence-function export (DataFrame or file path from... \\
     \texttt{aipw} & causal & Augmented inverse-probability weighting (AIPW) -- the canonical doubly-robust ATE estimator. Cross-fits an outcome re... \\
     \texttt{anderson\_\allowbreak{}rubin\_\allowbreak{}ci} & causal & Anderson-Rubin confidence set -- re-export of \\
+    \texttt{assign\_\allowbreak{}placebo\_\allowbreak{}dates} & causal & Placebo event dates for never-treated units: each unit without an event date gets one drawn from the treated units' e... \\
     \texttt{augsynth} & causal & Augmented Synthetic Control with ridge bias correction (Ben-Michael et al. 2021). \\
     \texttt{auto\_\allowbreak{}cate} & causal & Race several meta-learners and return a scored leaderboard + winner. \\
     \texttt{auto\_\allowbreak{}cate\_\allowbreak{}tuned} & causal & Optuna-tuned CATE learner race -- nuisance, per-learner, or both. \\
@@ -265,7 +274,7 @@ Function & Category & Description \\
     \texttt{bart\_\allowbreak{}causal} & causal & Bayesian tree models for a binary treatment, sampled by MCMC on the sp.bart engine: the Bayesian causal forest (metho... \\
     \texttt{bartik} & causal & Bartik / shift-share IV estimator (Adao-Kolesar-Morales 2019; Borusyak-Hull-Jaravel 2022). Uses pre-period industry /... \\
     \texttt{basque\_\allowbreak{}terrorism} & causal & Basque Country terrorism dataset (simulated). \\
-    \texttt{bcf} & causal & BCF-style CATE approximation (random forest + boosting), not BART/MCMC. \\
+    \texttt{bcf} & causal & Bayesian causal forest (Hahn, Murray and Carvalho 2020), MCMC posterior. \\
     \texttt{bcf\_\allowbreak{}factor\_\allowbreak{}exposure} & causal & BCF on PCA-factor scores of a high-dimensional exposure vector (arXiv:2601.16595, 2026). Compresses exposures via SVD... \\
     \texttt{bcf\_\allowbreak{}longitudinal} & causal & Hierarchical Bayesian Causal Forest for longitudinal data (BCFLong) -- allows mu\_t(X), tau\_t(X) to evolve across time... \\
     \texttt{bcf\_\allowbreak{}ordinal} & causal & Bayesian Causal Forest for ordered / dose-level treatment (Zorzetto et al. 2026). Estimates cumulative dose-response... \\
@@ -277,7 +286,7 @@ Function & Category & Description \\
     \texttt{blp\_\allowbreak{}test} & causal & Best Linear Predictor (BLP) of the CATE, Chernozhukov-Demirer-Duflo-Fernandez-Val. \\
     \texttt{borusyak\_\allowbreak{}jaravel\_\allowbreak{}spiess} & causal & Borusyak, Jaravel \& Spiess (2024) imputation DID estimator. \\
     \texttt{boundary\_\allowbreak{}rd} & causal & User-friendly alias for :func:`sp.rd2d` (boundary discontinuity design). \\
-    \texttt{breakdown\_\allowbreak{}frontier} & causal & Masten-Poirier (2021) breakdown frontier for qualitative conclusions. \\
+    \texttt{breakdown\_\allowbreak{}frontier} & causal & Masten-Poirier (2020) breakdown frontier for qualitative conclusions. \\
     \texttt{breakdown\_\allowbreak{}m} & causal & Compute the breakdown value of M. \\
     \texttt{bridge} & causal & Unified dispatcher for six causal-inference bridging theorems (2025-2026): DiD==SC (Shi-Athey), EWM==CATE (Ferman), I... \\
     \texttt{bunching} & causal & Estimate bunching at a policy threshold. \\
@@ -345,12 +354,14 @@ Function & Category & Description \\
     \texttt{did\_\allowbreak{}multiplegt} & causal & de Chaisemartin \& D'Haultfuille (2020) DID\_M estimator. Weighted average of consecutive-period DID cells where treatm... \\
     \texttt{did\_\allowbreak{}multiplegt\_\allowbreak{}dyn} & causal & dCDH (2024) intertemporal event-study DiD (MVP -- see docs/rfc/multiplegt\_dyn.md). At each horizon l in \{-placebo, ..... \\
     \texttt{did\_\allowbreak{}plot} & causal & Classic DID diagram showing treatment effect with counterfactual. \\
+    \texttt{did\_\allowbreak{}protocol} & causal & The steps of a modern difference-in-differences study as a table, without touching data: step number, key, title, the... \\
     \texttt{did\_\allowbreak{}report} & causal & DID report bundle: fits selected methods and writes report artifacts. \\
     \texttt{did\_\allowbreak{}summary} & causal & One-call method-robustness comparison for staggered DID. \\
     \texttt{did\_\allowbreak{}summary\_\allowbreak{}plot} & causal & Forest plot of DID method-robustness summary. \\
     \texttt{did\_\allowbreak{}summary\_\allowbreak{}to\_\allowbreak{}latex} & causal & Render a :func:`did\_summary` result as a LaTeX \\
     \texttt{did\_\allowbreak{}summary\_\allowbreak{}to\_\allowbreak{}markdown} & causal & Render a :func:`did\_summary` result as a GitHub-Flavoured Markdown table. \\
     \texttt{did\_\allowbreak{}timevarying\_\allowbreak{}covariates} & causal & DiD with time-varying covariates frozen at baseline (Caetano, Callaway, Payne \& Sant'Anna 2026, arXiv:2608.03881). Av... \\
+    \texttt{did\_\allowbreak{}workflow} & causal & Run a difference-in-differences study as a nine-step protocol and grade each step: (1) declare the target, the compar... \\
     \texttt{didregress} & causal & Two-way fixed-effects difference-in-differences as Stata didregress (group effects counted as regressors) and, with i... \\
     \texttt{direct\_\allowbreak{}method} & causal & Direct outcome regression (plug-in Q-model) OPE. \\
     \texttt{discos} & causal & Distributional Synthetic Controls (Gunsilius 2023). \\
@@ -381,6 +392,7 @@ Function & Category & Description \\
     \texttt{event\_\allowbreak{}study} & causal & Traditional OLS event-study with entity and time FEs. Generates relative-time dummies around the treatment date, omit... \\
     \texttt{event\_\allowbreak{}study\_\allowbreak{}convention} & causal & Report how each DiD estimator builds its event-study reference periods. Two implementations can agree on every post-t... \\
     \texttt{event\_\allowbreak{}study\_\allowbreak{}vcov} & causal & Event-study coefficients and their joint covariance from any DiD event-study fit (callaway\_santanna/aggte, event\_stud... \\
+    \texttt{expected\_\allowbreak{}instrument} & causal & Expected value mu\_i = E[z\_i | exposure] of a formula instrument built from as-good-as-random shocks and non-random ex... \\
     \texttt{fci} & causal & Run FCI. Returns a :class:`FCIResult` with the learned PAG. \\
     \texttt{fect} & causal & Counterfactual estimators for time-series cross-sectional data (Liu, Wang and Xu 2024): impute the untreated potentia... \\
     \texttt{focal\_\allowbreak{}cate} & causal & Functional doubly-robust CATE estimator. \\
@@ -393,6 +405,7 @@ Function & Category & Description \\
     \texttt{frontdoor} & causal & Front-door adjustment -- article-friendly alias for \\
     \texttt{full\_\allowbreak{}match} & causal & Optimal full matching. \\
     \texttt{functional\_\allowbreak{}form\_\allowbreak{}test} & causal & Roth \& Sant'Anna (2023) test of whether parallel trends can hold for EVERY strictly monotonic transformation of the o... \\
+    \texttt{fuzzy\_\allowbreak{}did} & causal & Fuzzy difference-in-differences (de Chaisemartin \& D'Haultfoeuille 2018; Stata fuzzydid): LATE of a treatment whose r... \\
     \texttt{g\_\allowbreak{}computation} & causal & Parametric g-formula (standardization) estimator. ATE/ATT for binary D, or dose-response curve for continuous D. Cons... \\
     \texttt{g\_\allowbreak{}estimation} & causal & G-estimation for a multi-stage dynamic treatment regime. \\
     \texttt{gardner\_\allowbreak{}did} & causal & Gardner (2022) two-stage DID. Stage-1 fits two-way FEs on untreated observations; Stage-2 regresses the residualised... \\
@@ -423,17 +436,17 @@ Function & Category & Description \\
     \texttt{interference\_\allowbreak{}test} & causal & Randomization test on a network: of no treatment effect at all, or of no spillovers (outcomes depend only on a unit's... \\
     \texttt{ips} & causal & Inverse propensity score OPE. \\
     \texttt{ipw} & causal & Inverse Probability Weighting for ATE/ATT/ATC with propensity score trimming. Reports each arm's effective sample siz... \\
-    \texttt{iv\_\allowbreak{}bounds} & causal & Nevo-Rosen (2012) bounds for LATE under imperfect instruments. \\
+    \texttt{iv\_\allowbreak{}bounds} & causal & Nevo-Rosen (2012) bounds on a linear IV slope with an imperfect instrument. \\
     \texttt{iv\_\allowbreak{}compare} & causal & Run several k-class / JIVE estimators on the same IV specification and return a one-row-per-method comparison DataFra... \\
     \texttt{iv\_\allowbreak{}diag} & causal & Modern IV reporting bundle (R `ivDiag` analogue). Combines 2SLS point estimate, analytic + pairs/wild bootstrap SEs,... \\
     \texttt{iv\_\allowbreak{}forest} & causal & Instrumental forest (grf::instrumental\_forest): heterogeneous local average treatment effects tau(x) = Cov[Y,Z|x]/Cov... \\
+    \texttt{iv\_\allowbreak{}mediate} & causal & Causal mediation with one instrument (Dippel, Ferrara and Heblich 2020; Stata ivmediate). Treatment and mediator may... \\
     \texttt{jwdid} & causal & Wooldridge ETWFE with Stata ``jwdid``'s option names. \\
-    \texttt{kan\_\allowbreak{}dlate} & causal & Deprecated alias for :func:`dist\_iv`. \\
     \texttt{kernel\_\allowbreak{}iv} & causal & Kernel IV regression with uniform confidence bands (Lob et al. 2025). Estimates the structural function h*(d) = E[Y |... \\
     \texttt{kink\_\allowbreak{}unified} & causal & Run RDD + RKD + Bunching on the same data. \\
     \texttt{l1\_\allowbreak{}imbalance} & causal & Multivariate L1 imbalance of Iacus, King and Porro (2011). \\
     \texttt{lee\_\allowbreak{}bounds} & causal & Compute Lee (2009) bounds for ATE under sample selection. \\
-    \texttt{lingam} & causal & Fit DirectLiNGAM (Shimizu 2011). \\
+    \texttt{lingam} & causal & Fit DirectLiNGAM (Shimizu et al. 2011). \\
     \texttt{llm\_\allowbreak{}dag\_\allowbreak{}propose} & causal & Propose a candidate DAG from variable names + domain description. \\
     \texttt{llm\_\allowbreak{}sensitivity\_\allowbreak{}priors} & causal & Propose sensitivity-analysis priors for the substantive setting. \\
     \texttt{llm\_\allowbreak{}unobserved\_\allowbreak{}confounders} & causal & Enumerate plausible unobserved confounders for a study. \\
@@ -468,6 +481,7 @@ Function & Category & Description \\
     \texttt{negative\_\allowbreak{}control\_\allowbreak{}exposure} & causal & Regress outcome on a *negative-control exposure*. \\
     \texttt{negative\_\allowbreak{}control\_\allowbreak{}outcome} & causal & Lipsitch-style NCO calibration. \\
     \texttt{network\_\allowbreak{}exposure} & causal & Direct and spillover effects on a known network through an exposure mapping: inverse-probability weighted means of th... \\
+    \texttt{noisy\_\allowbreak{}covariates} & causal & Treatment effects when the covariates are observed with noise, missing cells, randomised rounding or differential-pri... \\
     \texttt{nonlinear\_\allowbreak{}icp} & causal & Alias for ``icp(..., method='nonlinear')`` -- Heinze-Deml et al. 2018. \\
     \texttt{notch} & causal & Bunching at Notches estimator (Kleven \& Waseem 2013). \\
     \texttt{notears} & causal & Learn a DAG from data using NOTEARS (Zheng et al. 2018). \\
@@ -488,7 +502,7 @@ Function & Category & Description \\
     \texttt{pci\_\allowbreak{}mtp} & causal & Proximal causal inference for modified treatment policies (Park \& Ying 2025). Estimates the effect of a policy that s... \\
     \texttt{pcmci} & causal & PCMCI causal discovery for stationary time-series. \\
     \texttt{policy\_\allowbreak{}targeting} & causal & Rank-and-treat policy under a budget constraint. \\
-    \texttt{policy\_\allowbreak{}tree} & causal & Doubly-robust policy-tree -- article-facing alias. \\
+    \texttt{policy\_\allowbreak{}tree} & causal & Doubly-robust policy tree (Athey-Wager 2021; policytree): a depth-limited treatment rule maximising the mean of cross... \\
     \texttt{policy\_\allowbreak{}value} & causal & Evaluate the value of a treatment policy relative to treating no one. \\
     \texttt{predict\_\allowbreak{}cate} & causal & Predict CATE on new (out-of-sample) data. \\
     \texttt{pretrends\_\allowbreak{}equivalence} & causal & Pre-trend equivalence tests (Liu, Wang \& Xu 2024, the fect diagnostic panel). Reverses the usual null: instead of tes... \\
@@ -535,7 +549,7 @@ Function & Category & Description \\
     \texttt{rd\_\allowbreak{}flex} & causal & RD with flexible covariate adjustment via cross-fit ML residualisation (Noack-Olma-Rothe 2025). Reduces variance of t... \\
     \texttt{rd\_\allowbreak{}forest} & causal & Causal Forest for RD -- heterogeneous treatment effect estimation. \\
     \texttt{rd\_\allowbreak{}honest} & causal & Armstrong-Kolesar (2018) honest confidence intervals for sharp regression discontinuity -- the only RD inference proc... \\
-    \texttt{rd\_\allowbreak{}interference} & causal & Sharp RDD with network interference (Cabrelli-Marconi 2024). \\
+    \texttt{rd\_\allowbreak{}interference} & causal & Sharp RDD with network interference (Dal Torrione et al. 2024). \\
     \texttt{rd\_\allowbreak{}lasso} & causal & LASSO-assisted RD via post-double-selection. \\
     \texttt{rd\_\allowbreak{}multi\_\allowbreak{}extrapolate} & causal & Multi-cutoff RD extrapolation (Cattaneo, Keele, Titiunik, Vazquez-Bare 2021). \\
     \texttt{rd\_\allowbreak{}multi\_\allowbreak{}score} & causal & Multi-score RDD: treatment if all running variables exceed cutoffs. \\
@@ -563,6 +577,7 @@ Function & Category & Description \\
     \texttt{rdsensitivity} & causal & Sensitivity of RD estimates across different window widths. \\
     \texttt{rdsummary} & causal & One-stop RD diagnostic battery. \\
     \texttt{rdwinselect} & causal & Data-driven window selection for local randomization RD. \\
+    \texttt{recentered\_\allowbreak{}iv} & causal & Recentered IV for treatments or instruments built from as-good-as-random shocks with non-random exposure (market acce... \\
     \texttt{regression\_\allowbreak{}forest} & causal & Honest regression forest for ``E[Y | X]`` (``grf::regression\_forest``). \\
     \texttt{residual\_\allowbreak{}balance} & causal & Approximate residual balancing: average treatment effects with many covariates, combining a regularised linear outcom... \\
     \texttt{rkd} & causal & Regression Kink Design estimator (Card et al., 2015). \\
@@ -589,6 +604,7 @@ Function & Category & Description \\
     \texttt{sequential\_\allowbreak{}sdid} & causal & Cohort-by-cohort synthetic DID for staggered-adoption panels: runs sp.sdid on each adoption cohort's sub-panel with n... \\
     \texttt{snips} & causal & Self-normalised IPS (bias-reduction for large IS weights). \\
     \texttt{snmm} & causal & G-estimation of a linear structural nested mean model. \\
+    \texttt{spatial\_\allowbreak{}treatment} & causal & Effects of spatial treatments (stores, schools, plants) on nearby units by distance ring, comparing units near realis... \\
     \texttt{spillover} & causal & Direct, spillover and total contrasts by peer exposure under partial interference: differences in means between own-t... \\
     \texttt{spillover\_\allowbreak{}did} & causal & Butts spillover-ring DiD. The usual fix -- a spatial lag of treatment in a TWFE regression -- measures the direct eff... \\
     \texttt{stabilized\_\allowbreak{}weights} & causal & Compute stabilized IPTW weights for time-varying treatments. \\
@@ -662,6 +678,7 @@ Function & Category & Description \\
     \texttt{counterfactual\_\allowbreak{}policy\_\allowbreak{}optimization} & causal\_rl & Counterfactual policy evaluation under a linear-Gaussian SCM via noise inversion (Oberst-Sontag 2019, Buesing et al.... \\
     \texttt{structural\_\allowbreak{}mdp} & causal\_rl & Fit a linear SVAR for a Markov decision process and roll out counterfactual trajectories under alternative policies. \\
     \texttt{llm\_\allowbreak{}annotator\_\allowbreak{}correct} & causal\_text & [experimental] Measurement-error correction for downstream OLS coefficients when a regressor was produced by an LLM (... \\
+    \texttt{llm\_\allowbreak{}code\_\allowbreak{}responses} & causal\_text & Code open-ended text responses into codebook categories with an LLM client (no offline fallback), validating every la... \\
     \texttt{text\_\allowbreak{}treatment\_\allowbreak{}effect} & causal\_text & [experimental] Veitch-Wang-Blei (2020) text-as-treatment ATE estimation. Embeds a text column into n\_components featu... \\
     \texttt{IPCWResult} & censoring & Result of an IPCW fit. \\
     \texttt{ipcw} & censoring & Inverse Probability of Censoring Weights -- corrects for informative censoring under conditional independent censorin... \\
@@ -734,6 +751,7 @@ Function & Category & Description \\
     \texttt{load\_\allowbreak{}dataset} & datasets & Load a bundled example dataset by name. \\
     \texttt{GelbachResult} & decomposition & Result container for Gelbach (2016) decomposition. \\
     \texttt{OaxacaResult} & decomposition & Result container for Oaxaca-Blinder decomposition. \\
+    \texttt{ShapleyR2Result} & decomposition & Output of :func:`shapley\_r2`. \\
     \texttt{YuElwertResult} & decomposition & Yu-Elwert (2025) causal decomposition of a group disparity. \\
     \texttt{available\_\allowbreak{}methods} & decomposition & Return list of all registered decomposition method names. \\
     \texttt{bauer\_\allowbreak{}sinning} & decomposition & Bauer-Sinning (2008) nonlinear Oaxaca-Blinder decomposition with \\
@@ -760,6 +778,7 @@ Function & Category & Description \\
     \texttt{rif\_\allowbreak{}decomposition} & decomposition & RIF Oaxaca-Blinder decomposition (FFL 2009, Section 5). \\
     \texttt{rifreg} & decomposition & RIF regression (Firpo, Fortin \& Lemieux 2009). \\
     \texttt{shapley\_\allowbreak{}inequality} & decomposition & Shorrocks-Shapley decomposition of an inequality index across \\
+    \texttt{shapley\_\allowbreak{}r2} & decomposition & Exact Shapley decomposition of an OLS R-squared across regressors or groups of regressors (Owen values within groups)... \\
     \texttt{source\_\allowbreak{}decompose} & decomposition & Lerman-Yitzhaki (1985) Gini source decomposition. \\
     \texttt{subgroup\_\allowbreak{}decompose} & decomposition & Subgroup decomposition (between / within) of an inequality index. \\
     \texttt{yu\_\allowbreak{}elwert\_\allowbreak{}decompose} & decomposition & Nonparametric causal decomposition of a group disparity. \\
@@ -813,6 +832,7 @@ Function & Category & Description \\
     \texttt{weighted\_\allowbreak{}rank\_\allowbreak{}power} & diagnostics & Jackknife estimate, from pilot blocks, of the power of a weighted rank sensitivity analysis at each Gamma, for a stud... \\
     \texttt{DiagnosticTestResult} & epi & Container for binary diagnostic-test performance metrics. \\
     \texttt{KappaResult} & epi & Container for Cohen's kappa inter-rater agreement. \\
+    \texttt{KrippendorffAlphaResult} & epi & Output of :func:`krippendorff\_alpha`. \\
     \texttt{ROCResult} & epi & Container for ROC-curve coordinates and AUC inference. \\
     \texttt{attributable\_\allowbreak{}risk} & epi & Attributable fractions in the exposed (AF) and in the population (Levin PAF) with delta-method CI. \\
     \texttt{auc} & epi & Shortcut: just return the AUC (weighted when ``weights`` is given). \\
@@ -823,11 +843,12 @@ Function & Category & Description \\
     \texttt{direct\_\allowbreak{}standardize} & epi & Direct age/covariate standardization of a rate using external standard-population weights. \\
     \texttt{incidence\_\allowbreak{}rate\_\allowbreak{}ratio} & epi & Person-time incidence rate ratio with exact Poisson CI (Clopper-Pearson on conditional binomial). \\
     \texttt{indirect\_\allowbreak{}standardize} & epi & Indirect standardization -> SMR (standardized morbidity / mortality ratio) with Garwood exact Poisson CI. \\
+    \texttt{krippendorff\_\allowbreak{}alpha} & epi & Krippendorff's alpha inter-coder reliability for a units x coders table with missing codings, at nominal / ordinal /... \\
     \texttt{mantel\_\allowbreak{}haenszel} & epi & Mantel-Haenszel pooled OR or RR across K strata, with Robins-Breslow-Greenland variance and Cochran's Q homogeneity c... \\
     \texttt{number\_\allowbreak{}needed\_\allowbreak{}to\_\allowbreak{}treat} & epi & Number needed to treat (or harm), defined as |1 / RD|. \\
-    \texttt{odds\_\allowbreak{}ratio} & epi & Odds ratio from a 2x2 table with Woolf (asymptotic) or Fisher-exact CI. Haldane-Anscombe correction for zero cells. \\
+    \texttt{odds\_\allowbreak{}ratio} & epi & Odds ratio from a 2x2 table with Woolf (asymptotic) or Fisher-exact CI. Plain ratio with zero cells (Stata cci); Hald... \\
     \texttt{prevalence\_\allowbreak{}ratio} & epi & Prevalence ratio (cross-sectional RR); mathematically identical \\
-    \texttt{relative\_\allowbreak{}risk} & epi & Relative risk (risk ratio) from a 2x2 table with Katz log-RR CI. Haldane correction for zero cells. \\
+    \texttt{relative\_\allowbreak{}risk} & epi & Relative risk (risk ratio) from a 2x2 table with Katz log-RR CI. Plain ratio with zero cells (Stata cs); Haldane corr... \\
     \texttt{risk\_\allowbreak{}difference} & epi & Risk difference (absolute risk reduction) with Wald or Newcombe hybrid-score CI. \\
     \texttt{roc\_\allowbreak{}curve} & epi & ROC curve with AUC (trapezoidal) and Hanley-McNeil (1982) standard error. \\
     \texttt{sensitivity\_\allowbreak{}specificity} & epi & Sensitivity, specificity, PPV, NPV, LR+ / LR- with Wilson score CIs. Accepts either raw binary labels or pre-computed... \\
@@ -846,6 +867,7 @@ Function & Category & Description \\
     \texttt{MorrisResult} & experimental & Elementary-effects screening. \\
     \texttt{OptimalDesignResult} & experimental & Results from optimal design calculation. \\
     \texttt{RandomizationResult} & experimental & Results from randomization. \\
+    \texttt{SRMResult} & experimental & Result of :func:`srm\_test`. \\
     \texttt{SequentialDesignResult} & experimental & Runs chosen one at a time with a Gaussian process. \\
     \texttt{SobolResult} & experimental & Variance-based sensitivity indices. \\
     \texttt{SupportPointsResult} & experimental & Points that represent a distribution. \\
@@ -875,6 +897,7 @@ Function & Category & Description \\
     \texttt{sobol\_\allowbreak{}indices} & experimental & Variance-based global sensitivity analysis of a model: first-order and total Sobol' indices of each input with bootst... \\
     \texttt{space\_\allowbreak{}filling} & experimental & Space-filling design: n runs spread evenly over a box of factors. Maximum projection (default), maximin or uniform La... \\
     \texttt{split\_\allowbreak{}data} & experimental & Split data into training and test sets that both resemble the whole data set in joint distribution, outcome included:... \\
+    \texttt{srm\_\allowbreak{}test} & experimental & Sample-ratio-mismatch check for an A/B test or RCT: Pearson chi-square goodness-of-fit test of the observed arm count... \\
     \texttt{support\_\allowbreak{}points} & experimental & Support points: the n points that best represent a sample or a distribution in energy distance. To propagate input un... \\
     \texttt{switchback} & experimental & Design-based analysis of a switchback experiment. \\
     \texttt{switchback\_\allowbreak{}design} & experimental & Randomization points and an assignment path for a switchback experiment. \\
@@ -907,14 +930,20 @@ Function & Category & Description \\
     \texttt{BiTestResult} & inference & Outcome of :func:`bitest`. \\
     \texttt{BootstrapResult} & inference & Container for bootstrap inference results. \\
     \texttt{ClassicTestResult} & inference & Result of one of the tests of this module. \\
+    \texttt{ConleySensitivityResult} & inference & Table of Conley standard errors by distance cutoff. \\
     \texttt{FisherResult} & inference & Result container for Fisher's exact permutation test. \\
+    \texttt{IbragimovMuellerResult} & inference & Result of :func:`ibragimov\_mueller`. \\
     \texttt{JackknifeResult} & inference & Outcome of :func:`jackknife` for a scalar statistic. \\
     \texttt{MetaAnalysisResult} & inference & Result of a summary-data meta-analysis. \\
+    \texttt{MetaRegressionResult} & inference & Result of :func:`meta\_regression`. \\
     \texttt{PATEEstimator} & inference & Population Average Treatment Effect estimator. \\
+    \texttt{RITestResult} & inference & Result of :func:`sp.ri\_test`. \\
     \texttt{RomanoWolfResult} & inference & Container for Romano-Wolf multiple hypothesis testing results. \\
     \texttt{SDTestResult} & inference & Outcome of :func:`sdtest`. \\
     \texttt{SuestResult} & inference & Joint estimates of several OLS equations. \\
+    \texttt{SummaryIndexResult} & inference & A summary index and the ingredients used to build it. \\
     \texttt{TTestResult} & inference & Outcome of :func:`ttest`. \\
+    \texttt{TrimFillResult} & inference & Result of :func:`trim\_and\_fill`. \\
     \texttt{adjust\_\allowbreak{}pvalues} & inference & Adjust p-values for multiple comparisons. \\
     \texttt{benjamini\_\allowbreak{}hochberg} & inference & Benjamini-Hochberg (1995) FDR correction. \\
     \texttt{bitest} & inference & Exact binomial test that a share equals p (Stata bitest / bitesti, R binom.test). The two-sided p-value sums the prob... \\
@@ -923,6 +952,7 @@ Function & Category & Description \\
     \texttt{ci} & inference & Confidence intervals for means (t), variances or standard deviations (chi-squared) and proportions (exact Clopper-Pea... \\
     \texttt{cluster\_\allowbreak{}robust\_\allowbreak{}se} & inference & Return cluster-robust standard errors (diagonal sqrt of vcov). \\
     \texttt{conley} & inference & Compute Conley (1999) spatial -- and optionally spatio-temporal -- HAC \\
+    \texttt{conley\_\allowbreak{}sensitivity} & inference & Conley spatial HAC standard errors, intervals and p-values of an OLS or 2SLS fit across several distance cutoffs, as... \\
     \texttt{cor\_\allowbreak{}test} & inference & Pearson's correlation, or the partial correlation given covariates, with its t test and Fisher-z confidence interval... \\
     \texttt{cr2\_\allowbreak{}se} & inference & CR2 bias-corrected cluster-robust standard errors (Bell \& McCaffrey 2002). \\
     \texttt{cr3\_\allowbreak{}jackknife\_\allowbreak{}vcov} & inference & CR3 cluster-jackknife variance (delete-one-cluster). \\
@@ -930,6 +960,7 @@ Function & Category & Description \\
     \texttt{esize} & inference & Standardised effect sizes of a difference between two group means: Cohen's d, Hedges's g (exact small-sample correcti... \\
     \texttt{fisher\_\allowbreak{}exact} & inference & Fisher's exact randomization test with enhanced features. \\
     \texttt{holm} & inference & Holm (1979) step-down correction. \\
+    \texttt{ibragimov\_\allowbreak{}mueller} & inference & Ibragimov-Mueller t-statistic inference with few heterogeneous groups: estimate the coefficient separately in each of... \\
     \texttt{iv\_\allowbreak{}wild\_\allowbreak{}bootstrap} & inference & WRE wild cluster bootstrap for a single (endogenous) 2SLS coefficient. \\
     \texttt{jackknife} & inference & Delete-one (or delete-one-cluster) jackknife standard errors for any statistic: a function of a DataFrame that return... \\
     \texttt{jackknife\_\allowbreak{}se} & inference & Leave-one-cluster-out jackknife standard errors. \\
@@ -940,9 +971,11 @@ Function & Category & Description \\
     \texttt{loneway} & inference & One-way analysis of variance read as a random-effects model (Stata loneway): the intraclass correlation with its asym... \\
     \texttt{median\_\allowbreak{}test} & inference & Median test (Stata median): classifies every observation as above the pooled median or not and tests independence of... \\
     \texttt{meta\_\allowbreak{}analysis} & inference & Summary-data meta-analysis with fixed- and random-effects pooling. \\
+    \texttt{meta\_\allowbreak{}regression} & inference & Meta-regression of study effects on study-level moderators. \\
     \texttt{multiway\_\allowbreak{}cluster\_\allowbreak{}vcov} & inference & Compute N-way cluster-robust variance of an OLS coefficient vector. \\
     \texttt{oneway} & inference & One-way analysis of variance (Stata oneway, R aov): the F test of equal group means, Bartlett's test of equal varianc... \\
     \texttt{pate} & inference & Estimate the Population Average Treatment Effect (PATE). \\
+    \texttt{positive\_\allowbreak{}correlation\_\allowbreak{}test} & inference & Chiappori-Salanie conditional positive-correlation test for asymmetric information in insurance: given the variables... \\
     \texttt{ppi\_\allowbreak{}mean} & inference & Prediction-powered estimate of a population mean. \\
     \texttt{ppi\_\allowbreak{}ols} & inference & Prediction-powered OLS with a labeled audit sample. \\
     \texttt{prtest} & inference & Large-sample z test that a proportion equals a value, or that two proportions are equal (Stata prtest / prtesti). Tak... \\
@@ -951,14 +984,18 @@ Function & Category & Description \\
     \texttt{robvar} & inference & Robust tests of equal variances across groups (Stata robvar): Levene's W0 on absolute deviations from the group means... \\
     \texttt{romano\_\allowbreak{}wolf} & inference & Romano-Wolf stepdown adjusted p-values for multiple outcomes. \\
     \texttt{sdtest} & inference & Test on the variance of a normal population (Stata sdtest / sdtesti, R var.test). One sample: (n-1)s\textasciicircum{}2/sd0\textasciicircum{}2 against... \\
+    \texttt{sharpened\_\allowbreak{}qvalues} & inference & Benjamini-Krieger-Yekutieli (2006) sharpened two-stage FDR q-values. The default reproduces Anderson's (2008) Stata d... \\
     \texttt{signrank} & inference & Wilcoxon matched-pairs signed-rank test (Stata signrank). Ranks the absolute differences y - other (or y - value), ze... \\
     \texttt{sktest} & inference & Skewness and kurtosis tests for normality with their joint chi-squared(2) test (Stata sktest): D'Agostino's skewness... \\
     \texttt{spearman} & inference & Spearman's rank correlation and the t test that it is zero (Stata spearman, R cor.test with method='spearman', exact=... \\
     \texttt{subcluster\_\allowbreak{}wild\_\allowbreak{}bootstrap} & inference & Subcluster wild cluster bootstrap for few-treated-clusters. \\
     \texttt{suest} & inference & Joint (seemingly unrelated) inference across separately fitted OLS equations. \\
+    \texttt{summary\_\allowbreak{}index} & inference & Summary index of several outcomes: Kling-Liebman-Katz (equal weights on z-scores standardized by the control group) o... \\
     \texttt{swilk} & inference & Shapiro-Wilk W test for normality (Stata swilk, R shapiro.test), with Royston's (1992) normal approximation for the p... \\
+    \texttt{trim\_\allowbreak{}and\_\allowbreak{}fill} & inference & Duval-Tweedie trim-and-fill adjustment for funnel-plot asymmetry. \\
     \texttt{truncated\_\allowbreak{}product} & inference & Combine independent p-values by the truncated product: the product of those at most trunc, referred to its exact null... \\
     \texttt{ttest} & inference & t test on a mean, a paired difference, or a difference of two means (Stata ttest, R t.test). Two independent samples... \\
+    \texttt{two\_\allowbreak{}step\_\allowbreak{}bootstrap} & inference & Cluster (or row) bootstrap of a two-step estimator: re-runs the generated-regressor step and the model of interest on... \\
     \texttt{twoway\_\allowbreak{}cluster} & inference & Compute two-way cluster-robust standard errors. \\
     \texttt{vcov} & inference & Re-report a fitted result under another standard-error choice (vce=) without rebuilding the call: re-runs the recorde... \\
     \texttt{vcov\_\allowbreak{}compare} & inference & Standard errors of one fit under several vce= choices, side by side (one row per request and term, with the ratio to... \\
@@ -977,7 +1014,7 @@ Function & Category & Description \\
     \texttt{PeerEffectsResult} & interference & Container for :func:`peer\_effects` linear-in-means estimates. \\
     \texttt{SpilloverEstimator} & interference & Spillover / interference effects estimator. \\
     \texttt{StaggeredClusterRCTResult} & interference & Staggered-rollout cluster RCT output. \\
-    \texttt{cluster\_\allowbreak{}matched\_\allowbreak{}pair} & interference & Matched-pair cluster RCT estimator (weighted DIM + Bai SE). \\
+    \texttt{cluster\_\allowbreak{}matched\_\allowbreak{}pair} & interference & Matched-pair cluster RCT estimator (cluster-level DIM, pair-difference SE). \\
     \texttt{cluster\_\allowbreak{}staggered\_\allowbreak{}rollout} & interference & Staggered-rollout cluster RCT estimator. \\
     \texttt{dnc\_\allowbreak{}gnn\_\allowbreak{}did} & interference & DiD with double negative controls + (optional) GNN embedding for \\
     \texttt{interference\_\allowbreak{}available\_\allowbreak{}designs} & interference & Return the full list of registered interference ``design`` names. \\
@@ -992,6 +1029,7 @@ Function & Category & Description \\
     \texttt{never\_\allowbreak{}treat} & longitudinal & Convenience: the never-treat regime over K periods. \\
     \texttt{regime} & longitudinal & Build a dynamic or static treatment regime from a string DSL, list, callable, or scalar. Supports 'if <cond> then <a>... \\
     \texttt{FourWayResult} & mediation & Result container for :func:`four\_way\_decomposition`. \\
+    \texttt{IVMediateResult} & mediation & Result of :func:`iv\_mediate`. \\
     \texttt{MediationAnalysis} & mediation & Causal Mediation Analysis estimator. \\
     \texttt{four\_\allowbreak{}way\_\allowbreak{}decomposition} & mediation & Parametric four-way decomposition of TE = CDE + INT\_ref + INT\_med + PIE. \\
     \texttt{mediate\_\allowbreak{}paths} & mediation & Path-specific effects of a binary treatment through ordered mediators. \\
@@ -1075,7 +1113,7 @@ Function & Category & Description \\
     \texttt{pagerank} & network & Google PageRank (Brin \& Page 1998). \\
     \texttt{reciprocity} & network & Directed reciprocity: share of arcs that are reciprocated. \\
     \texttt{transitivity} & network & Global clustering coefficient (transitivity). \\
-    \texttt{CEVAE} & neural\_causal & Minimal CEVAE. Uses PyTorch if available, else a light numpy \\
+    \texttt{CEVAE} & neural\_causal & Minimal CEVAE (requires PyTorch). \\
     \texttt{CEVAEResult} & neural\_causal & Container for CEVAE estimates (ATE, unit-level ITE, loss history). \\
     \texttt{CFRNet} & neural\_causal & Counterfactual Regression Network (Shalit et al. 2017). \\
     \texttt{DragonNet} & neural\_causal & DragonNet: Targeted Regularisation (Shi et al. 2019). \\
@@ -1115,10 +1153,15 @@ Function & Category & Description \\
     \texttt{causal\_\allowbreak{}policy\_\allowbreak{}forest} & ope & Forest of doubly-robust policy trees: ensembles depth-limited trees over AIPW-scored actions to reduce variance and g... \\
     \texttt{sharp\_\allowbreak{}ope\_\allowbreak{}unobserved} & ope & Sharp bounds on off-policy value under unobserved confounding via the marginal-sensitivity Gamma-model (Kallus, Mao,... \\
     \texttt{CrossValidationResult} & other & Outcome of cross-validating one estimand across several engines. \\
+    \texttt{EFCWelfareResult} & other & Outcome of :func:`statspai.efc\_welfare`. \\
     \texttt{FactorResult} & other & Outcome of :func:`factor`. \\
     \texttt{PCAResult} & other & Outcome of :func:`pca`. \\
     \texttt{ParityStatus} & other & Dict-compatible parity record with a human-readable rendering. \\
+    \texttt{PooledPriceRatioResult} & other & Outcome of :func:`statspai.pooled\_price\_ratio`. \\
+    \texttt{PositiveCorrelationResult} & other & Outcome of :func:`statspai.positive\_correlation\_test`. \\
+    \texttt{PrivateInfoBoundResult} & other & Outcome of :func:`statspai.private\_info\_bound`. \\
     \texttt{ResultCard} & other & Structured, JSON-safe card for one fitted result (a ``dict``). \\
+    \texttt{RiskClassSelectionResult} & other & Outcome of :func:`statspai.risk\_class\_selection`. \\
     \texttt{ancova} & other & Covariate-adjusted comparison of group means (ANCOVA). \\
     \texttt{geolift} & other & Estimate geo-experiment lift via synthetic control. \\
     \texttt{negd} & other & Pre/post non-equivalent group design (NEGD). \\
@@ -1170,6 +1213,7 @@ Function & Category & Description \\
     \texttt{tab} & output & Cross-tabulation with chi-squared / Fisher's exact test. \\
     \texttt{verify\_\allowbreak{}replication\_\allowbreak{}pack} & output & Unpack, integrity-check, rerun and diff a replication archive. \\
     \texttt{write\_\allowbreak{}bib} & output & Write a clean BibTeX file from citation strings or entry dicts. \\
+    \texttt{AKMResult} & panel & Result of :func:`sp.akm <statspai.akm>`. \\
     \texttt{Absorber} & panel & Reusable HDFE demean operator. \\
     \texttt{FEOLSResult} & panel & Result of ``sp.feols()``. \\
     \texttt{MEGLMResult} & panel & Container for GLMM fits (``meglm``, ``melogit``, ``mepoisson``, \\
@@ -1180,6 +1224,7 @@ Function & Category & Description \\
     \texttt{PanelUnitRootResult} & panel & Results from panel unit root test. \\
     \texttt{SlopeSpec} & panel & A varying-slope absorbed term. \\
     \texttt{absorb\_\allowbreak{}ols} & panel & OLS with absorbed high-dimensional fixed effects (reghdfe-style). \\
+    \texttt{akm} & panel & Abowd-Kramarz-Margolis worker and firm fixed effects on the connected set of a worker-firm panel, and the variance de... \\
     \texttt{balance\_\allowbreak{}panel} & panel & Balance a panel by keeping only units observed in every time period. \\
     \texttt{causal\_\allowbreak{}impact} & panel & Causal impact of an intervention on a time series: pre-period OLS on the covariate series with an AR(1) latent state... \\
     \texttt{demean} & panel & Return the within-transformed ``x`` and the singleton keep mask. \\
@@ -1192,6 +1237,7 @@ Function & Category & Description \\
     \texttt{hdfe\_\allowbreak{}ols} & panel & reghdfe-style OLS with high-dimensional fixed effects. \\
     \texttt{icc} & panel & Intra-class correlation for a fitted random-intercept model. \\
     \texttt{interactive\_\allowbreak{}fe} & panel & Interactive fixed effects estimator (Bai 2009). \\
+    \texttt{leave\_\allowbreak{}out\_\allowbreak{}mean} & panel & Per-row mean of a variable over the other rows of its group (peer / coworker average), excluding the row itself and t... \\
     \texttt{lrtest} & panel & Likelihood-ratio test comparing a *restricted* and a *full* model. \\
     \texttt{megamma} & panel & Random-effects Gamma GLMM with log link (Stata ``meglm`` ``family(gamma)``). \\
     \texttt{meglm} & panel & Fit a generalised linear mixed model. \\
@@ -1248,6 +1294,7 @@ Function & Category & Description \\
     \texttt{predictions} & postestimation & Unit-level predictions with delta-method standard errors, in the vocabulary of R marginaleffects::predictions; with b... \\
     \texttt{pwcompare} & postestimation & Pairwise comparisons of predictive margins across all levels. \\
     \texttt{slopes} & postestimation & Unit-level partial derivatives of the prediction (marginaleffects::slopes), analytic through interactions and formula... \\
+    \texttt{standardize\_\allowbreak{}coefs} & postestimation & Standardised (beta) coefficients of an OLS, 2SLS or fixed-effects fit: each slope times sd(x)/sd(y) (Stata regress, b... \\
     \texttt{test} & postestimation & Wald test for linear restrictions on coefficients. \\
     \texttt{PowerResult} & power & Container for power analysis results. \\
     \texttt{RetrodesignResult} & power & Result of :func:`retrodesign`. \\
@@ -1265,6 +1312,7 @@ Function & Category & Description \\
     \texttt{power\_\allowbreak{}two\_\allowbreak{}proportions} & power & Power (or sample size) to detect a difference between two proportions. \\
     \texttt{retrodesign} & power & Design analysis (Gelman and Carlin 2014): for a hypothesised true effect and a standard error, the power, the probabi... \\
     \texttt{BoxCoxResult} & regression & Result of :func:`boxcox`. \\
+    \texttt{FMMResult} & regression & Output of :func:`statspai.fmm` (finite mixture of regressions). \\
     \texttt{GAMResult} & regression & Result of :func:`gam`. \\
     \texttt{GLMEstimator} & regression & Generalized Linear Model estimator using IRLS \\
     \texttt{GLMRegression} & regression & Generalized Linear Model with IRLS estimation. \\
@@ -1283,8 +1331,10 @@ Function & Category & Description \\
     \texttt{cloglog} & regression & Complementary log-log regression via maximum likelihood. \\
     \texttt{cnsreg} & regression & Linear regression under linear equality constraints on the coefficients (constant returns to scale, equal slopes, a c... \\
     \texttt{conformal\_\allowbreak{}regression} & regression & Distribution-free prediction intervals for a least-squares regression: split conformal, jackknife+ or exact full conf... \\
+    \texttt{eivreg} & regression & Errors-in-variables regression (Stata eivreg): least squares corrected for classical measurement error in regressors... \\
     \texttt{etpoisson} & regression & Poisson regression with an endogenous binary treatment by maximum likelihood, as Stata's etpoisson; reports the ATE o... \\
     \texttt{etregress} & regression & Endogenous treatment effects model. \\
+    \texttt{fmm} & regression & Finite mixture of regressions (Stata fmm): k latent classes, each with its own linear (with its own error variance),... \\
     \texttt{fracreg} & regression & Fractional response model (Papke \& Wooldridge 1996). \\
     \texttt{gam} & regression & Generalized additive model: g(E[y]) = linear terms + smooth functions of numeric columns: P-spline or thin plate curv... \\
     \texttt{gee} & regression & Generalized estimating equations (Liang-Zeger) for clustered or longitudinal data: a population-averaged GLM with a w... \\
@@ -1328,6 +1378,7 @@ Function & Category & Description \\
     \texttt{robreg} & regression & Robust regression that bounds the influence of outliers: MM (S start, 50\% breakdown, 85\% efficiency by default), Hube... \\
     \texttt{rolling} & regression & Rolling or recursive least squares: the same regression on a window of fixed length that moves through the sample, or... \\
     \texttt{shrinkage} & regression & Prediction with many regressors: ridge, lasso, principal components regression or OLS, with the penalty / number of c... \\
+    \texttt{simex} & regression & Simulation-extrapolation (SIMEX) for regressors measured with additive normal error of known SD: adds more simulated... \\
     \texttt{sqreg} & regression & Simultaneous quantile regression at multiple quantiles. \\
     \texttt{standardize} & regression & Centre numeric inputs and divide by two standard deviations (Gelman 2008), so a coefficient compares one sd below wit... \\
     \texttt{stepwise} & regression & Stepwise variable selection for OLS regression. \\
@@ -1347,7 +1398,6 @@ Function & Category & Description \\
     \texttt{copula\_\allowbreak{}sensitivity} & robustness & Gaussian-copula sensitivity to unobserved confounding. \\
     \texttt{itcv} & robustness & Impact threshold for a confounding variable (Frank 2000): how strongly an omitted variable would have to be correlate... \\
     \texttt{refute} & robustness & Refutation tests for any effect estimator: rerun it on data altered so the answer is known (treatment shuffled, outco... \\
-    \texttt{reset\_\allowbreak{}spec\_\allowbreak{}counter} & robustness & Forget the session's specification-search count (the 'specification\_search' violation that sp.regress / feols / fepoi... \\
     \texttt{robustness\_\allowbreak{}report} & robustness & Run an automated battery of robustness checks. \\
     \texttt{spec\_\allowbreak{}curve} & robustness & Specification curve analysis -- run many model specifications and visualise robustness. \\
     \texttt{subgroup\_\allowbreak{}analysis} & robustness & Run subgroup heterogeneity analysis with forest plot. \\
@@ -1396,6 +1446,7 @@ Function & Category & Description \\
     \texttt{SpatialDiDResult} & spatial & Result object for :func:`spatial\_did`. \\
     \texttt{SpatialIVResult} & spatial & Container for :func:`spatial\_iv` Kelejian-Prucha S2SLS estimates. \\
     \texttt{SpatialModel} & spatial & Unified spatial regression estimator. \\
+    \texttt{SpatialTreatmentResult} & spatial & Result of :func:`spatial\_treatment`: one estimate per distance ring. \\
     \texttt{W} & spatial & Spatial weights matrix with CSR-sparse backing. \\
     \texttt{block\_\allowbreak{}weights} & spatial & Block (regime) spatial weights -- full connectivity within each group. \\
     \texttt{distance\_\allowbreak{}band} & spatial & Distance-band spatial weights -- connect units within a fixed radius. \\
@@ -1406,7 +1457,7 @@ Function & Category & Description \\
     \texttt{gns} & spatial & General nesting spatial model (Manski-type): spatial lag of ``y``, \\
     \texttt{gwr} & spatial & Fit Geographically Weighted Regression. \\
     \texttt{gwr\_\allowbreak{}bandwidth} & spatial & Select a GWR bandwidth by golden-section search. \\
-    \texttt{impacts} & spatial & Compute direct / indirect / total impacts + simulated SEs. \\
+    \texttt{impacts} & spatial & Direct, indirect and total impacts of a spatial regression, with SEs. \\
     \texttt{join\_\allowbreak{}counts} & spatial & Join-count statistics for a binary spatial variable. \\
     \texttt{kernel\_\allowbreak{}weights} & spatial & Kernel (distance-decay) spatial weights from point coordinates. \\
     \texttt{knn\_\allowbreak{}weights} & spatial & k-nearest-neighbour spatial weights from point coordinates. \\
@@ -1434,19 +1485,30 @@ Function & Category & Description \\
     \texttt{spatial\_\allowbreak{}iv} & spatial & Spatial 2SLS estimator. \\
     \texttt{spatial\_\allowbreak{}panel} & spatial & Fit a spatial panel model by concentrated ML (Elhorst 2014). \\
     \texttt{BLPResult} & structural & Results from BLP demand estimation. \\
+    \texttt{ChooSiowResult} & structural & Estimated Choo-Siow transferable-utility matching model. \\
+    \texttt{DDCResult} & structural & Fitted dynamic discrete choice model. \\
+    \texttt{MatchingEquilibrium} & structural & Equilibrium of a Choo-Siow marriage market (IPFP solution). \\
     \texttt{PathAnalysisResult} & structural & Fitted path model. \\
     \texttt{ProductionResult} & structural & Result object for production function estimation. \\
     \texttt{acf} & structural & Alias for sp.ackerberg\_caves\_frazer. Ackerberg-Caves-Frazer (2015) production function estimator. Modern default. Cor... \\
     \texttt{ackerberg\_\allowbreak{}caves\_\allowbreak{}frazer} & structural & Ackerberg-Caves-Frazer (2015) production function estimator. Modern default. Corrects the OP/LP identification proble... \\
     \texttt{blp} & structural & Estimate a BLP random-coefficients logit demand model. \\
     \texttt{blp\_\allowbreak{}instruments} & structural & Characteristics-based instruments for differentiated-products demand. \\
+    \texttt{choo\_\allowbreak{}siow} & structural & Choo-Siow transferable-utility marriage-market model with logit (type-I extreme value) heterogeneity. From household... \\
+    \texttt{ddc} & structural & Single-agent dynamic discrete choice: infinite-horizon, stationary, discrete states, i.i.d. type-I extreme value shoc... \\
+    \texttt{dgp\_\allowbreak{}ddc} & structural & Simulate a Rust (1987)-style engine replacement panel from known parameters (replacement cost, linear or quadratic ma... \\
+    \texttt{efc\_\allowbreak{}welfare} & structural & Einav-Finkelstein-Cullen welfare cost of selection from exogenous price variation: linear demand and average cost cur... \\
     \texttt{levinsohn\_\allowbreak{}petrin} & structural & Levinsohn-Petrin (2003) production function estimator. Uses intermediate inputs (materials/energy) as proxy -- avoids... \\
     \texttt{levpet} & structural & Alias for sp.levinsohn\_petrin. Levinsohn-Petrin (2003) production function estimator. Uses intermediate inputs (mater... \\
     \texttt{markup} & structural & De Loecker \& Warzynski (2012) firm-time markup estimator. Takes a fitted ProductionResult plus revenue and input-cost... \\
     \texttt{olley\_\allowbreak{}pakes} & structural & Olley-Pakes (1996) production function estimator. Two-stage control function with INVESTMENT as the productivity prox... \\
     \texttt{opreg} & structural & Alias for sp.olley\_pakes. Olley-Pakes (1996) production function estimator. Two-stage control function with INVESTMEN... \\
     \texttt{path\_\allowbreak{}analysis} & structural & Path analysis and structural equation models with latent variables, written in lavaan syntax (y \textasciitilde{} a*x + m; f =\textasciitilde{} a + b... \\
+    \texttt{pooled\_\allowbreak{}price\_\allowbreak{}ratio} & structural & Hendren pooled price ratio T(r) and implicit tax t(r) = T(r) - 1 from the distribution of private loss probabilities... \\
+    \texttt{private\_\allowbreak{}info\_\allowbreak{}bound} & structural & Hendren (2013) nonparametric lower bound on private information from subjective probability elicitations: P\_Z = Pr\{L... \\
     \texttt{prod\_\allowbreak{}fn} & structural & Production function estimator (Cobb-Douglas) -- unified method= dispatcher. Solves the simultaneity between input cho... \\
+    \texttt{risk\_\allowbreak{}class\_\allowbreak{}selection} & structural & Azevedo-Beauchamp-Karlsson Linner (2026) pipeline: probit risk model, the insurer's standard risk class (0.75-1.25 x... \\
+    \texttt{smm} & structural & Simulated method of moments: matches data moments to the average of the same moments over S data sets simulated from... \\
     \texttt{wooldridge\_\allowbreak{}prod} & structural & Wooldridge (2009) production function estimator: the level and productivity-substituted equations share the elasticit... \\
     \texttt{long\_\allowbreak{}term\_\allowbreak{}from\_\allowbreak{}short} & surrogate & Long-term ATE under multi-wave short-term surrogates; extends the classical surrogate index to sustained treatments v... \\
     \texttt{proximal\_\allowbreak{}surrogate\_\allowbreak{}index} & surrogate & Proximal surrogate-index estimator: long-term ATE when an unobserved U confounds S->Y, using a proxy W and 2SLS-style... \\
@@ -1540,6 +1602,7 @@ Function & Category & Description \\
     \texttt{cumulative\_\allowbreak{}periodogram\_\allowbreak{}test} & timeseries & Bartlett's test for white noise from the cumulative periodogram: a Kolmogorov-Smirnov statistic for the distance betw... \\
     \texttt{cusum\_\allowbreak{}test} & timeseries & CUSUM test for parameter stability. \\
     \texttt{dlm} & timeseries & Dynamic linear model: regression whose coefficients follow random walks (time-varying parameters; 'y \textasciitilde{} 1' is the loca... \\
+    \texttt{dm\_\allowbreak{}test} & timeseries & Diebold-Mariano test that two forecasts are equally accurate: t ratio of the mean loss differential |e1|\textasciicircum{}power - |e2|... \\
     \texttt{engle\_\allowbreak{}granger} & timeseries & Engle-Granger (1987) two-step cointegration test. \\
     \texttt{ets} & timeseries & Exponential smoothing state space model ETS(error, trend, season): simple exponential smoothing, Holt's linear and da... \\
     \texttt{forecast\_\allowbreak{}accuracy} & timeseries & Accuracy of one or several forecasts against the outcomes: ME, RMSE, MAE, MPE, MAPE, the scaled errors MASE and RMSSE... \\
@@ -1620,6 +1683,7 @@ Function & Category & Description \\
     \texttt{pwcorr} & utils & Pairwise correlation matrix with significance stars. \\
     \texttt{rank} & utils & Rank a variable, optionally within groups. \\
     \texttt{read\_\allowbreak{}data} & utils & Read data from any common format, preserving variable labels. \\
+    \texttt{reset\_\allowbreak{}spec\_\allowbreak{}counter} & utils & Forget the session's specification-search count (the 'specification\_search' violation that sp.regress / feols / fepoi... \\
     \texttt{reshape} & utils & Stata's reshape wide / reshape long with i() and j(): the same column order and rows as Stata, and its refusals (j no... \\
     \texttt{rowcount} & utils & Row-wise count of non-missing values (Stata ``egen rownonmiss``). \\
     \texttt{rowmax} & utils & Row-wise max across ``vars``, ignoring NaN. \\
@@ -1628,6 +1692,7 @@ Function & Category & Description \\
     \texttt{rowsd} & utils & Row-wise standard deviation across ``vars`` (Stata ``egen rowsd``). \\
     \texttt{rowtotal} & utils & Row-wise sum across ``vars``, treating NaN as 0 (Stata ``egen rowtotal``). \\
     \texttt{scalar\_\allowbreak{}iv\_\allowbreak{}projection} & utils & Project a vector of instruments onto a scalar first-stage index. \\
+    \texttt{silence} & utils & Withhold the warnings of named diagnostics inside a with block: 'listwise\_deletion', 'specification\_search', 'treatme... \\
     \texttt{winsor} & utils & Winsorize variables at specified percentiles. \\
     \texttt{write\_\allowbreak{}data} & utils & Write data to a file, keeping variable and value labels. \\
     \texttt{xtset} & utils & Declare the panel and time variables (Stata xtset id t / tsset t): stored in data.attrs and read by sp.lag / sp.lead... \\

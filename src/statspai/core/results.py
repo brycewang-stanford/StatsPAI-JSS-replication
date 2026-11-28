@@ -4,11 +4,23 @@ Unified results class for all econometric models
 
 import warnings
 from html import escape as _html_escape
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+    cast,
+)
 
 import numpy as np
 import pandas as pd
 
+from .._export_path import checks_export_path
+from .._frame_input import accepts_frames
 from ..exceptions import MethodIncompatibility
 from ._result_access import DiDAccessorsMixin
 
@@ -24,6 +36,21 @@ def _scipy_stats() -> Any:
     from scipy import stats as _stats
 
     return _stats
+
+
+def _report_after_headline(payload: Dict[str, Any], rep: Any) -> Dict[str, Any]:
+    """Insert ``report`` after the headline block of an agent payload."""
+    anchor = next(
+        (k for k in ("alpha", "ci", "pvalue", "se", "estimate") if k in payload), None
+    )
+    if anchor is None:
+        return {"report": rep, **payload}
+    out: Dict[str, Any] = {}
+    for k, v in payload.items():
+        out[k] = v
+        if k == anchor:
+            out["report"] = rep
+    return out
 
 
 class SummaryText(str):
@@ -221,6 +248,24 @@ def _label_value(value: Any) -> Any:
     return value
 
 
+def _att_detail_title(cols: Sequence[str]) -> str:
+    """Heading of the ATT detail table, by what indexes its rows.
+
+    Only a table with both a ``group`` and a ``time`` column holds
+    group-time ATTs; an event-study, per-cohort or per-period table is
+    named for what it is.
+    """
+    if "group" in cols and "time" in cols:
+        return "Group-Time ATT Estimates"
+    if "relative_time" in cols:
+        return "Event-Time ATT Estimates"
+    if "group" in cols:
+        return "Group ATT Estimates"
+    if "time" in cols:
+        return "Calendar-Time ATT Estimates"
+    return "ATT Estimates"
+
+
 def _event_study_columns(es: Any) -> Optional[Tuple[str, str]]:
     """``(relative-time column, estimate column)`` of an event-study frame.
 
@@ -248,9 +293,16 @@ def _filter_jsonable_scalars(d: Dict[str, Any]) -> Dict[str, Any]:
     ``model_info['pretrend_test'] = {'statistic': ..., 'pvalue': ...}``
     are the tests an agent needs to see, and dropping them made a test
     that *ran* indistinguishable from one that never did.
+
+    Keys starting with ``_`` are the estimator's working state
+    (``_cluster_ids``, ``_y_resid``, ``_benchmark_refit``) and are left
+    out: an unset one is ``None`` and an object's repr is a string, so
+    both used to pass as scalars.
     """
     out: Dict[str, Any] = {}
     for k, v in (d or {}).items():
+        if str(k).startswith("_"):
+            continue
         j = _to_jsonable(v)
         if isinstance(j, (int, float, str, bool)) or j is None:
             out[str(k)] = j
@@ -263,6 +315,36 @@ def _filter_jsonable_scalars(d: Dict[str, Any]) -> Dict[str, Any]:
             if sub:
                 out[str(k)] = sub
     return out
+
+
+#: Labels estimators give the constant (``sp.liml`` uses Stata's ``_cons``).
+_INTERCEPT_NAMES = frozenset({"Intercept", "_cons", "const"})
+
+
+def _no_focal_term_note(params: Any, short: bool = False) -> Optional[str]:
+    """One line for a regression payload whose headline is ``None``.
+
+    With several regressors and no recorded treatment the envelope names
+    no coefficient (picking one would be a guess). The note says so and
+    where the estimates are, so a reader of ``estimate: null`` does not
+    take the fit for a failed one.
+    """
+    try:
+        slopes = [str(t) for t in params.index if str(t) not in _INTERCEPT_NAMES]
+    except (AttributeError, TypeError):
+        return None
+    if len(slopes) < 2:
+        return None
+    if short:
+        # the minimal payload has a character budget
+        return f"no focal term ({len(slopes)} regressors): see coef_head"
+    shown = ", ".join(slopes[:4]) + (", ..." if len(slopes) > 4 else "")
+    return (
+        f"No focal coefficient: the fit has {len(slopes)} regressors "
+        f"({shown}) and records no treatment, so estimate / se / pvalue / ci "
+        "are null. Read the term you report from `coefficients` "
+        "(`coef_head` at detail='minimal')."
+    )
 
 
 def _validate_probability(value: Any, *, name: str) -> float:
@@ -543,6 +625,8 @@ class EconometricResults:
         bad = ~np.isfinite(se)
         if not bad.any():
             return
+        if (self.model_info or {}).get("inference") == "unavailable":
+            return  # coef_only=True: NaN by request, not a singular variance
         omitted = set((self.model_info or {}).get("omitted", ()) or ())
         terms = [
             str(t) for t, b in zip(self.params.index, bad) if b and t not in omitted
@@ -652,6 +736,11 @@ class EconometricResults:
             }
         )
 
+        if (self.model_info or {}).get("inference") == "unavailable":
+            # coef_only=True: no standard errors exist, so the statistic,
+            # p-value and interval columns would be NaN under a z label.
+            coef_table = coef_table[["Coefficient"]]
+
         # Format the output
         output = []
         output.append("=" * 80)
@@ -674,6 +763,12 @@ class EconometricResults:
         except Exception as exc:  # the table must print regardless
             output.append(f"(inference rule unavailable: {type(exc).__name__})")
 
+        stored_ci = self.data_info.get("stored_ci")
+        if stored_ci:
+            covered = stored_ci.get("coefficients")
+            which = "" if not covered else f" ({', '.join(map(str, covered))})"
+            output.append(f"Intervals{which}: {stored_ci.get('method')}")
+
         # Add model diagnostics
         if self.diagnostics:
             output.append("")
@@ -681,6 +776,10 @@ class EconometricResults:
             output.append("-" * 20)
             width = max(20, *(len(str(k)) for k in self.diagnostics))
             for key, value in self.diagnostics.items():
+                if isinstance(value, (float, np.floating)) and np.isnan(value):
+                    # A statistic the model does not define (R-squared of
+                    # a Poisson fit): a row reading "nan" says nothing.
+                    continue
                 if isinstance(value, (bool, np.bool_)) or value is None:
                     text = str(value)
                 elif isinstance(value, (int, np.integer)):
@@ -692,6 +791,9 @@ class EconometricResults:
                 output.append(f"{key:{width}s}: {text}")
 
         output.append("=" * 80)
+        from ._report import summary_block
+
+        output = list(output) + summary_block(self)
         return SummaryText("\n".join(output))
 
     def inference_rule(self) -> Dict[str, Any]:
@@ -724,6 +826,63 @@ class EconometricResults:
 
         return inference_rule(self)
 
+    def normal_reference(self) -> "EconometricResults":
+        """A copy of the fit whose tests and intervals use the standard normal.
+
+        ``sp.regress`` refers a coefficient to Student's t (with the
+        residual degrees of freedom, or G - 1 under clustering), as Stata
+        ``regress`` and R ``lm`` / ``fixest`` do. Some published tables
+        report normal-reference p-values instead (statsmodels
+        ``use_t=False``, Stata ``ivreg2`` without ``small``). This returns
+        the same estimates and standard errors with p-values, confidence
+        intervals, ``sp.test`` and ``sp.regtable`` stars on z; the fit it
+        is called on is left as it was.
+
+        Returns
+        -------
+        EconometricResults
+            ``inference_rule()["distribution"]`` is ``"z"`` on the copy.
+
+        Examples
+        --------
+        >>> import numpy as np, pandas as pd
+        >>> import statspai as sp
+        >>> rng = np.random.default_rng(0)
+        >>> df = pd.DataFrame({"x": rng.normal(size=12)})
+        >>> df["y"] = df["x"] + rng.normal(size=12)
+        >>> fit = sp.regress("y ~ x", data=df)
+        >>> z = fit.normal_reference()
+        >>> bool(z.pvalues["x"] < fit.pvalues["x"])   # z tails are thinner
+        True
+        >>> bool(np.isclose(z.std_errors["x"], fit.std_errors["x"]))
+        True
+        """
+        import copy as _copy
+
+        from ..exceptions import MethodIncompatibility
+
+        if (self.model_info or {}).get("inference") == "unavailable":
+            raise MethodIncompatibility(
+                "normal_reference(): this fit has no variance, so there is "
+                "no test to refer to a distribution.",
+                recovery_hint="Refit without coef_only=True.",
+            )
+        if "stored_ci" in (self.data_info or {}):
+            raise MethodIncompatibility(
+                "normal_reference(): this fit carries intervals from its own "
+                f"method ({self.data_info['stored_ci'].get('method')}), which a "
+                "normal reference would overwrite.",
+                recovery_hint="Use the intervals the fit reports.",
+            )
+        out = _copy.copy(self)
+        out.model_info = dict(self.model_info or {})
+        out.data_info = {
+            k: v for k, v in (self.data_info or {}).items() if k != "df_by_coefficient"
+        }
+        out.data_info["inference"] = "z"
+        out._compute_statistics()
+        return out
+
     def conf_int(self, alpha: Optional[float] = None) -> pd.DataFrame:
         """
         Return confidence intervals for parameters
@@ -745,6 +904,30 @@ class EconometricResults:
         t_crit = stats.t.ppf(1 - alpha / 2, self._coefficient_df())
         lower = self.params - t_crit * self.std_errors
         upper = self.params + t_crit * self.std_errors
+        stored = self.data_info.get("stored_ci")
+        if stored:
+            # Intervals that are not estimate +/- critical value x SE (a
+            # bootstrap confidence set): they exist only at the level they
+            # were computed at, and are what the fit reports.
+            level = float(stored.get("alpha", self.alpha))
+            if abs(alpha - level) > 1e-12:
+                raise MethodIncompatibility(
+                    f"The intervals of this fit are {stored.get('method')}, "
+                    f"computed at alpha={level:g}; they cannot be rescaled "
+                    f"to alpha={alpha:g}.",
+                    recovery_hint=(
+                        "Refit with the level you want, or build the "
+                        "interval for one coefficient with "
+                        "sp.wild_cluster_boot(..., alpha=, "
+                        "confidence_set=True)."
+                    ),
+                    diagnostics={"alpha": alpha, "stored_alpha": level},
+                )
+            lo = pd.Series(self.conf_int_lower, index=self.params.index)
+            hi = pd.Series(self.conf_int_upper, index=self.params.index)
+            have = lo.notna() & hi.notna()
+            lower = lower.where(~have, lo)
+            upper = upper.where(~have, hi)
 
         return pd.DataFrame(
             {f"{alpha / 2:.3f}": lower, f"{1 - alpha / 2:.3f}": upper},
@@ -813,11 +996,10 @@ class EconometricResults:
             conf_level = 1 - self.alpha
         conf_level = _validate_probability(conf_level, name="conf_level")
         alpha = 1 - conf_level
-        df_resid = self._coefficient_df()
-        stats = _scipy_stats()
-        t_crit = stats.t.ppf(1 - alpha / 2, df_resid)
-        lo = self.params - t_crit * self.std_errors
-        hi = self.params + t_crit * self.std_errors
+        # conf_int() knows when the fit stores its own intervals (a
+        # bootstrap confidence set) instead of estimate +/- crit x SE.
+        bounds = self.conf_int(alpha)
+        lo, hi = bounds.iloc[:, 0], bounds.iloc[:, 1]
 
         def _arr(x: Any) -> np.ndarray:
             return np.asarray(x.values if hasattr(x, "values") else x)
@@ -834,7 +1016,7 @@ class EconometricResults:
             }
         )
 
-    def coef(self, term: str, conf_level: float = 0.95) -> pd.Series:
+    def coef(self, term: str, conf_level: Optional[float] = None) -> pd.Series:
         """One coefficient's full inference row as a named Series.
 
         Shorthand for ``result.tidy().set_index("term").loc[term]`` —
@@ -845,8 +1027,10 @@ class EconometricResults:
         ----------
         term : str
             Coefficient name as it appears in ``params`` / ``tidy()``.
-        conf_level : float, default 0.95
-            CI level for ``conf_low`` / ``conf_high``.
+        conf_level : float, optional
+            CI level for ``conf_low`` / ``conf_high``. Defaults to the
+            fit-time level, as :meth:`tidy` does (0.95 unless the
+            estimator was called with ``alpha=``).
 
         Returns
         -------
@@ -1024,6 +1208,7 @@ class EconometricResults:
 
         return _fixef(self)
 
+    @accepts_frames
     def predict(
         self,
         data: Optional[pd.DataFrame] = None,
@@ -1150,7 +1335,11 @@ class EconometricResults:
             X = self._prediction_design(data)
             offset = self._prediction_offset(data, X.shape[0])
             index = data.index
-        beta = np.asarray(self.params, dtype=float)
+        from ..postestimation._covariance import coefficient_scale
+
+        # irr=True reports exp(b); the linear index uses b (Stata e(b)).
+        on_b = coefficient_scale(self)
+        beta = np.asarray(on_b.params, dtype=float)
         if X.shape[1] != beta.shape[0]:
             raise MethodIncompatibility(
                 f"The prediction design has {X.shape[1]} columns but the model "
@@ -1168,8 +1357,8 @@ class EconometricResults:
                 f"alpha must lie strictly between 0 and 1; got {alpha!r}.",
                 recovery_hint="Use alpha=0.05 for 95% intervals.",
             )
-        cov = self.data_info.get("var_cov")
-        if cov is None:
+        cov = (getattr(on_b, "data_info", None) or {}).get("var_cov")
+        if cov is None and on_b is self:
             cov = getattr(self, "_var_cov", None)
         if cov is None:
             raise MethodIncompatibility(
@@ -1180,10 +1369,21 @@ class EconometricResults:
         cov = np.asarray(cov, dtype=float)
         var_mean = np.maximum(np.einsum("ij,jk,ik->i", X, cov, X), 0.0)
         df_resid = self.data_info.get("df_resid", np.inf)
-        if inverse is not None or df_resid is None or not np.isfinite(df_resid):
+        # The interval of the mean uses the reference distribution of the
+        # coefficients' own intervals: t(G - 1) under clustering, z for
+        # likelihood fits (Stata margins after regress, vce(cluster) / glm).
+        # The residual df gave a prediction at x = 0 a different interval
+        # from the intercept's. A prediction interval is dominated by the
+        # error variance s^2 and keeps t(N - K), as R predict.lm.
+        df_ref = (
+            self._inference_df()
+            if what == "confidence"
+            else (np.inf if df_resid is None else float(df_resid))
+        )
+        if inverse is not None or not np.isfinite(df_ref):
             crit = float(_stats.norm.ppf(1.0 - alpha / 2.0))
         else:
-            crit = float(_stats.t.ppf(1.0 - alpha / 2.0, df_resid))
+            crit = float(_stats.t.ppf(1.0 - alpha / 2.0, df_ref))
 
         if what == "prediction":
             if inverse is not None:
@@ -1397,27 +1597,87 @@ class EconometricResults:
             total = total + fe_offset(self, data, unseen="nan")
         return total
 
-    def residuals(self) -> Optional[np.ndarray]:
+    @property
+    def sample_index(self) -> Optional[pd.Index]:
+        """Labels of the data rows the fit used (``e(sample)``).
+
+        In the order of :meth:`fitted_values` and :meth:`residuals`; rows
+        dropped for missing values (or as singletons) are absent. ``None``
+        when the fit did not record its sample (array input).
         """
-        Return model residuals if available
+        idx = (getattr(self, "data_info", None) or {}).get("sample_index")
+        return None if idx is None else pd.Index(idx)
+
+    def residuals(self, as_series: bool = False) -> Any:
+        """
+        Residuals on the estimation sample.
+
+        Response residuals ``y - fitted_values()`` (for a model with a link,
+        on the scale of the outcome); ``sp.glm`` also stores Pearson and
+        deviance residuals in ``data_info``. After ``sp.feols`` with
+        absorbed effects they are net of the estimated effects (the fitted
+        values include them). After ``sp.panel(method='fe' | 'twoway' |
+        'fd')`` they are the residuals of the transformed (within or
+        first-differenced) model, so ``y`` is not ``fitted + residual``
+        there; a first difference sits on the row of the later period.
+
+        Parameters
+        ----------
+        as_series : bool, default False
+            ``False`` returns the stored array, as before. ``True`` returns
+            a ``pd.Series`` indexed by :attr:`sample_index`, the labels of
+            the rows the fit used, so the residuals line up with the data
+            after listwise deletion (dates for a date-indexed frame).
 
         Returns
         -------
-        np.ndarray or None
-            Residuals
-        """
-        return self.data_info.get("residuals")
+        np.ndarray, pd.Series or None
+            ``None`` if the fit stores no residuals and ``as_series`` is
+            False.
 
-    def fitted_values(self) -> Optional[np.ndarray]:
+        Examples
+        --------
+        >>> import numpy as np, pandas as pd, statspai as sp
+        >>> df = pd.DataFrame({"x": [1.0, 2.0, np.nan, 4.0, 5.0],
+        ...                    "y": [1.1, 1.9, 3.2, 4.1, 4.8]})
+        >>> r = sp.regress("y ~ x", data=df).residuals(as_series=True)
+        >>> list(r.index)
+        [0, 1, 3, 4]
         """
-        Return fitted values if available
+        values = self.data_info.get("residuals")
+        if not as_series:
+            return values
+        from ._fitted_series import sample_series
+
+        return sample_series(values, self.sample_index, "residuals", "residuals()")
+
+    def fitted_values(self, as_series: bool = False) -> Any:
+        """
+        Fitted values on the estimation sample.
+
+        The predicted mean of the outcome (for a model with a link, on the
+        scale of the outcome); the same numbers as ``predict()``.
+
+        Parameters
+        ----------
+        as_series : bool, default False
+            ``False`` returns the stored array, as before. ``True`` returns
+            a ``pd.Series`` indexed by :attr:`sample_index`.
 
         Returns
         -------
-        np.ndarray or None
-            Fitted values
+        np.ndarray, pd.Series or None
+            ``None`` if the fit stores no fitted values and ``as_series``
+            is False.
         """
-        return self.data_info.get("fitted_values")
+        values = self.data_info.get("fitted_values")
+        if not as_series:
+            return values
+        from ._fitted_series import sample_series
+
+        return sample_series(
+            values, self.sample_index, "fitted_values", "fitted_values()"
+        )
 
     def next_steps(self, print_result: bool = False) -> List[Dict[str, str]]:
         """
@@ -1495,6 +1755,48 @@ class EconometricResults:
 
         return econometric_violations(self)
 
+    def report(self, data: Optional[pd.DataFrame] = None) -> Optional[Dict[str, Any]]:
+        """
+        The estimate and interval to report, given this fit's diagnostics.
+
+        The conventional interval when no diagnostic fires; a robust
+        interval when one does (for example the Anderson-Rubin set under a
+        weak first stage); a refusal when no defensible interval exists.
+        The fit's own numbers are unchanged and repeated under
+        ``conventional``.
+
+        Parameters
+        ----------
+        data : DataFrame, optional
+            The estimation data, for reports that resample it (the wild
+            cluster bootstrap interval under few clusters).
+
+        Returns
+        -------
+        dict or None
+            ``None`` when no reporting rule covers this result. Otherwise
+            keys ``status`` (``'conventional'``, ``'adjusted'``,
+            ``'caution'`` or ``'refuse'``), ``estimate``, ``ci``, ``level``,
+            ``ci_method``, ``basis``, ``refuse``, ``conventional`` and
+            ``alternatives``. See :func:`statspai.core._report.recommended_report`.
+
+        Examples
+        --------
+        >>> import numpy as np, pandas as pd
+        >>> import statspai as sp
+        >>> rng = np.random.default_rng(0)
+        >>> df = pd.DataFrame({"z": rng.normal(size=500)})
+        >>> u = rng.normal(size=500)
+        >>> df["x"] = 0.1 * df.z + u + rng.normal(size=500)
+        >>> df["y"] = 0.5 * df.x + u + rng.normal(size=500)
+        >>> rep = sp.iv("y ~ (x ~ z)", data=df).report()
+        >>> rep["status"] in ("adjusted", "refuse")
+        True
+        """
+        from ._report import recommended_report
+
+        return recommended_report(self, data=data)
+
     def to_agent_summary(self) -> Dict[str, Any]:
         """
         JSON-ready *nested* summary for agent consumption.
@@ -1538,6 +1840,7 @@ class EconometricResults:
 
         return econometric_agent_summary(self)
 
+    @checks_export_path("word")
     def to_docx(self, filename: str, title: Optional[str] = None) -> None:
         """
         Export results to a Word (.docx) document.
@@ -1602,6 +1905,7 @@ class EconometricResults:
         lines.insert(anchor + 1, f"\\label{{{label}}}")
         return "\n".join(lines)
 
+    @checks_export_path("latex")
     def to_latex(
         self,
         path: Optional[str] = None,
@@ -1717,6 +2021,7 @@ class EconometricResults:
             Path(path).write_text(md, encoding="utf-8")
         return md
 
+    @checks_export_path("excel")
     def to_excel(self, path: str, **kwargs: Any) -> str:
         """Write the regression result to a styled ``.xlsx`` workbook.
 
@@ -1727,6 +2032,7 @@ class EconometricResults:
         self._as_regtable(**kwargs).to_excel(path)
         return path
 
+    @checks_export_path("word")
     def to_word(
         self,
         path: str,
@@ -1748,18 +2054,43 @@ class EconometricResults:
         return path
 
     def plot(self, type: str = "auto", **kwargs: Any) -> Any:
-        """Coefficient plot of this fit (``sp.coefplot``).
+        """Coefficient plot of this fit, or its fitted values.
 
-        ``type`` is ``'auto'`` or ``'coefplot'``; ``**kwargs`` go to
-        :func:`statspai.coefplot` (``variables=``, ``drop=["Intercept"]``,
-        ``alpha=``, ``ax=`` ...). Returns ``(fig, ax)``.
+        ``type='auto'`` or ``'coefplot'`` (the default) draws the
+        coefficients with their intervals (``sp.coefplot``); ``**kwargs``
+        go to :func:`statspai.coefplot` (``variables=``,
+        ``drop=["Intercept"]``, ``alpha=``, ``ax=`` ...). The coefficient
+        plot stays the default because the coefficients are what a
+        regression in this package reports first.
+
+        ``type='fitted'`` draws the observed values of the estimation
+        sample with the fitted values and a pointwise interval for them
+        (``interval='confidence'`` for the mean, ``'prediction'`` for a
+        new observation of a linear model, or ``'none'``; ``alpha=``;
+        ``data=`` after a fit with absorbed fixed effects; ``ax=``). The
+        observations are ordered by fitted value, or by date on a
+        date-indexed sample. Returns ``(fig, ax)``.
+
+        Examples
+        --------
+        >>> import numpy as np, pandas as pd, statspai as sp
+        >>> rng = np.random.default_rng(0)
+        >>> df = pd.DataFrame({"x": rng.normal(size=60)})
+        >>> df["y"] = 1 + df["x"] + rng.normal(size=60)
+        >>> fig, ax = sp.regress("y ~ x", data=df).plot(type="fitted")
+        >>> ax.get_xlabel()
+        'observation, ordered by fitted value'
         """
-        if type not in ("auto", "coefplot"):
+        if type not in ("auto", "coefplot", "fitted"):
             raise MethodIncompatibility(
                 f"plot(type={type!r}) is not a plot this result can draw.",
-                recovery_hint="Use type='auto' or 'coefplot'.",
+                recovery_hint="Use type='auto', 'coefplot' or 'fitted'.",
                 diagnostics={"type": type},
             )
+        if type == "fitted":
+            from ._fitted_plot import fitted_plot
+
+            return fitted_plot(self, **kwargs)
         from ..output.modelsummary import coefplot
 
         return coefplot(self, **kwargs)
@@ -1785,13 +2116,18 @@ class EconometricResults:
         endog = (
             list((iv or {}).get("endog_names") or []) if isinstance(iv, dict) else []
         )
+        if not endog:
+            # sp.liml records its endogenous regressors in model_info
+            recorded = self.model_info.get("endog_vars")
+            if isinstance(recorded, (list, tuple)):
+                endog = list(recorded)
         if len(endog) == 1 and str(endog[0]) in terms:
             return str(endog[0]), "endogenous regressor"
         for key in ("focal_term", "treatment", "treat"):
             value = self.model_info.get(key)
             if isinstance(value, str) and value in terms:
                 return value, f"model_info[{key!r}]"
-        slopes = [t for t in terms if t != "Intercept"]
+        slopes = [t for t in terms if t not in _INTERCEPT_NAMES]
         if len(slopes) == 1:
             return slopes[0], "only regressor"
         return None, None
@@ -1811,6 +2147,9 @@ class EconometricResults:
         }
         term, rule = self._focal_term()
         if term is None:
+            note = _no_focal_term_note(getattr(self, "params", None))
+            if note:
+                out["headline_note"] = note
             return out
         try:
             pos = [str(t) for t in self.params.index].index(term)
@@ -1911,9 +2250,11 @@ class EconometricResults:
             if fit_stats:
                 base["fit_stats"] = fit_stats
             if base.get("focal_term") is None:
+                if "headline_note" in base:
+                    base["headline_note"] = _no_focal_term_note(self.params, short=True)
                 # No designated coefficient: carry a few so the numbers an
                 # agent asked for are not dropped at this level.
-                terms = [t for t in self.params.index if str(t) != "Intercept"]
+                terms = [t for t in self.params.index if str(t) not in _INTERCEPT_NAMES]
                 se = self.std_errors
                 base["coef_head"] = {
                     str(t): [
@@ -2005,6 +2346,16 @@ class EconometricResults:
             for alt in v.get("alternatives", []) or []:
                 if alt and alt not in suggested:
                     suggested.append(alt)
+
+        try:
+            rep = self.report()
+        except Exception as exc:
+            rep = None
+            record_degradation(degradations, section="report", exc=exc)
+        if rep is not None:
+            # Right after the headline, so a reader that stops early (or a
+            # client that truncates) still sees what to report.
+            base = _report_after_headline(base, _to_jsonable(rep))
 
         base.update(
             {
@@ -2429,6 +2780,19 @@ def _unbounded_label(value: Any, text: str) -> str:
     return text
 
 
+def _all_nan(*values: Any) -> bool:
+    """True when every value is missing (None or NaN)."""
+    for value in values:
+        if value is None:
+            continue
+        try:
+            if not np.isnan(float(value)):
+                return False
+        except (TypeError, ValueError):
+            return False
+    return True
+
+
 def _latex_escape(value: Any) -> str:
     """Escape LaTeX specials in a data cell (lazy import)."""
     from ..output._format import latex_escape
@@ -2444,6 +2808,25 @@ def _format_pvalue(value: Any) -> str:
 
 
 _AUTO = "auto"
+
+
+def _balance_stage(table: Any) -> Optional[str]:
+    """``attrs['stage']`` of a covariate-balance table, else ``None``.
+
+    ``sp.match`` labels the balance table it stores as ``detail`` with
+    ``'before matching'`` and the matched sample's table
+    (``model_info['balance_after']``) with ``'after matching'``.
+    """
+    if not isinstance(table, pd.DataFrame) or "smd" not in table.columns:
+        return None
+    stage = table.attrs.get("stage")
+    return str(stage) if stage else None
+
+
+def _balance_footnote(table: pd.DataFrame) -> List[str]:
+    """One line naming the SMD denominator, when the table records it."""
+    denom = table.attrs.get("smd_denominator")
+    return [f"  smd = difference in means / {denom}"] if denom else []
 
 
 class CausalResult(DiDAccessorsMixin):
@@ -3779,8 +4162,13 @@ class CausalResult(DiDAccessorsMixin):
 
         At the fit-time ``alpha`` the headline row is the interval the
         estimator reported (``result.ci`` -- a bootstrap or t interval stays
-        what it was).  Any other ``alpha`` uses the normal approximation
-        ``estimate -/+ z * se``.
+        what it was).  Any other ``alpha`` gives the pointwise interval
+        ``estimate -/+ crit * se`` on the fit's own reference distribution:
+        t with ``model_info['df_resid']`` degrees of freedom when the fit
+        recorded them, the normal otherwise. This is the interval
+        :meth:`tidy` (``conf_level=1 - alpha``) and :meth:`summary`
+        (``alpha=``) report; before 1.42 this method always used the
+        normal.
 
         Parameters
         ----------
@@ -3803,9 +4191,9 @@ class CausalResult(DiDAccessorsMixin):
         a = fit_alpha if alpha is None else _validate_probability(alpha, name="alpha")
         params = self.params
         se = self.std_errors
-        z = float(_scipy_stats().norm.ppf(1 - a / 2))
-        lower = params - z * se
-        upper = params + z * se
+        crit = self._interval_crit(a)
+        lower = params - crit * se
+        upper = params + crit * se
         ci = self.ci
         if (
             len(params) == 1
@@ -4077,20 +4465,44 @@ class CausalResult(DiDAccessorsMixin):
         lines.append("")
 
         stars = self._stars(self.pvalue)
+        # The interval at the requested level. The stored ``ci`` is at the
+        # fit-time level; printing it under another level's label (as this
+        # did until 2026-10) misstated the coverage. A stored interval of
+        # the form estimate -/+ crit * se is rescaled, as tidy() does;
+        # any other (bootstrap, bias-corrected, test inversion) cannot be,
+        # and is printed at its own level with a note.
+        fit_alpha = self._fit_alpha()
+        ci_lo, ci_hi = self.ci[0], self.ci[1]
+        level_note: Optional[str] = None
+        if abs(alpha - fit_alpha) > 1e-9:
+            if self._ci_is_symmetric(fit_alpha):
+                crit = self._interval_crit(alpha)
+                ci_lo = self.estimate - crit * self.se
+                ci_hi = self.estimate + crit * self.se
+            else:
+                level_note = (
+                    f"  (alpha={alpha:g} not applied: this interval is not "
+                    "estimate -/+ crit * se and is shown at the fit-time "
+                    "level; refit with alpha= for another level.)"
+                )
+                alpha = fit_alpha
         # One precision for the estimate, its SE and the interval it implies.
-        point, se, lo, hi = _format_pair(
-            self.estimate, self.se, self.ci[0], self.ci[1], fmt=fmt
-        )
+        point, se, lo, hi = _format_pair(self.estimate, self.se, ci_lo, ci_hi, fmt=fmt)
         # An unbounded end (test-inversion intervals can have one) is an
         # answer, not a missing value: print it rather than a blank.
-        lo = _unbounded_label(self.ci[0], lo)
-        hi = _unbounded_label(self.ci[1], hi)
+        lo = _unbounded_label(ci_lo, lo)
+        hi = _unbounded_label(ci_hi, hi)
         # Keep the sign column that " .6f" used to provide.
         signed = point if point.startswith("-") else f" {point}"
         lines.append(f"  {self.estimand}:      {signed} {stars}")
-        lines.append(f"  Std. Error:  ({se})")
+        # A headline with no standard error (a test statistic, e.g. the
+        # rddensity T) prints no empty "Std. Error: ()" / "[, ]" lines.
         pct = int(100 * (1 - alpha))
-        lines.append(f"  [{pct}% CI]:    [{lo},  {hi}]")
+        if not _all_nan(self.se, ci_lo, ci_hi):
+            lines.append(f"  Std. Error:  ({se})")
+            lines.append(f"  [{pct}% CI]:    [{lo},  {hi}]")
+        if level_note is not None:
+            lines.append(level_note)
         lines.append(f"  P-value:     {_format_pvalue(self.pvalue)}")
         lines.append("")
 
@@ -4173,6 +4585,7 @@ class CausalResult(DiDAccessorsMixin):
                     for c in [
                         "group",
                         "time",
+                        "relative_time",
                         "att",
                         "se",
                         "ci_lower",
@@ -4181,7 +4594,7 @@ class CausalResult(DiDAccessorsMixin):
                     ]
                     if c in self.detail.columns
                 ]
-                title_str = "Group-Time ATT Estimates"
+                title_str = _att_detail_title(cols)
             elif "method" in self.detail.columns and "estimate" in self.detail.columns:
                 # RD-style inference table
                 cols = [
@@ -4202,18 +4615,40 @@ class CausalResult(DiDAccessorsMixin):
                 # Regression format (variable / coefficient / se)
                 cols = [
                     c
-                    for c in ["variable", "coefficient", "se", "tstat", "pvalue"]
+                    for c in ["variable", "coefficient", "se", "tstat", "z", "pvalue"]
                     if c in self.detail.columns
                 ]
                 title_str = "Regression Coefficients"
             else:
                 cols = list(self.detail.columns)
                 title_str = "Detailed Estimates"
+            # A balance table says which sample it describes
+            # (``detail.attrs['stage']``, set by sp.match): the table under
+            # an unlabelled heading was read as the balance after matching
+            # when it is the balance before.
+            stage = _balance_stage(self.detail)
+            if stage is not None:
+                title_str = f"Covariate Balance, {stage}"
             lines.append("-" * 78)
             lines.append(f"  {title_str}")
             lines.append("-" * 78)
             lines.append(self.detail[cols].to_string(index=False, float_format="%.4f"))
+            lines.extend(_balance_footnote(self.detail))
             lines.append("")
+            after = self.model_info.get("balance_after")
+            after_stage = _balance_stage(after)
+            if (
+                stage is not None
+                and after_stage is not None
+                and isinstance(after, pd.DataFrame)
+                and len(after) > 0
+            ):
+                lines.append("-" * 78)
+                lines.append(f"  Covariate Balance, {after_stage}")
+                lines.append("-" * 78)
+                lines.append(after.to_string(index=False, float_format="%.4f"))
+                lines.extend(_balance_footnote(after))
+                lines.append("")
 
         # Pre-trend test
         # ``None`` when no test was run (``pretest='none'``, or an event
@@ -4221,7 +4656,12 @@ class CausalResult(DiDAccessorsMixin):
         pt = self.model_info.get("pretrend_test")
         if isinstance(pt, dict) and "statistic" in pt and "pvalue" in pt:
             dof = pt.get("df")
-            label = f"chi2({dof})" if dof is not None else "chi2"
+            if dof is not None and pt.get("df_denom") is not None:
+                # An F test (the event-study regression's clustered Wald
+                # test divided by its number of restrictions).
+                label = f"F({dof}, {int(pt['df_denom'])})"
+            else:
+                label = f"chi2({dof})" if dof is not None else "chi2"
             lines.append("-" * 78)
             p_f, p_chi2 = pt.get("pvalue_f"), pt.get("pvalue_chi2")
             if p_f is not None and p_chi2 is not None:
@@ -4318,11 +4758,53 @@ class CausalResult(DiDAccessorsMixin):
         lines.append("=" * 78)
         lines.append("  * p<0.1, ** p<0.05, *** p<0.01")
 
+        from ._report import summary_block
+
+        lines = list(lines) + summary_block(self)
         return SummaryText("\n".join(lines))
 
     # ------------------------------------------------------------------
     # Broom-style tidy interface (CausalResult)
     # ------------------------------------------------------------------
+
+    def _fit_alpha(self) -> float:
+        """Significance level the stored interval ``ci`` was built at."""
+        return (
+            0.05
+            if self.alpha is None
+            else _validate_probability(self.alpha, name="alpha")
+        )
+
+    def _ci_is_symmetric(self, alpha: float) -> bool:
+        """Whether the stored ``ci`` is ``estimate -/+ crit * se`` at ``alpha``."""
+        try:
+            est, se = float(self.estimate), float(self.se)
+            lo, hi = float(self.ci[0]), float(self.ci[1])
+        except (TypeError, ValueError, IndexError):
+            return False
+        if not (np.isfinite([est, se, lo, hi]).all() and se > 0):
+            return False
+        half = self._interval_crit(alpha) * se
+        return bool(
+            abs(lo - (est - half)) <= 1e-6 * half
+            and abs(hi - (est + half)) <= 1e-6 * half
+        )
+
+    def _interval_crit(self, alpha: float) -> float:
+        """Critical value of a ``1 - alpha`` pointwise interval.
+
+        t with ``model_info['df_resid']`` degrees of freedom when the fit
+        recorded them (small-sample estimators), the normal otherwise.
+        """
+        df_resid = self.model_info.get("df_resid", None)
+        stats = _scipy_stats()
+        try:
+            usable = df_resid is not None and bool(np.isfinite(df_resid))
+        except TypeError:
+            usable = False
+        if usable and df_resid > 0:
+            return float(stats.t.ppf(1 - alpha / 2, df_resid))
+        return float(stats.norm.ppf(1 - alpha / 2))
 
     def tidy(self, conf_level: Optional[float] = None) -> pd.DataFrame:
         """Long-format coefficient table, broom-compatible.
@@ -4332,6 +4814,16 @@ class CausalResult(DiDAccessorsMixin):
         study coefficients, those rows are appended with a ``type``
         column distinguishing ``'main'``, ``'group_time'``, or
         ``'event_study'``.
+
+        Parameters
+        ----------
+        conf_level : float, optional
+            Interval level; defaults to the fit-time level, at which the
+            stored intervals are reported as they are. At any other level
+            every row is the pointwise ``estimate -/+ crit * se``, with
+            ``crit`` from t(``model_info['df_resid']``) when recorded and
+            the normal otherwise (uniform bands and bootstrap intervals
+            exist only at the fit-time level).
 
         Columns
         -------
@@ -4350,25 +4842,36 @@ class CausalResult(DiDAccessorsMixin):
         1
         """
         # Main row
+        fit_alpha = self._fit_alpha()
         if conf_level is not None:
             conf_level = _validate_probability(conf_level, name="conf_level")
             alpha = 1 - conf_level
         else:
-            alpha = _validate_probability(self.alpha, name="alpha")
-        if conf_level is not None and abs(conf_level - (1 - self.alpha)) > 1e-9:
-            # Recompute CI at requested conf_level. Prefer t-distribution
-            # when df_resid is recorded (small-sample correctness);
-            # fall back to normal only when no df is available (e.g. CS /
-            # synth results where influence-function SEs are asymptotic).
-            df_resid = self.model_info.get("df_resid", None)
-            stats = _scipy_stats()
-            if df_resid is not None and np.isfinite(df_resid) and df_resid > 0:
-                crit = stats.t.ppf(1 - alpha / 2, df_resid)
-            else:
-                crit = stats.norm.ppf(1 - alpha / 2)
+            alpha = fit_alpha
+        # At a level other than the fit-time one every row is recomputed as
+        # the pointwise interval ``estimate -/+ crit * se``; the stored
+        # bounds (which may be uniform bands or bootstrap intervals) belong
+        # to the fit-time level only. Until 2026-10 only the headline row
+        # was recomputed and the event-study / group-time rows kept their
+        # 95% bounds under the requested label.
+        rescale = abs(alpha - fit_alpha) > 1e-9
+        crit = self._interval_crit(alpha)
+        if rescale:
             lo, hi = (self.estimate - crit * self.se, self.estimate + crit * self.se)
         else:
             lo, hi = self.ci
+
+        def _bounds(r: "pd.Series", est: Any, se: Any) -> Tuple[Any, Any]:
+            """Interval of one table row at the requested level."""
+            fallback = (
+                (est - crit * se, est + crit * se)
+                if pd.notna(est) and pd.notna(se)
+                else (np.nan, np.nan)
+            )
+            if rescale:
+                return fallback
+            return (r.get("ci_lower", fallback[0]), r.get("ci_upper", fallback[1]))
+
         main_row = {
             "term": self.estimand,
             "estimate": self.estimate,
@@ -4397,8 +4900,7 @@ class CausalResult(DiDAccessorsMixin):
                 pv = r.get("pvalue", np.nan)
                 if pd.isna(pv) and pd.notna(att) and pd.notna(se) and se > 0:
                     pv = float(2 * _scipy_stats().norm.sf(abs(att / se)))
-                lo_r = r.get("ci_lower", att - 1.96 * se if pd.notna(att) else np.nan)
-                hi_r = r.get("ci_upper", att + 1.96 * se if pd.notna(att) else np.nan)
+                lo_r, hi_r = _bounds(r, att, se)
                 term = f"event_{int(e):+d}" if pd.notna(e) else "event"
                 if by_cohort and pd.notna(r.get("cohort")):
                     term += f"_cohort_{_label_value(r.get('cohort'))}"
@@ -4448,6 +4950,9 @@ class CausalResult(DiDAccessorsMixin):
                 return "att"
 
             for _, r in self.detail.iterrows():
+                low, high = _bounds(r, r.get("att"), r.get("se"))
+                if not rescale and not {"ci_lower", "ci_upper"} <= set(detail_cols):
+                    low, high = r.get("ci_lower", np.nan), r.get("ci_upper", np.nan)
                 rows.append(
                     {
                         "term": _label(r),
@@ -4459,8 +4964,8 @@ class CausalResult(DiDAccessorsMixin):
                             else np.nan
                         ),
                         "p_value": r.get("pvalue", np.nan),
-                        "conf_low": r.get("ci_lower", np.nan),
-                        "conf_high": r.get("ci_upper", np.nan),
+                        "conf_low": low,
+                        "conf_high": high,
                         "type": row_type,
                     }
                 )
@@ -4738,10 +5243,10 @@ class CausalResult(DiDAccessorsMixin):
     ) -> Any:
         """Boundary densities of a manipulation test, each with its interval.
 
-        The headline of ``sp.rddensity`` is a T statistic while its ``ci`` is
-        on the density-difference scale, so the generic coefplot drew an
-        error bar from a point outside its own interval and matplotlib
-        raised "'yerr' must not contain negative values".
+        The headline of ``sp.rddensity`` is a T statistic with no SE or
+        interval of its own (before 1.43.1 its ``ci`` was on the density-
+        difference scale, and the generic coefplot drew an error bar from a
+        point outside its own interval). Plot the two boundary densities.
         """
         if not self._is_density_test():
             raise MethodIncompatibility(
@@ -4953,6 +5458,7 @@ class CausalResult(DiDAccessorsMixin):
             Path(path).write_text(html, encoding="utf-8")
         return html
 
+    @checks_export_path("excel")
     def to_excel(self, path: str, digits: int = 6) -> str:
         """Write the result to ``.xlsx``.
 
@@ -4985,6 +5491,7 @@ class CausalResult(DiDAccessorsMixin):
                 )
         return path
 
+    @checks_export_path("word")
     def to_word(
         self,
         path: str,
@@ -5094,6 +5601,7 @@ class CausalResult(DiDAccessorsMixin):
         doc.save(path)
         return path
 
+    @checks_export_path("latex")
     def to_latex(
         self,
         path: Optional[str] = None,
@@ -5513,6 +6021,48 @@ class CausalResult(DiDAccessorsMixin):
 
         return causal_violations(self)
 
+    def report(self, data: Optional[pd.DataFrame] = None) -> Optional[Dict[str, Any]]:
+        """
+        The estimate and interval to report, given this fit's diagnostics.
+
+        The conventional interval when no diagnostic fires; a robust
+        interval when one does (for example the Anderson-Rubin set under a
+        weak first stage); a refusal when no defensible interval exists.
+        The fit's own numbers are unchanged and repeated under
+        ``conventional``.
+
+        Parameters
+        ----------
+        data : DataFrame, optional
+            The estimation data, for reports that resample it (the wild
+            cluster bootstrap interval under few clusters).
+
+        Returns
+        -------
+        dict or None
+            ``None`` when no reporting rule covers this result. Otherwise
+            keys ``status`` (``'conventional'``, ``'adjusted'``,
+            ``'caution'`` or ``'refuse'``), ``estimate``, ``ci``, ``level``,
+            ``ci_method``, ``basis``, ``refuse``, ``conventional`` and
+            ``alternatives``. See :func:`statspai.core._report.recommended_report`.
+
+        Examples
+        --------
+        >>> import numpy as np, pandas as pd
+        >>> import statspai as sp
+        >>> rng = np.random.default_rng(0)
+        >>> df = pd.DataFrame({"z": rng.normal(size=500)})
+        >>> u = rng.normal(size=500)
+        >>> df["x"] = 0.1 * df.z + u + rng.normal(size=500)
+        >>> df["y"] = 0.5 * df.x + u + rng.normal(size=500)
+        >>> rep = sp.iv("y ~ (x ~ z)", data=df).report()
+        >>> rep["status"] in ("adjusted", "refuse")
+        True
+        """
+        from ._report import recommended_report
+
+        return recommended_report(self, data=data)
+
     def to_agent_summary(self) -> Dict[str, Any]:
         """
         JSON-ready *nested* summary for agent consumption.
@@ -5701,6 +6251,14 @@ class CausalResult(DiDAccessorsMixin):
             "n_obs": _to_jsonable(self.n_obs),
             "citation_key": _to_jsonable(self._citation_key),
         }
+        # A result whose headline needs a companion quantity to be read
+        # (rddensity: T, and the density difference with its SE / CI)
+        # names it in model_info['minimal_fields']; it never overrides
+        # the envelope keys above.
+        extra = self.model_info.get("minimal_fields")
+        if isinstance(extra, dict):
+            for key, value in extra.items():
+                out.setdefault(str(key), _to_jsonable(value))
 
         if detail == "minimal":
             return out
@@ -5749,6 +6307,16 @@ class CausalResult(DiDAccessorsMixin):
             for alt in v.get("alternatives", []) or []:
                 if alt and alt not in suggested:
                     suggested.append(alt)
+
+        try:
+            rep = self.report()
+        except Exception as exc:
+            rep = None
+            record_degradation(degradations, section="report", exc=exc)
+        if rep is not None:
+            # Right after the headline, so a reader that stops early (or a
+            # client that truncates) still sees what to report.
+            out = _report_after_headline(out, _to_jsonable(rep))
 
         out.update(
             {
@@ -5800,6 +6368,7 @@ class CausalResult(DiDAccessorsMixin):
             default=_to_jsonable,
         )
 
+    @checks_export_path("word")
     def to_docx(self, filename: str, title: Optional[str] = None) -> None:
         """
         Export results to a Word (.docx) document.
@@ -6219,10 +6788,10 @@ class CausalResult(DiDAccessorsMixin):
             if "att" in self.detail.columns:
                 cols = [
                     c
-                    for c in ["group", "time", "att", "se", "pvalue"]
+                    for c in ["group", "time", "relative_time", "att", "se", "pvalue"]
                     if c in self.detail.columns
                 ]
-                title_str = "Group-Time ATT Estimates"
+                title_str = _att_detail_title(cols)
             else:
                 cols = list(self.detail.columns)
                 title_str = "Detail"

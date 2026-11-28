@@ -55,6 +55,7 @@ from typing import Any, ClassVar, Dict, List, Optional, Tuple
 import numpy as np
 from scipy import stats
 
+from .._frame_input import accepts_frames
 from .._result_serialize import ResultProtocolMixin
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -253,6 +254,7 @@ class RLassoLogitFit(ResultProtocolMixin):
     def selected(self) -> List[str]:
         return [self.colnames[j] for j in np.where(self.index)[0]]
 
+    @accepts_frames
     def predict(self, newX: np.ndarray, type: str = "response") -> np.ndarray:
         """Predict on ``newX`` — ``type='response'`` (probabilities) or
         ``'link'`` (log-odds).  Mirrors ``hdm::predict.rlassologit``."""
@@ -339,6 +341,9 @@ def rlassologit(
         X = X.reshape(-1, 1)
     y = np.asarray(y, dtype=float).ravel()
     n, p = X.shape
+    from ._core import _require_finite
+
+    _require_finite(X, y, "rlassologit")
 
     # Fail loudly on non-binary input (CLAUDE.md §7): a logistic model is
     # only defined for a 0/1 response.  Without this guard, continuous or

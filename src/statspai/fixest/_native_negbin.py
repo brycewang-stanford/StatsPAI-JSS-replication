@@ -18,9 +18,17 @@ import numpy as np
 import pandas as pd
 
 from ..core.results import EconometricResults
-from ._native import Plan, _attach_fe, _inference, _model_info, _psd_two_way
+from ._native import (
+    Plan,
+    _attach_fe,
+    _inference,
+    _model_info,
+    _names_user_columns,
+    _psd_two_way,
+)
 
 
+@_names_user_columns
 def fit_fenegbin(p: Plan, fml: str) -> EconometricResults:
     """Fit a planned ``sp.feglm(family='negbin')`` call natively."""
     from ..fast._fenegbin import fenegbin_fit
@@ -66,6 +74,7 @@ def fit_fenegbin(p: Plan, fml: str) -> EconometricResults:
     model_info["theta_se"] = theta_se
     model_info["converged"] = bool(res.converged)
     model_info["iterations"] = int(res.iterations)
+    model_info["n_iter"] = int(res.iterations)
     if res.n_dropped_separation:
         model_info["n_dropped_separation"] = int(res.n_dropped_separation)
         warnings.warn(

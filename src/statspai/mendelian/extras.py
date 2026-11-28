@@ -33,6 +33,7 @@ import numpy as np
 from scipy import stats
 
 from .._result_serialize import ResultProtocolMixin
+from ..exceptions import MethodIncompatibility
 
 __all__ = [
     "ModeBasedResult",
@@ -177,12 +178,15 @@ def mr_mode(
     seed: Optional[int] = None,
     phi: float = 1.0,
     refine: bool = False,
+    stderror: Optional[str] = None,
 ) -> ModeBasedResult:
     """Mode-based MR estimator (Hartwig, Davey Smith & Bowden 2017).
 
-    Matches ``MendelianRandomization::mr_mbe(stderror = "simple")`` to
-    machine precision in both weightings: same bandwidth rule, same
-    512-point density grid, same bootstrap construction.
+    Matches ``MendelianRandomization::mr_mbe`` to machine precision in
+    both weightings when ``stderror`` is given the value passed to
+    ``mr_mbe``: same bandwidth rule, same 512-point density grid, same
+    bootstrap construction. The default here is ``stderror="delta"``;
+    ``mr_mbe``'s own default is ``"simple"``.
 
     .. versionchanged:: 1.28.0
        The bandwidth was a weighted-SD / IQR rule rather than Hartwig et
@@ -208,6 +212,24 @@ def mr_mode(
         density. Leave ``False`` to reproduce ``mr_mbe``.
     n_boot : int, default 1000
         Bootstrap replicates for SE.
+    stderror : {"simple", "delta"}, optional
+        Standard error of each ratio estimate, which sets the weights of
+        the weighted mode and the spread of the bootstrap draws.
+        ``"simple"`` is the first-order ``se_outcome / |beta_exposure|``,
+        which treats the exposure associations as known (the NOME
+        assumption; the default of ``mr_mbe``). ``"delta"`` adds the
+        second-order term for their sampling error,
+        ``sqrt(se_y^2 / bx^2 + by^2 se_x^2 / bx^4)``
+        (``mr_mbe(stderror = "delta")``; ``TwoSampleMR``'s weighted mode
+        relaxes NOME in the same way). With weak or imprecise instruments
+        the ``"simple"`` standard error can be several times too small
+        (2.7 times on the ``TwoSampleMR`` example data). Not given, the
+        call uses ``"delta"``.
+
+        .. versionchanged:: 1.45
+           The default is ``"delta"``; it was ``"simple"``. Pass
+           ``stderror="simple"`` for the earlier numbers (the ``mr_mbe``
+           default).
 
     References
     ----------
@@ -233,14 +255,20 @@ def mr_mode(
     rng = np.random.default_rng(seed)
     bx = np.asarray(beta_exposure, dtype=float)
     by = np.asarray(beta_outcome, dtype=float)
-    # se_exposure is not used: mr_mbe's default stderror = "simple" takes the
-    # first-order ratio SE se_y / |bx|, which ignores it. It stays in the
-    # signature for symmetry with the other estimators.
-    del se_exposure
+    if stderror is None:
+        stderror = "delta"
+    if stderror not in ("simple", "delta"):
+        raise ValueError("stderror must be 'simple' or 'delta'")
     sy = np.asarray(se_outcome, dtype=float)
 
     ratios = by / bx
-    ratio_se = sy / np.abs(bx)
+    if stderror == "simple":
+        # mr_mbe's default: the first-order ratio SE se_y / |bx|, which
+        # does not use se_exposure (NOME).
+        ratio_se = sy / np.abs(bx)
+    else:
+        sx = np.asarray(se_exposure, dtype=float)
+        ratio_se = np.sqrt(sy**2 / bx**2 + by**2 * sx**2 / bx**4)
     w = 1.0 / ratio_se**2 if method == "weighted" else np.ones_like(ratios)
 
     estimate, bandwidth = _mbe_estimate(ratios, w, phi=phi, refine=refine)
@@ -278,6 +306,7 @@ def mr_mode(
                 "method": method,
                 "bandwidth": bandwidth,
                 "n_snps": len(bx),
+                "stderror": stderror,
             },
             data=None,
             overwrite=False,
@@ -330,12 +359,17 @@ class FStatisticResult(ResultProtocolMixin):
             if self.weak_instrument_risk
             else "OK — instruments strong"
         )
+        r2 = (
+            f"{self.r2_mean:.4f}"
+            if np.isfinite(self.r2_mean)
+            else "not available (pass n_samples=)"
+        )
         return (
             "MR Instrument-Strength Diagnostic\n"
             f"  Mean per-SNP F       = {self.f_mean:.2f}\n"
             f"  Min  per-SNP F       = {self.f_min:.2f}\n"
             f"  Max  per-SNP F       = {self.f_max:.2f}\n"
-            f"  Mean per-SNP R^2     = {self.r2_mean:.4f}\n"
+            f"  Mean per-SNP R^2     = {r2}\n"
             f"  Staiger-Stock rule : F >= 10 required for each SNP; {flag}"
         )
 
@@ -356,9 +390,14 @@ def mr_f_statistic(
     Parameters
     ----------
     n_samples : int, optional
-        GWAS sample size. If provided, R^2 is reported via
-        R^2 = F / (F + n - 2); otherwise a small-sample approximation
-        ``R^2 ≈ F / (F + n_snps - 2)`` is used.
+        Exposure GWAS sample size. If provided, each variant's R^2 is
+        ``F / (F + n - 2)`` and ``r2_mean`` their mean; otherwise
+        ``r2_mean`` is NaN (R^2 needs the sample size; the F-statistics do
+        not).
+
+        .. versionchanged:: 1.41
+            Without ``n_samples`` the number of variants used to stand in
+            for the sample size.
 
     References
     ----------
@@ -379,12 +418,33 @@ def mr_f_statistic(
     """
     bx = np.asarray(beta_exposure, dtype=float)
     sx = np.asarray(se_exposure, dtype=float)
+    if bx.shape != sx.shape or bx.size == 0:
+        raise MethodIncompatibility(
+            "mr_f_statistic: beta_exposure and se_exposure must be non-empty "
+            "and of the same length.",
+            recovery_hint="Pass one association and one standard error per variant.",
+        )
+    if not (np.isfinite(bx).all() and np.isfinite(sx).all()) or (sx <= 0).any():
+        raise MethodIncompatibility(
+            "mr_f_statistic: associations must be finite and standard errors "
+            "finite and positive.",
+            recovery_hint="Drop the variants with missing or zero standard errors.",
+        )
     f_per = (bx / sx) ** 2
-    n = n_samples if n_samples is not None else len(bx)
-    if n > 2:
-        r2_per = f_per / (f_per + n - 2)
+    if n_samples is None:
+        # R^2 needs the GWAS sample size. Until 1.40.2 the number of
+        # variants stood in for it, which gave a meaningless R^2 (0.8 for
+        # F = 100 with 25 variants).
+        r2_per = np.full_like(f_per, np.nan)
     else:
-        r2_per = f_per * 0.0
+        n = float(n_samples)
+        if not np.isfinite(n) or n <= 2:
+            raise MethodIncompatibility(
+                f"mr_f_statistic: n_samples must be a sample size above 2; "
+                f"got {n_samples!r}.",
+                recovery_hint="Pass the exposure GWAS sample size.",
+            )
+        r2_per = f_per / (f_per + n - 2)
     return FStatisticResult(
         f_mean=float(np.mean(f_per)),
         f_min=float(np.min(f_per)),

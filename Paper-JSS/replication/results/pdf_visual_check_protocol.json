@@ -19,7 +19,7 @@
       "record": "viewer, archive filename, and archive timestamp"
     },
     {
-      "action": "Confirm that the viewer reports 48 pages and that the count matches pdf_render_audit and jss_full_audit.",
+      "action": "Confirm that the viewer reports 53 pages and that the count matches pdf_render_audit and jss_full_audit.",
       "id": "page_count_matches_audits",
       "record": "observed page count"
     },
@@ -34,7 +34,7 @@
       "record": "pages checked from inventory plus any mismatch"
     },
     {
-      "action": "Inspect pages 1 through 48 for blank pages, missing content, or unexpected dark/empty pages.",
+      "action": "Inspect pages 1 through 53 for blank pages, missing content, or unexpected dark/empty pages.",
       "id": "all_pages_nonblank",
       "record": "first failing page if any"
     },
@@ -88,21 +88,7 @@
       "section_markers": [
         "front_matter"
       ],
-      "text_chars": 2025
-    },
-    {
-      "boundary_markers": [],
-      "float_markers": [
-        "Figure 3"
-      ],
-      "heading_candidates": [
-        "1. Introduction Statistical packages increasingly publish evidence labels"
-      ],
-      "page": 2,
-      "section_markers": [
-        "introduction"
-      ],
-      "text_chars": 4040
+      "text_chars": 2539
     },
     {
       "boundary_markers": [],
@@ -110,71 +96,37 @@
         "Listing 1"
       ],
       "heading_candidates": [
-        "7. Later releases change some defaults, and MIGRATION"
+        "1. Introduction Applied causal analysis rarely stays inside one method"
       ],
-      "page": 3,
-      "section_markers": [],
-      "text_chars": 3122
+      "page": 2,
+      "section_markers": [
+        "introduction"
+      ],
+      "text_chars": 3043
     },
     {
       "boundary_markers": [],
       "float_markers": [
+        "Figure 3",
         "Table 1"
+      ],
+      "heading_candidates": [],
+      "page": 3,
+      "section_markers": [],
+      "text_chars": 3860
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [
+        "Table 1",
+        "Table 16",
+        "Table 2",
+        "Table 8"
       ],
       "heading_candidates": [],
       "page": 4,
       "section_markers": [],
-      "text_chars": 3500
-    },
-    {
-      "boundary_markers": [
-        "validation_tier"
-      ],
-      "float_markers": [
-        "Listing 2"
-      ],
-      "heading_candidates": [
-        "2. Software architecture StatsPAIis implemented inPython on top ofNumPy (Harris et al",
-        "2.1. Why an integration package? Areasonablealternativeistocompose statsmodels, linearmodels, Do",
-        "2.2. Registry and discovery layer The central data structure is a registry of FunctionSpec recor"
-      ],
-      "page": 5,
-      "section_markers": [
-        "software_architecture"
-      ],
-      "text_chars": 2813
-    },
-    {
-      "boundary_markers": [
-        "validation_tier"
-      ],
-      "float_markers": [
-        "Listing 2"
-      ],
-      "heading_candidates": [
-        "2.3. Family dispatchers Family dispatchers reduce method sprawl without hiding assumptions",
-        "2.4. Result objects and output Most estimators return eitherEconometricResults or CausalResult, "
-      ],
-      "page": 6,
-      "section_markers": [],
-      "text_chars": 3220
-    },
-    {
-      "boundary_markers": [],
-      "float_markers": [
-        "Listing 3"
-      ],
-      "heading_candidates": [
-        "2.5. Performance backbone The performance-critical path is high-dimensional fixed-effect (HDFE) ",
-        "3. The agent-facing registry API StatsPAI exposes the surface aPython user calls to LLM agents",
-        "3.1. Schemas and agent cards A tool-using agent needs a typed object with parameter names, types",
-        "3.2. Typed errors and the MCP server Most estimator failures inherit fromStatsPAIError, and to_d"
-      ],
-      "page": 7,
-      "section_markers": [
-        "agent_registry_api"
-      ],
-      "text_chars": 2659
+      "text_chars": 3837
     },
     {
       "boundary_markers": [],
@@ -182,435 +134,537 @@
         "Table 2"
       ],
       "heading_candidates": [
-        "3.3. Questions, audits, and citations sp",
-        "3.4. Interface checks This subsection reports onlymechanical and contractual evidence that the a"
+        "7. Later releases change some defaults, and MIGRATION",
+        "2. Software architecture StatsPAIis implemented inPython on top ofNumPy (Harris et al"
+      ],
+      "page": 5,
+      "section_markers": [
+        "software_architecture"
+      ],
+      "text_chars": 3187
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [
+        "Listing 2"
+      ],
+      "heading_candidates": [
+        "2.1. Why an integration package? Areasonablealternativeistocompose statsmodels, linearmodels, Do",
+        "2.2. Registry and discovery layer The central data structure is a registry of FunctionSpec recor"
+      ],
+      "page": 6,
+      "section_markers": [],
+      "text_chars": 3009
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [],
+      "heading_candidates": [
+        "2.3. Family dispatchers Family dispatchers reduce method sprawl without hiding assumptions",
+        "2.4. Result objects and output Most estimators return eitherEconometricResults or CausalResult, ",
+        "2.5. Performance backbone The performance-critical path is high-dimensional fixed-effect (HDFE) "
+      ],
+      "page": 7,
+      "section_markers": [],
+      "text_chars": 3240
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [
+        "Listing 3"
+      ],
+      "heading_candidates": [
+        "3. The agent-facing registry API StatsPAI exposes the surface aPython user calls to LLM agents",
+        "3.1. Schemas and agent cards A tool-using agent needs a typed object with parameter names, types",
+        "3.2. Typed errors and the MCP server Most estimator failures inherit fromStatsPAIError, and to_d"
       ],
       "page": 8,
       "section_markers": [
+        "agent_registry_api"
+      ],
+      "text_chars": 2815
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [],
+      "heading_candidates": [
+        "3.3. Questions, audits, and citations sp",
+        "3.4. Interface checks This subsection reports onlymechanical and contractual evidence that the a"
+      ],
+      "page": 9,
+      "section_markers": [
         "agent_interface_checks"
       ],
-      "text_chars": 3366
+      "text_chars": 3444
     },
     {
       "boundary_markers": [
         "agent_claim_boundary"
       ],
       "float_markers": [
-        "Table 2",
-        "Table 3"
+        "Listing 1",
+        "Listing 4",
+        "Table 3",
+        "Table 4"
       ],
-      "heading_candidates": [],
-      "page": 9,
-      "section_markers": [],
-      "text_chars": 2251
+      "heading_candidates": [
+        "4. Worked examples The seven worked examples show how the package is used and test the validat",
+        "4.1. Card (1995)"
+      ],
+      "page": 10,
+      "section_markers": [
+        "worked_examples"
+      ],
+      "text_chars": 2558
     },
     {
       "boundary_markers": [],
       "float_markers": [
         "Table 4"
       ],
-      "heading_candidates": [
-        "4. Worked examples The seven worked examples show how the package is used and test the validat"
-      ],
-      "page": 10,
-      "section_markers": [
-        "worked_examples"
-      ],
-      "text_chars": 2812
+      "heading_candidates": [],
+      "page": 11,
+      "section_markers": [],
+      "text_chars": 2153
     },
     {
       "boundary_markers": [],
       "float_markers": [
         "Listing 1",
         "Listing 4",
-        "Table 11"
+        "Table 10"
       ],
-      "heading_candidates": [
-        "4.1. Card (1995)",
-        "1. Card\u2019s published 0"
-      ],
-      "page": 11,
+      "heading_candidates": [],
+      "page": 12,
       "section_markers": [],
-      "text_chars": 2343
+      "text_chars": 2568
     },
     {
       "boundary_markers": [],
       "float_markers": [
-        "Figure 1",
         "Listing 1",
         "Listing 5",
         "Listing 6",
         "Table 5"
       ],
       "heading_candidates": [
+        "1. Mean is the plain average of the fitted effects, not the forest\u2019s doubly-robust average",
         "4.2. Abadie\u2013Gardeazabal (2003)"
-      ],
-      "page": 12,
-      "section_markers": [],
-      "text_chars": 2587
-    },
-    {
-      "boundary_markers": [],
-      "float_markers": [
-        "Listing 6",
-        "Listing 7",
-        "Table 11",
-        "Table 5"
-      ],
-      "heading_candidates": [
-        "4.3. Callaway\u2013Sant\u2019Anna staggered DiD"
       ],
       "page": 13,
       "section_markers": [],
-      "text_chars": 2473
+      "text_chars": 3176
     },
     {
       "boundary_markers": [],
       "float_markers": [
         "Figure 1",
-        "Listing 6",
-        "Table 11",
-        "Table 5",
-        "Table 6"
-      ],
-      "heading_candidates": [],
-      "page": 14,
-      "section_markers": [],
-      "text_chars": 2247
-    },
-    {
-      "boundary_markers": [],
-      "float_markers": [
-        "Figure 2",
         "Listing 7",
         "Listing 8",
-        "Table 19"
+        "Table 10",
+        "Table 5"
       ],
       "heading_candidates": [
-        "7. On the calibrated replica of the parity study, StatsPAI, did, and csdid agree on the simple"
+        "4.3. Callaway\u2013Sant\u2019Anna staggered DiD"
       ],
-      "page": 15,
+      "page": 14,
       "section_markers": [],
-      "text_chars": 3246
+      "text_chars": 2597
     },
     {
       "boundary_markers": [],
       "float_markers": [
-        "Figure 2",
+        "Figure 1",
         "Listing 7",
-        "Listing 8"
+        "Listing 8",
+        "Table 5"
+      ],
+      "heading_candidates": [],
+      "page": 15,
+      "section_markers": [],
+      "text_chars": 1323
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [
+        "Listing 8",
+        "Listing 9",
+        "Table 10",
+        "Table 6"
       ],
       "heading_candidates": [],
       "page": 16,
       "section_markers": [],
-      "text_chars": 1458
-    },
-    {
-      "boundary_markers": [],
-      "float_markers": [
-        "Listing 9"
-      ],
-      "heading_candidates": [
-        "4.4. Regression discontinuity, matching, and a causal time series Listing 9 shows the calls of t",
-        "4.5. Three ecosystems, one number"
-      ],
-      "page": 17,
-      "section_markers": [],
-      "text_chars": 3224
+      "text_chars": 2900
     },
     {
       "boundary_markers": [],
       "float_markers": [
         "Listing 10",
+        "Listing 9"
+      ],
+      "heading_candidates": [
+        "9. Step 3 is the Goodman-Bacon (2021) decomposition of the two-way fixed-effects coefficient,\u2212",
+        "1. Declare the target and the assumption Left to defaults",
+        "2. Audit the design 500 units x 5 periods",
+        "3. Diagnose two-way fixed effects TWFE coefficient -0"
+      ],
+      "page": 17,
+      "section_markers": [],
+      "text_chars": 3666
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [
+        "Figure 2",
+        "Listing 10",
+        "Listing 11",
+        "Listing 8"
+      ],
+      "heading_candidates": [
+        "4. Estimate with a heterogeneity-robust estimator Callaway-Sant'Anna",
+        "5. Report the event-study path 4 post-treatment and 3 pre-treatment event times",
+        "3. Differences along the path mix dynamics with composition",
+        "6. Test pre-trends and the power of that test Joint test of 3 pre-treatment coefficients",
+        "7. Bound violations of parallel trends The sign of the average post-treatment effect survives "
+      ],
+      "page": 18,
+      "section_markers": [],
+      "text_chars": 3165
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [
+        "Figure 2"
+      ],
+      "heading_candidates": [],
+      "page": 19,
+      "section_markers": [],
+      "text_chars": 1192
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [
+        "Listing 11",
+        "Listing 12"
+      ],
+      "heading_candidates": [
+        "4.5. Three ecosystems, one number"
+      ],
+      "page": 20,
+      "section_markers": [],
+      "text_chars": 2920
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [
+        "Listing 12",
+        "Listing 13",
         "Table 7"
       ],
       "heading_candidates": [],
-      "page": 18,
+      "page": 21,
       "section_markers": [],
-      "text_chars": 2736
+      "text_chars": 2759
     },
     {
       "boundary_markers": [],
       "float_markers": [
         "Figure 3",
         "Table 7",
-        "Table 8",
-        "Table 9"
+        "Table 8"
       ],
       "heading_candidates": [
         "5. Numerical parity and statistical validity The empirical claim of this paper is narrower tha"
       ],
-      "page": 19,
+      "page": 22,
       "section_markers": [
         "validation_evidence"
       ],
-      "text_chars": 3711
+      "text_chars": 3493
     },
     {
       "boundary_markers": [],
       "float_markers": [
         "Figure 3",
-        "Table 9"
+        "Table 1",
+        "Table 8"
       ],
       "heading_candidates": [
-        "5.1. Twelve-estimator validation suite The references of Table 9 arelm with sandwich (Zeileis et",
+        "2. It is not exhaustive, and it was not sampled at random",
+        "5.1. Twelve-estimator validation suite The references of Table 8 arelm with sandwich (Zeileis et",
         "5.2. Estimands and what agreement does not establish Numerical agreement does not establish iden"
       ],
-      "page": 20,
+      "page": 23,
       "section_markers": [],
-      "text_chars": 3025
-    },
-    {
-      "boundary_markers": [],
-      "float_markers": [
-        "Table 11",
-        "Table 8",
-        "Table 9"
-      ],
-      "heading_candidates": [
-        "5.3. Numerical parity (Track A) The parity study runs each method three ways"
-      ],
-      "page": 21,
-      "section_markers": [],
-      "text_chars": 2537
+      "text_chars": 2962
     },
     {
       "boundary_markers": [],
       "float_markers": [
         "Table 10",
-        "Table 11"
+        "Table 8",
+        "Table 9"
       ],
       "heading_candidates": [
-        "5.4. Nativesp"
-      ],
-      "page": 22,
-      "section_markers": [],
-      "text_chars": 3156
-    },
-    {
-      "boundary_markers": [],
-      "float_markers": [
-        "Table 11"
-      ],
-      "heading_candidates": [],
-      "page": 23,
-      "section_markers": [],
-      "text_chars": 3531
-    },
-    {
-      "boundary_markers": [],
-      "float_markers": [
-        "Listing 11",
-        "Table 5"
-      ],
-      "heading_candidates": [
-        "5.4. Evidence tiers and hard cases Evidence is attached to configurations and outputs"
+        "5.3. Numerical parity withR and Stata The parity study runs each method three ways"
       ],
       "page": 24,
       "section_markers": [],
-      "text_chars": 3529
+      "text_chars": 2951
     },
     {
       "boundary_markers": [],
       "float_markers": [
-        "Listing 4",
-        "Table 12",
-        "Table 5"
+        "Table 10",
+        "Table 9"
       ],
       "heading_candidates": [
-        "3. The engines\u2019 seed-to-seed standard deviations are of the same order, but we do not claim th",
-        "2. A single tolerance over both facts would hide the sensitivity a practitioner needs to know "
+        "5.5. Nativesp"
       ],
       "page": 25,
       "section_markers": [],
-      "text_chars": 3878
+      "text_chars": 3147
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [
+        "Table 10",
+        "Table 16"
+      ],
+      "heading_candidates": [
+        "5.4. What a label covers"
+      ],
+      "page": 26,
+      "section_markers": [],
+      "text_chars": 3463
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [
+        "Listing 14",
+        "Table 11",
+        "Table 16",
+        "Table 5"
+      ],
+      "heading_candidates": [],
+      "page": 27,
+      "section_markers": [],
+      "text_chars": 3200
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [
+        "Table 11",
+        "Table 12",
+        "Table 19"
+      ],
+      "heading_candidates": [
+        "5.5. Stochastic estimators and non-unique solutions Causal forest"
+      ],
+      "page": 28,
+      "section_markers": [],
+      "text_chars": 3494
     },
     {
       "boundary_markers": [],
       "float_markers": [
         "Table 12",
-        "Table 14"
+        "Table 14",
+        "Table 5"
       ],
       "heading_candidates": [
-        "5.5. Monte Carlo coverage (Track B) The coverage study checks 95% intervals on known DGPs, and i"
+        "2. A single tolerance over both facts would hide the sensitivity a practitioner needs to know ",
+        "5.6. Monte Carlo coverage The coverage study checks 95% intervals on known DGPs, and it reports "
       ],
-      "page": 26,
+      "page": 29,
       "section_markers": [],
-      "text_chars": 3626
+      "text_chars": 3281
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [
+        "Table 13"
+      ],
+      "heading_candidates": [],
+      "page": 30,
+      "section_markers": [],
+      "text_chars": 4104
     },
     {
       "boundary_markers": [],
       "float_markers": [
         "Table 13",
+        "Table 14",
+        "Table 15",
+        "Table 20"
+      ],
+      "heading_candidates": [
+        "5.7. Rows that do not agree A set of parity results is only as credible as its procedure for the"
+      ],
+      "page": 31,
+      "section_markers": [],
+      "text_chars": 3417
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [
         "Table 14"
       ],
       "heading_candidates": [],
-      "page": 27,
+      "page": 32,
       "section_markers": [],
-      "text_chars": 3811
+      "text_chars": 2785
     },
     {
       "boundary_markers": [],
       "float_markers": [
-        "Table 14",
+        "Figure 3",
         "Table 15",
-        "Table 19"
+        "Table 16",
+        "Table 20"
+      ],
+      "heading_candidates": [
+        "5.8. What the checks found Table 16 collects what the checks of Figure 3, the grading rule for s"
+      ],
+      "page": 33,
+      "section_markers": [],
+      "text_chars": 3133
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [
+        "Table 12",
+        "Table 16"
       ],
       "heading_candidates": [],
-      "page": 28,
+      "page": 34,
       "section_markers": [],
-      "text_chars": 2737
-    },
-    {
-      "boundary_markers": [],
-      "float_markers": [
-        "Table 15"
-      ],
-      "heading_candidates": [
-        "5.6. Further checks Estimators that should collapse to the same estimand on a given DGP are held",
-        "5.7. Adjudicating a disagreement A set of parity results is only as credible as its procedure fo"
-      ],
-      "page": 29,
-      "section_markers": [],
-      "text_chars": 3183
-    },
-    {
-      "boundary_markers": [],
-      "float_markers": [
-        "Table 19"
-      ],
-      "heading_candidates": [
-        "5.8. Auditing the attachment, not only the number A parity study checks that two implementations"
-      ],
-      "page": 30,
-      "section_markers": [],
-      "text_chars": 3681
+      "text_chars": 3948
     },
     {
       "boundary_markers": [],
       "float_markers": [],
       "heading_candidates": [
         "5.9. Correctness history and residual risk Appendix B lists the corrections that matter most, an",
-        "6. Computational performance The timing study covers four estimators",
-        "6.1. Benchmark protocol A speed ratio compares two implementations only if both perform the same"
+        "6. Computational performance The timing study asks one narrow question about four suite estima"
       ],
-      "page": 31,
+      "page": 35,
       "section_markers": [
         "performance"
       ],
-      "text_chars": 3398
+      "text_chars": 3215
     },
     {
       "boundary_markers": [],
       "float_markers": [
         "Figure 4",
-        "Table 16"
+        "Table 17"
       ],
       "heading_candidates": [
-        "5.1. Times are medians over repetitions after a warmup, with their interquartile range, on an ot",
-        "6.2. Measured performance results Table 16 reports the largest size of each benchmark and Figure"
+        "6.1. Benchmark protocol A speed ratio compares two implementations only if both perform the same",
+        "5.1. Times are medians over repetitions after a warmup, so they exclude import and compilation t",
+        "6.2. Measured performance results Table 17 reports the largest size of each benchmark and Figure"
       ],
-      "page": 32,
+      "page": 36,
       "section_markers": [],
-      "text_chars": 3181
+      "text_chars": 3781
     },
     {
       "boundary_markers": [],
       "float_markers": [
-        "Table 16"
+        "Table 17"
       ],
       "heading_candidates": [
-        "7. Computational details StatsPAI installs from PyPI (Section 7"
+        "7. Computational details StatsPAIinstalls from PyPI (Section 7",
+        "5.2. The packages behind the twelve-estimator suite arefixest 0",
+        "7.2. The three-ecosystem worked example addsfect 2",
+        "4.0. The lockfile and the per-row JSON provenance record exact versions for all 91 modules, incl"
       ],
-      "page": 33,
+      "page": 37,
       "section_markers": [
         "computational_details"
       ],
-      "text_chars": 2984
+      "text_chars": 3111
     },
     {
       "boundary_markers": [],
       "float_markers": [
         "Figure 4",
-        "Table 16"
-      ],
-      "heading_candidates": [
-        "5.2. The packages behind the twelve-estimator suite arefixest 0",
-        "7.2. The three-ecosystem worked example addsfect 2",
-        "4.0. The lockfile and the per-row JSON provenance record exact versions for all 89 modules, incl"
-      ],
-      "page": 34,
-      "section_markers": [],
-      "text_chars": 2119
-    },
-    {
-      "boundary_markers": [],
-      "float_markers": [
         "Table 17"
       ],
       "heading_candidates": [
         "7.1. Distribution and installation The package is distributed through PyPI (pip install statspai",
-        "4.4. Because that port is GPL-3 licensed, it is an opt-in extra, not a dependency of the MIT-lic",
-        "4.4. The test suite runs on Linux, macOS, and Windows in continuous integration",
-        "7.2. Reproducibility of this paper The evidence is rebuilt by one standalone script,Paper-JSS/re"
+        "4.4. Because that port is GPL-3 licensed, it is an"
       ],
-      "page": 35,
+      "page": 38,
       "section_markers": [],
-      "text_chars": 3729
+      "text_chars": 2297
     },
     {
       "boundary_markers": [],
       "float_markers": [
-        "Table 17"
+        "Table 18"
       ],
       "heading_candidates": [
+        "4.4. The test suite runs on Linux, macOS, and Windows in continuous integration",
+        "7.2. Reproducibility of this paper The evidence is rebuilt by one standalone script,Paper-JSS/re",
         "8. Discussion The article\u2019s claim is about what a validation label in a broad statistical pack"
       ],
-      "page": 36,
+      "page": 39,
       "section_markers": [
         "discussion"
       ],
-      "text_chars": 3270
+      "text_chars": 3616
     },
     {
       "boundary_markers": [
         "agent_claim_boundary"
       ],
-      "float_markers": [],
-      "heading_candidates": [],
-      "page": 37,
-      "section_markers": [],
-      "text_chars": 2573
-    },
-    {
-      "boundary_markers": [],
-      "float_markers": [],
-      "heading_candidates": [
-        "6. URLhttps"
+      "float_markers": [
+        "Table 18"
       ],
-      "page": 38,
-      "section_markers": [
-        "references"
-      ],
-      "text_chars": 2571
-    },
-    {
-      "boundary_markers": [],
-      "float_markers": [],
-      "heading_candidates": [
-        "2.1. Bates D, M\u00e4chler M, Bolker B, Walker S (2015)"
-      ],
-      "page": 39,
-      "section_markers": [],
-      "text_chars": 2621
-    },
-    {
-      "boundary_markers": [],
-      "float_markers": [],
       "heading_candidates": [],
       "page": 40,
       "section_markers": [],
-      "text_chars": 2828
+      "text_chars": 3545
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [],
+      "heading_candidates": [],
+      "page": 41,
+      "section_markers": [
+        "references"
+      ],
+      "text_chars": 2025
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [],
+      "heading_candidates": [
+        "6. URLhttps",
+        "2.1. Bates D, M\u00e4chler M, Bolker B, Walker S (2015)"
+      ],
+      "page": 42,
+      "section_markers": [],
+      "text_chars": 2699
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [],
+      "heading_candidates": [],
+      "page": 43,
+      "section_markers": [],
+      "text_chars": 2713
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [],
+      "heading_candidates": [],
+      "page": 44,
+      "section_markers": [],
+      "text_chars": 2677
     },
     {
       "boundary_markers": [],
@@ -619,22 +673,20 @@
         "7.0. Hainmueller J (2012)",
         "2. Hern\u00e1n MA, Robins JM (2020)",
         "5. Ho DE, Imai K, King G, Stuart EA (2011)",
-        "1.5. Kleiber C, Zeileis A (2008)",
+        "1.5. Kaul A, Klo\u00dfner S, Pfeifer G, Schieler M (2022)",
         "6. Koenker R (2025)"
       ],
-      "page": 41,
+      "page": 45,
       "section_markers": [],
-      "text_chars": 2546
+      "text_chars": 2662
     },
     {
       "boundary_markers": [],
       "float_markers": [],
-      "heading_candidates": [
-        "1.0. LaLonde RJ (1986)"
-      ],
-      "page": 42,
+      "heading_candidates": [],
+      "page": 46,
       "section_markers": [],
-      "text_chars": 2976
+      "text_chars": 2978
     },
     {
       "boundary_markers": [],
@@ -643,7 +695,7 @@
         "6.2. Pustejovsky JE, Tipton E (2018)",
         "9.0. URLhttps"
       ],
-      "page": 43,
+      "page": 47,
       "section_markers": [],
       "text_chars": 2691
     },
@@ -655,54 +707,64 @@
         "7.0. Staiger D, Stock JH (1997)",
         "2.4. Van Rossum G, Drake FL (2009)"
       ],
-      "page": 44,
+      "page": 48,
       "section_markers": [],
       "text_chars": 2645
     },
     {
       "boundary_markers": [],
       "float_markers": [
-        "Table 18"
-      ],
-      "heading_candidates": [],
-      "page": 45,
-      "section_markers": [],
-      "text_chars": 2916
-    },
-    {
-      "boundary_markers": [],
-      "float_markers": [
-        "Table 18"
-      ],
-      "heading_candidates": [],
-      "page": 46,
-      "section_markers": [],
-      "text_chars": 3538
-    },
-    {
-      "boundary_markers": [],
-      "float_markers": [
-        "Table 18",
         "Table 19"
       ],
-      "heading_candidates": [
-        "2. The ID is the module\u2019s two-digit prefix intests/r_parity/"
-      ],
-      "page": 47,
+      "heading_candidates": [],
+      "page": 49,
       "section_markers": [],
-      "text_chars": 3953
+      "text_chars": 3130
     },
     {
       "boundary_markers": [],
       "float_markers": [
         "Table 19"
       ],
-      "heading_candidates": [
-        "2. Affiliation"
-      ],
-      "page": 48,
+      "heading_candidates": [],
+      "page": 50,
       "section_markers": [],
-      "text_chars": 3326
+      "text_chars": 4261
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [
+        "Table 19",
+        "Table 20"
+      ],
+      "heading_candidates": [
+        "7. The ID is the module\u2019s two-digit prefix intests/r_parity/"
+      ],
+      "page": 51,
+      "section_markers": [],
+      "text_chars": 3588
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [
+        "Table 20"
+      ],
+      "heading_candidates": [],
+      "page": 52,
+      "section_markers": [],
+      "text_chars": 5011
+    },
+    {
+      "boundary_markers": [],
+      "float_markers": [
+        "Table 20"
+      ],
+      "heading_candidates": [
+        "7. Affiliation"
+      ],
+      "page": 53,
+      "section_markers": [],
+      "text_chars": 2054
     }
   ],
   "pdf_render_audit": "replication/results/pdf_render_audit.json",
@@ -719,17 +781,17 @@
     "claimed_manual_acceptance": false,
     "full_document_machine_scan_failures": 0,
     "full_document_machine_scan_not_human_review": true,
-    "full_document_machine_scan_pages": 48,
+    "full_document_machine_scan_pages": 53,
     "jss_upload_blocking": false,
     "machine_render_not_human_review": true,
     "manual_action_required_before_upload": true,
     "manual_visual_check_required": true,
     "manual_visual_check_status": "PENDING_MANUAL_REVIEW",
     "packaged_pdf_member": "Paper-JSS/manuscript/main.pdf",
-    "page_count": 48,
-    "page_inventory_count": 48,
-    "page_inventory_float_marker_count": 75,
-    "page_inventory_min_text_chars": 1458,
+    "page_count": 53,
+    "page_inventory_count": 53,
+    "page_inventory_float_marker_count": 95,
+    "page_inventory_min_text_chars": 1192,
     "page_inventory_section_markers": [
       "agent_interface_checks",
       "agent_registry_api",
@@ -743,15 +805,15 @@
       "validation_evidence",
       "worked_examples"
     ],
-    "page_inventory_text_pages": 48,
+    "page_inventory_text_pages": 53,
     "pdf_render_failure_count": 0,
     "pdf_render_status": "PASS",
     "recorded_by_this_protocol": false,
     "sampled_pages": [
       1,
       2,
-      24,
-      48
+      27,
+      53
     ],
     "scope": "Protocol for the final full-document human visual spot-check before JSS upload; not a completed acceptance record."
   }

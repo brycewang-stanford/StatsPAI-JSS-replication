@@ -50,6 +50,7 @@ from scipy import stats as sp_stats
 
 from .._aliases import accepts_aliases
 from .._input_validation import check_columns
+from ..core._validate import require_binary_treatment
 from ..core.results import CausalResult
 from ..utils._rng import preserve_global_rng
 
@@ -597,14 +598,18 @@ def _prepare_data(
     check_columns(data, {"y": y, "treat": treat, "covariates": list(covariates)})
 
     clean = data[cols].dropna()
+    # 0/1 exactly: codes that truncate to 0 and 1 (0 and 1.5, say) used to
+    # pass, and the loss then weighted the two outcome heads by them
+    require_binary_treatment(clean[treat], function="neural causal model")
     Y = clean[y].values.astype(np.float32)
     D = clean[treat].values.astype(np.float32)
     X = clean[covariates].values.astype(np.float32)
 
     unique_d = np.unique(D)
-    if not (len(unique_d) == 2 and set(unique_d.astype(int)) == {0, 1}):
+    if len(unique_d) != 2:
         raise ValueError(
-            f"Treatment must be binary (0/1), got unique values: {unique_d}"
+            "Treatment must be binary (0/1) with both arms present, got "
+            f"unique values: {unique_d}"
         )
 
     return Y, D, X, len(Y)
@@ -1055,7 +1060,7 @@ class TARNet:
         torch, _ = _check_torch()
 
         if not hasattr(self, "_repr_net"):
-            raise ValueError("Model must be fitted first. Call .fit()")
+            raise ValueError("TARNet.effect(): Model must be fitted first. Call .fit()")
 
         if X_new is None:
             return np.asarray(self._cate, dtype=float).copy()
@@ -1440,7 +1445,7 @@ class CFRNet:
         torch, _ = _check_torch()
 
         if not hasattr(self, "_repr_net"):
-            raise ValueError("Model must be fitted first. Call .fit()")
+            raise ValueError("CFRNet.effect(): Model must be fitted first. Call .fit()")
 
         if X_new is None:
             return np.asarray(self._cate, dtype=float).copy()
@@ -1885,7 +1890,9 @@ class DragonNet:
         torch, _ = _check_torch()
 
         if not hasattr(self, "_repr_net"):
-            raise ValueError("Model must be fitted first. Call .fit()")
+            raise ValueError(
+                "DragonNet.effect(): Model must be fitted first. Call .fit()"
+            )
 
         if X_new is None:
             return np.asarray(self._cate, dtype=float).copy()
@@ -1924,7 +1931,9 @@ class DragonNet:
         torch, _ = _check_torch()
 
         if not hasattr(self, "_prop_head"):
-            raise ValueError("Model must be fitted first. Call .fit()")
+            raise ValueError(
+                "DragonNet.propensity(): Model must be fitted first. Call .fit()"
+            )
 
         if X_new is None:
             return np.asarray(self._e_hat, dtype=float).copy()

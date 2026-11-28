@@ -278,6 +278,17 @@ class PowerResult(ResultProtocolMixin):
 # ---------------------------------------------------------------------------
 
 
+def _two_sided_power(shift: Any, z_alpha: float) -> np.ndarray:
+    """Power of a two-sided z test whose statistic is N(shift, 1).
+
+    Both rejection regions count, so at a zero effect the power is the size
+    ``alpha`` (Stata ``power onemean, knownsd``; R ``pwr.norm.test``). Until
+    1.42 only the upper tail was counted, which gave ``alpha / 2`` there.
+    """
+    out: np.ndarray = norm.cdf(shift - z_alpha) + norm.cdf(-shift - z_alpha)
+    return out
+
+
 def _to_array(val: Any) -> np.ndarray:
     """Convert scalar, list, or range to numpy array."""
     if isinstance(val, range):
@@ -333,7 +344,7 @@ def power_rct(
     # Proportion treated
     p = ratio / (1 + ratio)
     se = sigma / np.sqrt(n_arr * p * (1 - p))
-    pwr = norm.cdf(np.abs(es_arr) / se - z_alpha)
+    pwr = _two_sided_power(np.abs(es_arr) / se, z_alpha)
 
     return PowerResult(
         power_val=float(pwr) if pwr.ndim == 0 else pwr,
@@ -442,7 +453,7 @@ def power_did(
     lags = np.abs(np.subtract.outer(np.arange(T), np.arange(T)))
     change_var = float(c @ (float(rho) ** lags) @ c)
     se = sigma * np.sqrt(change_var / (prop_treat * (1.0 - prop_treat) * n_arr))
-    pwr = norm.cdf(np.abs(es_arr) / se - z_alpha)
+    pwr = _two_sided_power(np.abs(es_arr) / se, z_alpha)
 
     return PowerResult(
         power_val=float(pwr) if pwr.ndim == 0 else pwr,
@@ -556,7 +567,7 @@ def power_rd(
     # Expected observations within the bandwidth on one side of the cutoff.
     n_side = np.maximum(n_arr * bandwidth * density_at_cutoff, 1.0)
     se = sigma * np.sqrt(2.0 * c_k / n_side)
-    pwr = norm.cdf(np.abs(es_arr) / se - z_alpha)
+    pwr = _two_sided_power(np.abs(es_arr) / se, z_alpha)
 
     return PowerResult(
         power_val=float(pwr) if pwr.ndim == 0 else pwr,
@@ -657,7 +668,7 @@ def power_iv(
         r2 = 1.0  # no first-stage information: the OLS benchmark
 
     se = sigma / np.sqrt(n_arr * r2)
-    pwr = norm.cdf(np.abs(es_arr) / se - z_alpha)
+    pwr = _two_sided_power(np.abs(es_arr) / se, z_alpha)
 
     return PowerResult(
         power_val=float(pwr) if pwr.ndim == 0 else pwr,
@@ -724,7 +735,7 @@ def power_cluster_rct(
 
     # Equal allocation: p = 0.5
     se = sigma / np.sqrt(n_eff * 0.25)
-    pwr = norm.cdf(np.abs(es_arr) / se - z_alpha)
+    pwr = _two_sided_power(np.abs(es_arr) / se, z_alpha)
 
     return PowerResult(
         power_val=float(pwr) if pwr.ndim == 0 else pwr,
@@ -790,7 +801,7 @@ def power_ols(
     df_adj = np.maximum(n_arr - n_covariates - 1, 1)
     se = sigma * residual_factor / np.sqrt(df_adj)
 
-    pwr = norm.cdf(np.abs(es_arr) / se - z_alpha)
+    pwr = _two_sided_power(np.abs(es_arr) / se, z_alpha)
 
     return PowerResult(
         power_val=float(pwr) if pwr.ndim == 0 else pwr,
@@ -1049,8 +1060,14 @@ def _solve_for_n(
             res = func(n=n_val, effect_size=effect_size, **extra_kwargs)
         return float(np.asarray(res.power).item())
 
-    # Expand search range until we exceed power_target
-    lo, hi = 10, 100
+    # Bracket the answer: (lo, hi] with power(lo) < target <= power(hi).
+    # Until 2026-10 the search started at lo = 10 without checking it, so
+    # any design that needs fewer than 11 units (a cluster RCT needing three
+    # clusters) came back as 11.
+    if _power_at_n(10) >= power_target:
+        lo, hi = 1, 10
+    else:
+        lo, hi = 10, 100
     while _power_at_n(hi) < power_target:
         hi *= 2
         if hi > 1e9:
@@ -1108,11 +1125,20 @@ def _solve_for_mde(
             res = func(n=n, effect_size=es_val, **extra_kwargs)
         return float(np.asarray(res.power).item())
 
-    # Search in [0, hi] for the MDE
-    lo, hi = 0.0, 1.0
+    # Search on the scale of the outcome: every design's power depends on
+    # effect_size / sigma, so the bracket, the cap and the tolerance are in
+    # units of sigma. Until 2026-10 they were absolute (cap 100, tolerance
+    # 1e-6), so sigma = 1000 raised and sigma = 1e-4 kept two digits.
+    scale = float(extra_kwargs.get("sigma", 1.0))
+    if not (np.isfinite(scale) and scale > 0):
+        raise MethodIncompatibility(
+            f"sigma must be positive, got {scale}.",
+            recovery_hint="Pass the outcome standard deviation as sigma=.",
+        )
+    lo, hi = 0.0, scale
     while _power_at_es(hi) < power_target:
         hi *= 2
-        if hi > 100:
+        if hi > 100 * scale:
             raise ConvergenceFailure(
                 "Could not find a detectable effect size. "
                 "The sample size may be too small for this design.",
@@ -1135,10 +1161,10 @@ def _solve_for_mde(
             hi = mid
         else:
             lo = mid
-        if hi - lo < 1e-6:
+        if hi - lo < 1e-6 * scale:
             break
 
-    mde_val = round(hi, 6)
+    mde_val = round(hi / scale, 6) * scale
     if design == "cluster_rct":
         result = func(n_clusters=n, effect_size=mde_val, **extra_kwargs)
     else:

@@ -5,6 +5,7 @@ import json
 from io import BytesIO
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,7 +36,7 @@ EXPECTED_STATA_REPRO_MODULES = _expected_stata()
 # Same-byte R/Stata fixture CSVs is a data-provenance count, not a module
 # count: modules 76 (matrix inputs, no CSV) and 78 (two CSVs) break the
 # one-CSV-per-module assumption, so this is tracked separately.
-EXPECTED_R_STATA_FIXTURE_CSV_COUNT = 94
+EXPECTED_R_STATA_FIXTURE_CSV_COUNT = 96
 MANUAL_VISUAL_SPOT_CHECK_STATUS = "PENDING_MANUAL_REVIEW"
 EXPECTED_FINAL_TAGGED_RELEASE_BLOCKER_IDS = [
     "clean_combined_worktree",
@@ -301,11 +302,6 @@ REQUIRED_MEMBERS = {
     "Paper-JSS/replication/scripts/verify_jss_style.py",
     "Paper-JSS/replication/scripts/validation_evidence_audit.py",
     "Paper-JSS/replication/scripts/verify_submission_package.py",
-    "schemas/index.json",
-    "schemas/tools.json",
-    "schemas/functions.json",
-    "schemas/agent_cards.json",
-    "schemas/result.schema.json",
     "src/statspai/__init__.py",
     "src/statspai/schemas/index.json",
     "src/statspai/schemas/tools.json",
@@ -933,6 +929,9 @@ def _verify_extracted_schema_bundle() -> str | None:
         env["PYTHONPATH"] = (
             src if not env.get("PYTHONPATH") else src + os.pathsep + env["PYTHONPATH"]
         )
+        # One copy is shipped. --check compares both locations, so the root
+        # one is the packaged one here, and the check is on the shipped bytes.
+        shutil.copytree(root / "src" / "statspai" / "schemas", root / "schemas")
         proc = subprocess.run(
             [sys.executable, "scripts/dump_schemas.py", "--check"],
             cwd=root,
@@ -1038,6 +1037,16 @@ def _verify_extracted_install_import(expected_version: str) -> str | None:
     return None
 
 
+#: (path prefix, snippet) pairs where the snippet is a term of the method,
+#: not a claim about the package. In the adverse-selection code "full
+#: coverage" is an insurance contract (coverage share one), as in Einav,
+#: Finkelstein and Cullen's demand and cost curves.
+ARCHIVE_CLAIM_TERM_EXEMPTIONS = (
+    ("src/statspai/adverse_selection/", "full coverage"),
+    ("tests/test_efc_nonlinear_demand.py", "full coverage"),
+)
+
+
 def _archive_forbidden_claim_hits(zf: zipfile.ZipFile) -> list[str]:
     """Return package-facing claim snippets that must not ship in the archive."""
     hits: list[str] = []
@@ -1055,6 +1064,11 @@ def _archive_forbidden_claim_hits(zf: zipfile.ZipFile) -> list[str]:
         for snippet in ARCHIVE_FORBIDDEN_CLAIM_SNIPPETS:
             folded_snippet = snippet.casefold()
             if folded_snippet not in folded_text:
+                continue
+            if any(
+                name.startswith(prefix) and snippet == term
+                for prefix, term in ARCHIVE_CLAIM_TERM_EXEMPTIONS
+            ):
                 continue
             for line_no, line in enumerate(text.splitlines(), 1):
                 if folded_snippet in line.casefold():
@@ -1149,7 +1163,7 @@ def main() -> int:
             "src/statspai/CITATION.cff",
             # rebuilt from the archive's own transliterated source
             *(f"{prefix}{name}"
-              for prefix in ("schemas/", "src/statspai/schemas/")
+              for prefix in ("src/statspai/schemas/",)
               for name in ("agent_cards.json", "functions.json", "index.json",
                            "result.schema.json", "tools.json")),
         }
@@ -1272,9 +1286,11 @@ def main() -> int:
         runtime_schema = {
             Path(name).name for name in names if name.startswith("src/statspai/schemas/")
         }
-        if root_schema != SCHEMA_BUNDLE_FILES:
+        # The archive ships one copy of the bundle, the packaged one; the
+        # root copy is byte-identical and dump_schemas.py writes it.
+        if root_schema:
             return _fail(
-                "root schema bundle file set mismatch: "
+                "root schema bundle should not be shipped: "
                 + ", ".join(sorted(root_schema))
             )
         if runtime_schema != SCHEMA_BUNDLE_FILES:
@@ -1282,17 +1298,14 @@ def main() -> int:
                 "runtime schema bundle file set mismatch: "
                 + ", ".join(sorted(runtime_schema))
             )
-        root_index = json.loads(_read_member(zf, "schemas/index.json"))
         runtime_index = json.loads(_read_member(zf, "src/statspai/schemas/index.json"))
-        for label, index in (("root", root_index), ("runtime", runtime_index)):
+        for label, index in (("runtime", runtime_index),):
             if set(index.get("files", [])) != SCHEMA_PAYLOAD_FILES:
                 return _fail(f"{label} schema index does not list the payload files")
             counts = index.get("counts", {})
             for key in ("tools", "functions", "agent_cards"):
                 if not isinstance(counts.get(key), int) or counts.get(key) <= 0:
                     return _fail(f"{label} schema index lacks positive {key} count")
-        if root_index != runtime_index:
-            return _fail("root and runtime schema bundle indexes differ")
 
         archive_readme = _read_member(zf, "README.md")
         archive_readme_search_text = " ".join(archive_readme.split())
@@ -1320,9 +1333,11 @@ def main() -> int:
         pyproject_version = re.search(r'^version = "([^"]+)"$', pyproject, re.MULTILINE)
         if not pyproject_version:
             return _fail("pyproject.toml lacks a project version")
+        description = re.search(r'^description = "([^"]+)"$', pyproject, re.MULTILINE)
         if (
-            'description = "Validation-tiered causal inference and econometrics workflows for Python"'
-            not in pyproject
+            not description
+            or "validation-tiered" not in description.group(1).lower()
+            or re.search(r"\bvalidated\b", description.group(1), re.IGNORECASE)
         ):
             return _fail("pyproject.toml does not use the scoped validation-tiered description")
         citation = _read_member(zf, "CITATION.cff")
@@ -1751,7 +1766,6 @@ def main() -> int:
             "generated_stata_result_json",
             "generated_original_parity_result_json",
             "generated_paper_audit_or_example_json",
-            "schema_bundle_json",
             "runtime_schema_bundle_json",
         }
         category_counts = data_summary.get("category_counts", {})
@@ -4161,7 +4175,7 @@ def main() -> int:
             zf,
             "tests/coverage_monte_carlo/results_b1000/coverage_b1000.json",
         )
-        track_b_words = {12: "twelve", 13: "thirteen", 14: "fourteen"}
+        track_b_words = {12: "twelve", 13: "thirteen", 14: "fourteen", 15: "fifteen"}
         track_b_word = track_b_words.get(len(track_b_nominal))
         if track_b_word is None:
             return _fail(

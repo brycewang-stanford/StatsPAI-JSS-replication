@@ -1191,18 +1191,46 @@
       "stata_bridge_status": "",
       "stata_command": "rdms y x1 x2 z, cvar(Cvar C2var)",
       "stata_version": 18
+    },
+    {
+      "edition": "MP",
+      "has_do_file": true,
+      "has_python_reference": true,
+      "has_r_reference": true,
+      "identification_note": "",
+      "module": "90_eivreg",
+      "py_stata_only": false,
+      "row_count": 8,
+      "stata_algorithm": "",
+      "stata_bridge_status": "",
+      "stata_command": "eivreg y x1 x2 z [aw=w], r(x1 .8 x2 .7)",
+      "stata_version": 18
+    },
+    {
+      "edition": "MP",
+      "has_do_file": true,
+      "has_python_reference": true,
+      "has_r_reference": true,
+      "identification_note": "",
+      "module": "91_biprobit",
+      "py_stata_only": false,
+      "row_count": 10,
+      "stata_algorithm": "",
+      "stata_bridge_status": "",
+      "stata_command": "biprobit (y1 = x1 x3) (y2 = x2 x3), tolerance(1e-12) ltolerance(1e-14) nrtolerance(1e-14)",
+      "stata_version": 18
     }
   ],
   "status": "PASS",
   "summary": {
-    "do_files": 85,
+    "do_files": 87,
     "license_boundary": "Frozen JSON/do-file/provenance audit only; re-running Stata requires a separate Stata license.",
     "pending_bridge_scripts": [],
     "py_stata_only_modules": [],
-    "r_joined_stata_modules": 85,
-    "repro_report_modules": 85,
-    "result_files": 85,
-    "stata_modules": 85
+    "r_joined_stata_modules": 87,
+    "repro_report_modules": 87,
+    "result_files": 87,
+    "stata_modules": 87
   },
   "warnings": [
     "82_staggered has neither stata_command, identification_note, nor stata_bridge_status",

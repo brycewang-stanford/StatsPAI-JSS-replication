@@ -16,7 +16,7 @@
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/bibliography_metadata_audit.json",
-      "size_bytes": 11271,
+      "size_bytes": 11430,
       "suffix": ".json"
     },
     {
@@ -28,13 +28,13 @@
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/claim_lint.json",
-      "size_bytes": 4168,
+      "size_bytes": 4169,
       "suffix": ".json"
     },
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/dml_plr_designs.json",
-      "size_bytes": 1265659,
+      "size_bytes": 1265658,
       "suffix": ".json"
     },
     {
@@ -46,13 +46,13 @@
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/editor_screening_checklist.json",
-      "size_bytes": 14153,
+      "size_bytes": 14155,
       "suffix": ".json"
     },
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/ex01_card.json",
-      "size_bytes": 1084,
+      "size_bytes": 1097,
       "suffix": ".json"
     },
     {
@@ -82,7 +82,7 @@
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/ex03_csdid.json",
-      "size_bytes": 4602,
+      "size_bytes": 4603,
       "suffix": ".json"
     },
     {
@@ -147,7 +147,7 @@
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/ex07_agent_trace.json",
-      "size_bytes": 4206,
+      "size_bytes": 4200,
       "suffix": ".json"
     },
     {
@@ -158,20 +158,26 @@
     },
     {
       "category": "generated_paper_audit_or_example_json",
+      "path": "Paper-JSS/replication/results/ex09_validation_scope.json",
+      "size_bytes": 3537,
+      "suffix": ".json"
+    },
+    {
+      "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/experiment_triage.json",
-      "size_bytes": 8477,
+      "size_bytes": 8562,
       "suffix": ".json"
     },
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/jss_formal_compliance_audit.json",
-      "size_bytes": 9910,
+      "size_bytes": 9912,
       "suffix": ".json"
     },
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/jss_full_audit.json",
-      "size_bytes": 324206,
+      "size_bytes": 347745,
       "suffix": ".json"
     },
     {
@@ -183,13 +189,13 @@
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/listings_execute_audit.json",
-      "size_bytes": 2614,
+      "size_bytes": 3242,
       "suffix": ".json"
     },
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/manuscript_artifact_audit.json",
-      "size_bytes": 15512,
+      "size_bytes": 15957,
       "suffix": ".json"
     },
     {
@@ -201,37 +207,37 @@
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/pdf_render_audit.json",
-      "size_bytes": 14754,
+      "size_bytes": 16022,
       "suffix": ".json"
     },
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/pdf_visual_check_protocol.json",
-      "size_bytes": 21484,
+      "size_bytes": 23136,
       "suffix": ".json"
     },
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/release_boundary_audit.json",
-      "size_bytes": 3042,
+      "size_bytes": 3041,
       "suffix": ".json"
     },
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/reproduce_manifest.json",
-      "size_bytes": 3247,
+      "size_bytes": 3695,
       "suffix": ".json"
     },
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/reproduction_environment_audit.json",
-      "size_bytes": 3520,
+      "size_bytes": 3584,
       "suffix": ".json"
     },
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/reviewer_evidence_map.json",
-      "size_bytes": 31786,
+      "size_bytes": 31781,
       "suffix": ".json"
     },
     {
@@ -243,13 +249,13 @@
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/source_snapshot_manifest.json",
-      "size_bytes": 12431,
+      "size_bytes": 12259,
       "suffix": ".json"
     },
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/stata_bridge_audit.json",
-      "size_bytes": 37654,
+      "size_bytes": 38503,
       "suffix": ".json"
     },
     {
@@ -261,49 +267,19 @@
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/submission_risk_ledger.json",
-      "size_bytes": 12437,
+      "size_bytes": 12243,
       "suffix": ".json"
     },
     {
       "category": "generated_paper_audit_or_example_json",
       "path": "Paper-JSS/replication/results/validation_evidence_audit.json",
-      "size_bytes": 962144,
-      "suffix": ".json"
-    },
-    {
-      "category": "schema_bundle_json",
-      "path": "schemas/agent_cards.json",
-      "size_bytes": 6546853,
-      "suffix": ".json"
-    },
-    {
-      "category": "schema_bundle_json",
-      "path": "schemas/functions.json",
-      "size_bytes": 2820364,
-      "suffix": ".json"
-    },
-    {
-      "category": "schema_bundle_json",
-      "path": "schemas/index.json",
-      "size_bytes": 251,
-      "suffix": ".json"
-    },
-    {
-      "category": "schema_bundle_json",
-      "path": "schemas/result.schema.json",
-      "size_bytes": 5028,
-      "suffix": ".json"
-    },
-    {
-      "category": "schema_bundle_json",
-      "path": "schemas/tools.json",
-      "size_bytes": 2135639,
+      "size_bytes": 1032128,
       "suffix": ".json"
     },
     {
       "category": "other_generated_or_schema_json",
       "path": "src/statspai/_parity_index.json",
-      "size_bytes": 933021,
+      "size_bytes": 1039069,
       "suffix": ".json"
     },
     {
@@ -545,13 +521,13 @@
     {
       "category": "runtime_schema_bundle_json",
       "path": "src/statspai/schemas/agent_cards.json",
-      "size_bytes": 6546853,
+      "size_bytes": 7051703,
       "suffix": ".json"
     },
     {
       "category": "runtime_schema_bundle_json",
       "path": "src/statspai/schemas/functions.json",
-      "size_bytes": 2820364,
+      "size_bytes": 3034190,
       "suffix": ".json"
     },
     {
@@ -569,7 +545,7 @@
     {
       "category": "runtime_schema_bundle_json",
       "path": "src/statspai/schemas/tools.json",
-      "size_bytes": 2135639,
+      "size_bytes": 2266865,
       "suffix": ".json"
     },
     {
@@ -599,7 +575,7 @@
     {
       "category": "generated_monte_carlo_result_json",
       "path": "tests/coverage_monte_carlo/results_b1000/coverage_b1000.json",
-      "size_bytes": 5493,
+      "size_bytes": 6367,
       "suffix": ".json"
     },
     {
@@ -968,25 +944,25 @@
     {
       "category": "generated_original_parity_result_json",
       "path": "tests/orig_parity/results/_implementation_trace.json",
-      "size_bytes": 35989,
+      "size_bytes": 38852,
       "suffix": ".json"
     },
     {
       "category": "generated_performance_result_json",
       "path": "tests/perf/results/01_hdfe_R.json",
-      "size_bytes": 1938,
+      "size_bytes": 1967,
       "suffix": ".json"
     },
     {
       "category": "generated_performance_result_json",
       "path": "tests/perf/results/01_hdfe_py.json",
-      "size_bytes": 2493,
+      "size_bytes": 2501,
       "suffix": ".json"
     },
     {
       "category": "generated_performance_result_json",
       "path": "tests/perf/results/02_csdid_R.json",
-      "size_bytes": 2188,
+      "size_bytes": 2210,
       "suffix": ".json"
     },
     {
@@ -998,13 +974,13 @@
     {
       "category": "generated_performance_result_json",
       "path": "tests/perf/results/03_scm_R.json",
-      "size_bytes": 2080,
+      "size_bytes": 2078,
       "suffix": ".json"
     },
     {
       "category": "generated_performance_result_json",
       "path": "tests/perf/results/03_scm_py.json",
-      "size_bytes": 3023,
+      "size_bytes": 3029,
       "suffix": ".json"
     },
     {
@@ -1016,25 +992,25 @@
     {
       "category": "generated_performance_result_json",
       "path": "tests/perf/results/04_dml_doubleml_py.json",
-      "size_bytes": 2477,
+      "size_bytes": 2478,
       "suffix": ".json"
     },
     {
       "category": "generated_performance_result_json",
       "path": "tests/perf/results/04_dml_py.json",
-      "size_bytes": 2439,
+      "size_bytes": 2441,
       "suffix": ".json"
     },
     {
       "category": "generated_performance_result_json",
       "path": "tests/perf/results/_timed_path.json",
-      "size_bytes": 12779,
+      "size_bytes": 13638,
       "suffix": ".json"
     },
     {
       "category": "environment_or_fixture_lock",
       "path": "tests/r_parity/TIER_A_FIXTURE_LOCK.json",
-      "size_bytes": 109330,
+      "size_bytes": 111724,
       "suffix": ".json"
     },
     {
@@ -2317,9 +2293,39 @@
       "suffix": ".csv"
     },
     {
+      "category": "same_byte_r_stata_fixture_csv",
+      "columns": 5,
+      "header_preview": [
+        "y",
+        "x1",
+        "x2",
+        "z",
+        "w"
+      ],
+      "path": "tests/r_parity/data/90_eivreg.csv",
+      "rows": 2000,
+      "size_bytes": 188342,
+      "suffix": ".csv"
+    },
+    {
+      "category": "same_byte_r_stata_fixture_csv",
+      "columns": 5,
+      "header_preview": [
+        "y1",
+        "y2",
+        "x1",
+        "x2",
+        "x3"
+      ],
+      "path": "tests/r_parity/data/91_biprobit.csv",
+      "rows": 3000,
+      "size_bytes": 185480,
+      "suffix": ".csv"
+    },
+    {
       "category": "environment_or_fixture_lock",
       "path": "tests/r_parity/renv.lock",
-      "size_bytes": 48009,
+      "size_bytes": 51237,
       "suffix": ".lock"
     },
     {
@@ -3231,7 +3237,7 @@
     {
       "category": "generated_r_parity_result_json",
       "path": "tests/r_parity/results/76_pretrends_py.json",
-      "size_bytes": 4043,
+      "size_bytes": 4044,
       "suffix": ".json"
     },
     {
@@ -3392,8 +3398,32 @@
     },
     {
       "category": "generated_r_parity_result_json",
+      "path": "tests/r_parity/results/90_eivreg_R.json",
+      "size_bytes": 2614,
+      "suffix": ".json"
+    },
+    {
+      "category": "generated_r_parity_result_json",
+      "path": "tests/r_parity/results/90_eivreg_py.json",
+      "size_bytes": 2239,
+      "suffix": ".json"
+    },
+    {
+      "category": "generated_r_parity_result_json",
+      "path": "tests/r_parity/results/91_biprobit_R.json",
+      "size_bytes": 4760,
+      "suffix": ".json"
+    },
+    {
+      "category": "generated_r_parity_result_json",
+      "path": "tests/r_parity/results/91_biprobit_py.json",
+      "size_bytes": 2641,
+      "suffix": ".json"
+    },
+    {
+      "category": "generated_r_parity_result_json",
       "path": "tests/r_parity/results/_implementation_trace.json",
-      "size_bytes": 184493,
+      "size_bytes": 202069,
       "suffix": ".json"
     },
     {
@@ -3415,7 +3445,7 @@
     {
       "category": "reference_result_json",
       "path": "tests/reference_parity/_fixtures/accounting_research_R.json",
-      "size_bytes": 57921,
+      "size_bytes": 158734,
       "suffix": ".json"
     },
     {
@@ -3613,6 +3643,63 @@
       "rows": 40,
       "size_bytes": 804,
       "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 5,
+      "header_preview": [
+        "worker",
+        "firm",
+        "year",
+        "x",
+        "lnw"
+      ],
+      "path": "tests/reference_parity/_fixtures/akm_twoway.csv",
+      "rows": 1767,
+      "size_bytes": 47223,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 28,
+      "header_preview": [
+        "worker",
+        "firm",
+        "year",
+        "obs",
+        "wfe2",
+        "ffe2",
+        "s2",
+        "wfe3",
+        "ffe3",
+        "yfe3",
+        "s3",
+        "wt",
+        "wfe4",
+        "ffe4",
+        "s4",
+        "sv1",
+        "sv2",
+        "fel_g",
+        "fel_m",
+        "fel_mn"
+      ],
+      "path": "tests/reference_parity/_fixtures/akm_twoway_Stata.csv",
+      "rows": 1767,
+      "size_bytes": 673807,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/akm_twoway_Stata.json",
+      "size_bytes": 643,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/akm_twoway_pytwoway.json",
+      "size_bytes": 115705,
+      "suffix": ".json"
     },
     {
       "category": "reference_result_json",
@@ -3977,6 +4064,28 @@
       "suffix": ".csv"
     },
     {
+      "category": "reference_fixture_csv",
+      "columns": 6,
+      "header_preview": [
+        "y_dose",
+        "y_bin",
+        "dose",
+        "d",
+        "score",
+        "noise"
+      ],
+      "path": "tests/reference_parity/_fixtures/cate_gain_curve.csv",
+      "rows": 3000,
+      "size_bytes": 161367,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/cate_gain_curve_fklearn.json",
+      "size_bytes": 28229,
+      "suffix": ".json"
+    },
+    {
       "category": "reference_result_json",
       "path": "tests/reference_parity/_fixtures/cbps_R.json",
       "size_bytes": 369365,
@@ -4012,9 +4121,30 @@
       "suffix": ".csv"
     },
     {
+      "category": "reference_fixture_csv",
+      "columns": 5,
+      "header_preview": [
+        "id",
+        "time",
+        "treat",
+        "L",
+        "age"
+      ],
+      "path": "tests/reference_parity/_fixtures/ccw_panel.csv",
+      "rows": 2000,
+      "size_bytes": 64270,
+      "suffix": ".csv"
+    },
+    {
       "category": "reference_result_json",
       "path": "tests/reference_parity/_fixtures/cem_k2k_R.json",
       "size_bytes": 6549,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/choo_siow_cupid.json",
+      "size_bytes": 6918,
       "suffix": ".json"
     },
     {
@@ -4141,6 +4271,34 @@
       "suffix": ".json"
     },
     {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/conformal_cfcausal_R.json",
+      "size_bytes": 86250,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 6,
+      "header_preview": [
+        "block",
+        "role",
+        "x1",
+        "x2",
+        "y",
+        "t"
+      ],
+      "path": "tests/reference_parity/_fixtures/conformal_cfcausal_data.csv",
+      "rows": 926,
+      "size_bytes": 64390,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/conformal_cfcausal_spec.json",
+      "size_bytes": 18069,
+      "suffix": ".json"
+    },
+    {
       "category": "reference_fixture_csv",
       "columns": 5,
       "header_preview": [
@@ -4204,6 +4362,62 @@
       "path": "tests/reference_parity/_fixtures/cox_ph_test_R.json",
       "size_bytes": 11792,
       "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/cox_tvc_R.json",
+      "size_bytes": 1993,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 6,
+      "header_preview": [
+        "spec",
+        "name",
+        "b",
+        "se",
+        "N",
+        "ll"
+      ],
+      "path": "tests/reference_parity/_fixtures/cox_tvc_Stata.csv",
+      "rows": 31,
+      "size_bytes": 3247,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 5,
+      "header_preview": [
+        "id",
+        "time",
+        "died",
+        "x1",
+        "race"
+      ],
+      "path": "tests/reference_parity/_fixtures/cox_tvc_cont.csv",
+      "rows": 400,
+      "size_bytes": 18815,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 9,
+      "header_preview": [
+        "id",
+        "time",
+        "died",
+        "x1",
+        "race",
+        "grp",
+        "cl",
+        "w",
+        "entry"
+      ],
+      "path": "tests/reference_parity/_fixtures/cox_tvc_ties.csv",
+      "rows": 600,
+      "size_bytes": 31117,
+      "suffix": ".csv"
     },
     {
       "category": "reference_result_json",
@@ -4668,6 +4882,12 @@
       "rows": 400,
       "size_bytes": 15009,
       "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/dag_dagitty_R.json",
+      "size_bytes": 367333,
+      "suffix": ".json"
     },
     {
       "category": "reference_fixture_csv",
@@ -5623,6 +5843,36 @@
     },
     {
       "category": "reference_fixture_csv",
+      "columns": 14,
+      "header_preview": [
+        "treat",
+        "age",
+        "educ",
+        "married",
+        "nodegree",
+        "re74",
+        "re75",
+        "re78",
+        "black",
+        "hispanic",
+        "fold",
+        "z",
+        "dz",
+        "yz"
+      ],
+      "path": "tests/reference_parity/_fixtures/dml_benchmark_data.csv",
+      "rows": 614,
+      "size_bytes": 42930,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/dml_benchmark_doubleml.json",
+      "size_bytes": 1470,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
       "columns": 11,
       "header_preview": [
         "g",
@@ -6251,6 +6501,21 @@
       "suffix": ".csv"
     },
     {
+      "category": "reference_fixture_csv",
+      "columns": 5,
+      "header_preview": [
+        "y",
+        "x1",
+        "x2",
+        "z",
+        "w"
+      ],
+      "path": "tests/reference_parity/_fixtures/eivreg_data.csv",
+      "rows": 80,
+      "size_bytes": 4539,
+      "suffix": ".csv"
+    },
+    {
       "category": "reference_result_json",
       "path": "tests/reference_parity/_fixtures/epi_R.json",
       "size_bytes": 1351,
@@ -6623,6 +6888,20 @@
     },
     {
       "category": "reference_fixture_csv",
+      "columns": 4,
+      "header_preview": [
+        "tag",
+        "kind",
+        "name",
+        "value"
+      ],
+      "path": "tests/reference_parity/_fixtures/factor_terms_Stata.csv",
+      "rows": 223,
+      "size_bytes": 13586,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
       "columns": 7,
       "header_preview": [
         "firm",
@@ -6945,6 +7224,86 @@
     },
     {
       "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/fmm_Stata.json",
+      "size_bytes": 88379,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/fmm_flexmix_R.json",
+      "size_bytes": 1042,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 7,
+      "header_preview": [
+        "y",
+        "x1",
+        "x2",
+        "z",
+        "g",
+        "fw",
+        "cls"
+      ],
+      "path": "tests/reference_parity/_fixtures/fmm_gauss2.csv",
+      "rows": 800,
+      "size_bytes": 69580,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 7,
+      "header_preview": [
+        "y",
+        "x1",
+        "x2",
+        "z",
+        "g",
+        "fw",
+        "cls"
+      ],
+      "path": "tests/reference_parity/_fixtures/fmm_gauss3.csv",
+      "rows": 1500,
+      "size_bytes": 130445,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 7,
+      "header_preview": [
+        "y",
+        "x1",
+        "x2",
+        "z",
+        "g",
+        "fw",
+        "cls"
+      ],
+      "path": "tests/reference_parity/_fixtures/fmm_logit2.csv",
+      "rows": 4000,
+      "size_bytes": 278062,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 7,
+      "header_preview": [
+        "y",
+        "x1",
+        "x2",
+        "z",
+        "g",
+        "fw",
+        "cls"
+      ],
+      "path": "tests/reference_parity/_fixtures/fmm_pois2.csv",
+      "rows": 1500,
+      "size_bytes": 105271,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
       "path": "tests/reference_parity/_fixtures/forecasting_R.json",
       "size_bytes": 203333,
       "suffix": ".json"
@@ -7167,6 +7526,238 @@
       "path": "tests/reference_parity/_fixtures/functional_form_reject_weighted.csv",
       "rows": 1600,
       "size_bytes": 47021,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 8,
+      "header_preview": [
+        "y",
+        "yb",
+        "g",
+        "t",
+        "d",
+        "x1",
+        "x2",
+        "cl"
+      ],
+      "path": "tests/reference_parity/_fixtures/fuzzydid_2x2.csv",
+      "rows": 1230,
+      "size_bytes": 31624,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/fuzzydid_Stata.json",
+      "size_bytes": 2816,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 7,
+      "header_preview": [
+        "y",
+        "grp",
+        "t",
+        "d",
+        "x1",
+        "gt",
+        "gf"
+      ],
+      "path": "tests/reference_parity/_fixtures/fuzzydid_multi.csv",
+      "rows": 2799,
+      "size_bytes": 64518,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 5,
+      "header_preview": [
+        "y",
+        "g",
+        "t",
+        "d",
+        "x1"
+      ],
+      "path": "tests/reference_parity/_fixtures/fuzzydid_ordered.csv",
+      "rows": 1475,
+      "size_bytes": 27307,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 6,
+      "header_preview": [
+        "hhid",
+        "visit",
+        "week",
+        "treat",
+        "x1",
+        "savings"
+      ],
+      "path": "tests/reference_parity/_fixtures/fv_level_one.csv",
+      "rows": 450,
+      "size_bytes": 12600,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/gaps_dml_sensitivity_doubleml.json",
+      "size_bytes": 4460,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 4,
+      "header_preview": [
+        "tag",
+        "kind",
+        "name",
+        "value"
+      ],
+      "path": "tests/reference_parity/_fixtures/gaps_econ_R.csv",
+      "rows": 75,
+      "size_bytes": 3412,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 4,
+      "header_preview": [
+        "tag",
+        "kind",
+        "name",
+        "value"
+      ],
+      "path": "tests/reference_parity/_fixtures/gaps_econ_Stata.csv",
+      "rows": 279,
+      "size_bytes": 16635,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/gaps_epi_R.json",
+      "size_bytes": 9483,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 3,
+      "header_preview": [
+        "case",
+        "name",
+        "value"
+      ],
+      "path": "tests/reference_parity/_fixtures/gaps_epi_Stata.csv",
+      "rows": 176,
+      "size_bytes": 9124,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 3,
+      "header_preview": [
+        "family",
+        "corstr",
+        "alpha"
+      ],
+      "path": "tests/reference_parity/_fixtures/gaps_gee_alpha.csv",
+      "rows": 6,
+      "size_bytes": 239,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 7,
+      "header_preview": [
+        "pid",
+        "visit",
+        "trt",
+        "age",
+        "y",
+        "ybin",
+        "ycnt"
+      ],
+      "path": "tests/reference_parity/_fixtures/gaps_long.csv",
+      "rows": 600,
+      "size_bytes": 13944,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 5,
+      "header_preview": [
+        "study",
+        "yi",
+        "sei",
+        "dose",
+        "blind"
+      ],
+      "path": "tests/reference_parity/_fixtures/gaps_meta.csv",
+      "rows": 22,
+      "size_bytes": 545,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/gaps_meta_R.json",
+      "size_bytes": 60235,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 3,
+      "header_preview": [
+        "case",
+        "name",
+        "value"
+      ],
+      "path": "tests/reference_parity/_fixtures/gaps_meta_Stata.csv",
+      "rows": 137,
+      "size_bytes": 5700,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 8,
+      "header_preview": [
+        "id",
+        "a",
+        "x1",
+        "x2",
+        "x3",
+        "y",
+        "ybin",
+        "ycnt"
+      ],
+      "path": "tests/reference_parity/_fixtures/gaps_obs.csv",
+      "rows": 700,
+      "size_bytes": 22264,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/gaps_srm_R.json",
+      "size_bytes": 2562,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 9,
+      "header_preview": [
+        "id",
+        "clinic",
+        "site",
+        "arm",
+        "age",
+        "ecog",
+        "entry",
+        "time",
+        "event"
+      ],
+      "path": "tests/reference_parity/_fixtures/gaps_surv.csv",
+      "rows": 240,
+      "size_bytes": 6754,
       "suffix": ".csv"
     },
     {
@@ -8103,6 +8694,12 @@
     },
     {
       "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/honest_flci_divorce_stata.json",
+      "size_bytes": 2829,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
       "path": "tests/reference_parity/_fixtures/honest_restrictions_R.json",
       "size_bytes": 29971,
       "suffix": ".json"
@@ -8154,6 +8751,30 @@
       "path": "tests/reference_parity/_fixtures/htz_blackbox_tests.json",
       "size_bytes": 6059,
       "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/icp_R.json",
+      "size_bytes": 10575,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 8,
+      "header_preview": [
+        "case",
+        "env",
+        "y",
+        "x1",
+        "x2",
+        "x3",
+        "x4",
+        "x5"
+      ],
+      "path": "tests/reference_parity/_fixtures/icp_data.csv",
+      "rows": 5731,
+      "size_bytes": 306144,
+      "suffix": ".csv"
     },
     {
       "category": "reference_result_json",
@@ -8375,6 +8996,36 @@
     },
     {
       "category": "reference_fixture_csv",
+      "columns": 5,
+      "header_preview": [
+        "y",
+        "cluster",
+        "pair",
+        "treat",
+        "nshare"
+      ],
+      "path": "tests/reference_parity/_fixtures/interference_cluster_data.csv",
+      "rows": 565,
+      "size_bytes": 19215,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 5,
+      "header_preview": [
+        "y",
+        "d",
+        "e_in",
+        "e_out",
+        "x"
+      ],
+      "path": "tests/reference_parity/_fixtures/interference_unit_data.csv",
+      "rows": 500,
+      "size_bytes": 32839,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
       "columns": 4,
       "header_preview": [
         "Y",
@@ -8485,6 +9136,18 @@
     },
     {
       "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/iv_compare_R.json",
+      "size_bytes": 525,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/iv_compare_Stata.json",
+      "size_bytes": 670,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
       "path": "tests/reference_parity/_fixtures/iv_gmm_Stata.json",
       "size_bytes": 1423,
       "suffix": ".json"
@@ -8516,9 +9179,69 @@
       "suffix": ".csv"
     },
     {
+      "category": "reference_fixture_csv",
+      "columns": 8,
+      "header_preview": [
+        "y",
+        "t",
+        "m",
+        "z",
+        "w1",
+        "w2",
+        "g",
+        "cl"
+      ],
+      "path": "tests/reference_parity/_fixtures/iv_mediate.csv",
+      "rows": 600,
+      "size_bytes": 36681,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/iv_mediate_Stata.json",
+      "size_bytes": 2971,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/iv_mediate_joint_Stata.json",
+      "size_bytes": 1212,
+      "suffix": ".json"
+    },
+    {
       "category": "reference_result_json",
       "path": "tests/reference_parity/_fixtures/iv_small_Stata.json",
       "size_bytes": 1415,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 14,
+      "header_preview": [
+        "y",
+        "d1",
+        "d2",
+        "d3",
+        "w",
+        "z1",
+        "z2",
+        "z3",
+        "z4",
+        "f",
+        "g",
+        "c",
+        "fc",
+        "one"
+      ],
+      "path": "tests/reference_parity/_fixtures/iv_sw.csv",
+      "rows": 600,
+      "size_bytes": 115166,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/iv_sw_Stata.json",
+      "size_bytes": 8897,
       "suffix": ".json"
     },
     {
@@ -8617,6 +9340,34 @@
       "suffix": ".json"
     },
     {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/ivreport_Stata.json",
+      "size_bytes": 11468,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 12,
+      "header_preview": [
+        "y",
+        "x",
+        "z",
+        "z2",
+        "w1",
+        "w2",
+        "d",
+        "lat",
+        "lon",
+        "region",
+        "fe",
+        "wt"
+      ],
+      "path": "tests/reference_parity/_fixtures/ivreport_fx.csv",
+      "rows": 600,
+      "size_bytes": 55795,
+      "suffix": ".csv"
+    },
+    {
       "category": "reference_fixture_csv",
       "columns": 4,
       "header_preview": [
@@ -8675,6 +9426,47 @@
       "path": "tests/reference_parity/_fixtures/kk_syllabus.csv",
       "rows": 420,
       "size_bytes": 19527,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/krippendorff_R.json",
+      "size_bytes": 1086,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/krippendorff_Stata.json",
+      "size_bytes": 2359,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 5,
+      "header_preview": [
+        "c1",
+        "c2",
+        "c3",
+        "c4",
+        "c5"
+      ],
+      "path": "tests/reference_parity/_fixtures/krippendorff_data.csv",
+      "rows": 80,
+      "size_bytes": 716,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 4,
+      "header_preview": [
+        "c1",
+        "c2",
+        "c3",
+        "c4"
+      ],
+      "path": "tests/reference_parity/_fixtures/krippendorff_small.csv",
+      "rows": 12,
+      "size_bytes": 101,
       "suffix": ".csv"
     },
     {
@@ -8876,6 +9668,12 @@
       "suffix": ".csv"
     },
     {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/lingam_package.json",
+      "size_bytes": 5584,
+      "suffix": ".json"
+    },
+    {
       "category": "reference_fixture_csv",
       "columns": 7,
       "header_preview": [
@@ -8972,6 +9770,37 @@
       "suffix": ".json"
     },
     {
+      "category": "reference_fixture_csv",
+      "columns": 5,
+      "header_preview": [
+        "id",
+        "time",
+        "A",
+        "B",
+        "Y"
+      ],
+      "path": "tests/reference_parity/_fixtures/long_ipw.csv",
+      "rows": 1200,
+      "size_bytes": 55496,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 6,
+      "header_preview": [
+        "id",
+        "time",
+        "A",
+        "L",
+        "B",
+        "Y"
+      ],
+      "path": "tests/reference_parity/_fixtures/long_tv.csv",
+      "rows": 1500,
+      "size_bytes": 98379,
+      "suffix": ".csv"
+    },
+    {
       "category": "reference_result_json",
       "path": "tests/reference_parity/_fixtures/lpdensity_R.json",
       "size_bytes": 8561,
@@ -9047,6 +9876,35 @@
       "category": "reference_result_json",
       "path": "tests/reference_parity/_fixtures/ltmle_msm_R.json",
       "size_bytes": 1915,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 13,
+      "header_preview": [
+        "W",
+        "L1",
+        "A1",
+        "C1",
+        "Y1",
+        "L2",
+        "A2",
+        "C2",
+        "Y2",
+        "L3",
+        "A3",
+        "C3",
+        "Y3"
+      ],
+      "path": "tests/reference_parity/_fixtures/ltmle_survival.csv",
+      "rows": 1200,
+      "size_bytes": 75555,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/ltmle_survival_R.json",
+      "size_bytes": 2164,
       "suffix": ".json"
     },
     {
@@ -9147,6 +10005,28 @@
       "path": "tests/reference_parity/_fixtures/matching_R.json",
       "size_bytes": 15848,
       "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/matching_balance_R.json",
+      "size_bytes": 195208,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 6,
+      "header_preview": [
+        "t",
+        "x1",
+        "x2",
+        "x3",
+        "b",
+        "dose"
+      ],
+      "path": "tests/reference_parity/_fixtures/matching_balance_data.csv",
+      "rows": 500,
+      "size_bytes": 12477,
+      "suffix": ".csv"
     },
     {
       "category": "reference_fixture_csv",
@@ -9342,6 +10222,47 @@
     },
     {
       "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/metalearner_doubleml_R.json",
+      "size_bytes": 165,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/metalearner_econml.json",
+      "size_bytes": 16642,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 3,
+      "header_preview": [
+        "x1",
+        "x2",
+        "x3"
+      ],
+      "path": "tests/reference_parity/_fixtures/metalearner_new.csv",
+      "rows": 200,
+      "size_bytes": 5649,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 6,
+      "header_preview": [
+        "x1",
+        "x2",
+        "x3",
+        "d",
+        "y",
+        "fold"
+      ],
+      "path": "tests/reference_parity/_fixtures/metalearner_train.csv",
+      "rows": 1200,
+      "size_bytes": 49632,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
       "path": "tests/reference_parity/_fixtures/mht_R.json",
       "size_bytes": 758,
       "suffix": ".json"
@@ -9521,6 +10442,12 @@
       "rows": 1800,
       "size_bytes": 125545,
       "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/mixture_design_R.json",
+      "size_bytes": 9116,
+      "suffix": ".json"
     },
     {
       "category": "reference_result_json",
@@ -10229,6 +11156,18 @@
     },
     {
       "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/noisy_covariates_adh_R.json",
+      "size_bytes": 5294,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/notears_reference.json",
+      "size_bytes": 6431,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
       "path": "tests/reference_parity/_fixtures/oaxaca_threefold_R.json",
       "size_bytes": 170,
       "suffix": ".json"
@@ -10283,6 +11222,28 @@
       "path": "tests/reference_parity/_fixtures/oprobit_dummies_Stata.json",
       "size_bytes": 25281,
       "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 12,
+      "header_preview": [
+        "id",
+        "N",
+        "N1",
+        "N2",
+        "K1",
+        "K2",
+        "delta",
+        "N_frac",
+        "N1_frac",
+        "N2_frac",
+        "K1_frac",
+        "K2_frac"
+      ],
+      "path": "tests/reference_parity/_fixtures/optimal_design_Stata.csv",
+      "rows": 8,
+      "size_bytes": 2014,
+      "suffix": ".csv"
     },
     {
       "category": "reference_result_json",
@@ -10491,6 +11452,45 @@
     },
     {
       "category": "reference_fixture_csv",
+      "columns": 11,
+      "header_preview": [
+        "id",
+        "t",
+        "y",
+        "x1",
+        "w",
+        "x2",
+        "ti",
+        "zi",
+        "xm",
+        "g",
+        "bal"
+      ],
+      "path": "tests/reference_parity/_fixtures/panel_xt_tools.csv",
+      "rows": 649,
+      "size_bytes": 94013,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 2,
+      "header_preview": [
+        "key",
+        "value"
+      ],
+      "path": "tests/reference_parity/_fixtures/panel_xt_tools_Stata.csv",
+      "rows": 214,
+      "size_bytes": 8224,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/partial_corr_pcalg_R.json",
+      "size_bytes": 15732,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
       "columns": 7,
       "header_preview": [
         "x",
@@ -10541,6 +11541,37 @@
       "suffix": ".csv"
     },
     {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/pcmci_tigramite.json",
+      "size_bytes": 63568,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 3,
+      "header_preview": [
+        "y",
+        "xa",
+        "xb"
+      ],
+      "path": "tests/reference_parity/_fixtures/peer_network_data.csv",
+      "rows": 160,
+      "size_bytes": 6374,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 2,
+      "header_preview": [
+        "from",
+        "to"
+      ],
+      "path": "tests/reference_parity/_fixtures/peer_network_edges.csv",
+      "rows": 407,
+      "size_bytes": 2732,
+      "suffix": ".csv"
+    },
+    {
       "category": "reference_fixture_csv",
       "columns": 8,
       "header_preview": [
@@ -10566,6 +11597,51 @@
     },
     {
       "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/positive_correlation_ordered_Stata.json",
+      "size_bytes": 634,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 7,
+      "header_preview": [
+        "cover",
+        "nclaim",
+        "claim",
+        "x1",
+        "x2",
+        "x3",
+        "g"
+      ],
+      "path": "tests/reference_parity/_fixtures/positive_correlation_ordered_data.csv",
+      "rows": 800,
+      "size_bytes": 40926,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/positive_correlation_test_Stata.json",
+      "size_bytes": 605,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 6,
+      "header_preview": [
+        "cover",
+        "claim",
+        "x1",
+        "x2",
+        "x3",
+        "g"
+      ],
+      "path": "tests/reference_parity/_fixtures/positive_correlation_test_data.csv",
+      "rows": 600,
+      "size_bytes": 29447,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
       "path": "tests/reference_parity/_fixtures/postestimation_stata.json",
       "size_bytes": 6315,
       "suffix": ".json"
@@ -10573,13 +11649,13 @@
     {
       "category": "reference_result_json",
       "path": "tests/reference_parity/_fixtures/power_R.json",
-      "size_bytes": 952,
+      "size_bytes": 953,
       "suffix": ".json"
     },
     {
       "category": "reference_result_json",
       "path": "tests/reference_parity/_fixtures/power_extra_R.json",
-      "size_bytes": 580,
+      "size_bytes": 581,
       "suffix": ".json"
     },
     {
@@ -10605,6 +11681,198 @@
       "path": "tests/reference_parity/_fixtures/ppmlhdfe_singletons_Stata.json",
       "size_bytes": 563,
       "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 3,
+      "header_preview": [
+        "id",
+        "m_probit",
+        "m_linear"
+      ],
+      "path": "tests/reference_parity/_fixtures/private_info_bound_Stata_rows.csv",
+      "rows": 2400,
+      "size_bytes": 103880,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 10,
+      "header_preview": [
+        "id",
+        "hhid",
+        "loss",
+        "z",
+        "age",
+        "agep",
+        "x1",
+        "x2",
+        "reject_list",
+        "agegrp"
+      ],
+      "path": "tests/reference_parity/_fixtures/private_info_bound_data.csv",
+      "rows": 2400,
+      "size_bytes": 205829,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 4,
+      "header_preview": [
+        "tag",
+        "kind",
+        "name",
+        "value"
+      ],
+      "path": "tests/reference_parity/_fixtures/probe_econ_R.csv",
+      "rows": 54,
+      "size_bytes": 2168,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 4,
+      "header_preview": [
+        "tag",
+        "kind",
+        "name",
+        "value"
+      ],
+      "path": "tests/reference_parity/_fixtures/probe_econ_Stata.csv",
+      "rows": 191,
+      "size_bytes": 10892,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/probe_epi_R.json",
+      "size_bytes": 15837,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 3,
+      "header_preview": [
+        "study",
+        "yi",
+        "sei"
+      ],
+      "path": "tests/reference_parity/_fixtures/probe_epi_meta.csv",
+      "rows": 14,
+      "size_bytes": 275,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 9,
+      "header_preview": [
+        "id",
+        "arm",
+        "site",
+        "age",
+        "ecog",
+        "entry",
+        "time",
+        "event",
+        "w"
+      ],
+      "path": "tests/reference_parity/_fixtures/probe_epi_survival.csv",
+      "rows": 320,
+      "size_bytes": 10053,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/probe_ts_R.json",
+      "size_bytes": 7211,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 2,
+      "header_preview": [
+        "key",
+        "value"
+      ],
+      "path": "tests/reference_parity/_fixtures/probe_ts_Stata.csv",
+      "rows": 575,
+      "size_bytes": 25340,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 1,
+      "header_preview": [
+        "y"
+      ],
+      "path": "tests/reference_parity/_fixtures/probe_ts_airpassengers.csv",
+      "rows": 144,
+      "size_bytes": 580,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 4,
+      "header_preview": [
+        "e",
+        "prod",
+        "rw",
+        "U"
+      ],
+      "path": "tests/reference_parity/_fixtures/probe_ts_canada.csv",
+      "rows": 84,
+      "size_bytes": 5614,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 4,
+      "header_preview": [
+        "LRM",
+        "LRY",
+        "IBO",
+        "IDE"
+      ],
+      "path": "tests/reference_parity/_fixtures/probe_ts_denmark.csv",
+      "rows": 55,
+      "size_bytes": 2225,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 4,
+      "header_preview": [
+        "e1",
+        "e2",
+        "e1h4",
+        "e2h4"
+      ],
+      "path": "tests/reference_parity/_fixtures/probe_ts_dm_errors.csv",
+      "rows": 84,
+      "size_bytes": 3199,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 1,
+      "header_preview": [
+        "y"
+      ],
+      "path": "tests/reference_parity/_fixtures/probe_ts_lynx.csv",
+      "rows": 114,
+      "size_bytes": 504,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 1,
+      "header_preview": [
+        "y"
+      ],
+      "path": "tests/reference_parity/_fixtures/probe_ts_nile.csv",
+      "rows": 100,
+      "size_bytes": 434,
+      "suffix": ".csv"
     },
     {
       "category": "reference_result_json",
@@ -10634,6 +11902,44 @@
       "rows": 2365,
       "size_bytes": 174297,
       "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/proximal_interference_R.json",
+      "size_bytes": 2800,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/proximal_interference_Stata.json",
+      "size_bytes": 2138,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 10,
+      "header_preview": [
+        "y",
+        "d",
+        "z1",
+        "z2",
+        "w1",
+        "w2",
+        "x1",
+        "x2",
+        "nco",
+        "nce"
+      ],
+      "path": "tests/reference_parity/_fixtures/proximal_ref_data.csv",
+      "rows": 600,
+      "size_bytes": 80303,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/pscore_Stata.json",
+      "size_bytes": 116159,
+      "suffix": ".json"
     },
     {
       "category": "reference_result_json",
@@ -11998,6 +13304,92 @@
     },
     {
       "category": "reference_fixture_csv",
+      "columns": 8,
+      "header_preview": [
+        "id",
+        "y",
+        "d",
+        "z",
+        "mu",
+        "x1",
+        "f",
+        "c"
+      ],
+      "path": "tests/reference_parity/_fixtures/recentered_iv_hdfe.csv",
+      "rows": 900,
+      "size_bytes": 49185,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 6,
+      "header_preview": [
+        "id",
+        "y",
+        "d",
+        "zs",
+        "x",
+        "g"
+      ],
+      "path": "tests/reference_parity/_fixtures/recentered_iv_ri.csv",
+      "rows": 300,
+      "size_bytes": 12745,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/regcmd_R.json",
+      "size_bytes": 4434,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/regcmd_Stata.json",
+      "size_bytes": 40639,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 12,
+      "header_preview": [
+        "id",
+        "g",
+        "x1",
+        "x2",
+        "x3",
+        "z",
+        "pw",
+        "ilo",
+        "ihi",
+        "s",
+        "ybh",
+        "yo"
+      ],
+      "path": "tests/reference_parity/_fixtures/regcmd_cs.csv",
+      "rows": 800,
+      "size_bytes": 59080,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 8,
+      "header_preview": [
+        "cl",
+        "y",
+        "d1",
+        "d2",
+        "w",
+        "z1",
+        "z2",
+        "z3"
+      ],
+      "path": "tests/reference_parity/_fixtures/regcmd_wild.csv",
+      "rows": 480,
+      "size_bytes": 39254,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
       "columns": 6,
       "header_preview": [
         "id",
@@ -12306,6 +13698,42 @@
       "path": "tests/reference_parity/_fixtures/rlasso_effects_joint_R.json",
       "size_bytes": 2779,
       "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/rlasso_fe_Stata.json",
+      "size_bytes": 2656,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 34,
+      "header_preview": [
+        "id",
+        "year",
+        "y",
+        "d",
+        "x1",
+        "x2",
+        "x3",
+        "x4",
+        "x5",
+        "x6",
+        "x7",
+        "x8",
+        "x9",
+        "x10",
+        "x11",
+        "x12",
+        "x13",
+        "x14",
+        "x15",
+        "x16"
+      ],
+      "path": "tests/reference_parity/_fixtures/rlasso_fe_panel.csv",
+      "rows": 418,
+      "size_bytes": 128887,
+      "suffix": ".csv"
     },
     {
       "category": "reference_fixture_csv",
@@ -12773,6 +14201,83 @@
     },
     {
       "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/series_R.json",
+      "size_bytes": 3952,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 4,
+      "header_preview": [
+        "y",
+        "x",
+        "z",
+        "g"
+      ],
+      "path": "tests/reference_parity/_fixtures/series_data.csv",
+      "rows": 400,
+      "size_bytes": 12065,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/shapley_r2_R.json",
+      "size_bytes": 1413,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/shapley_r2_Stata.json",
+      "size_bytes": 532,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 9,
+      "header_preview": [
+        "y",
+        "x1",
+        "x2",
+        "x3",
+        "x4",
+        "x5",
+        "x6",
+        "z",
+        "w"
+      ],
+      "path": "tests/reference_parity/_fixtures/shapley_r2_data.csv",
+      "rows": 300,
+      "size_bytes": 54068,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 4,
+      "header_preview": [
+        "case",
+        "pos",
+        "pval_hex",
+        "bky06_qval_hex"
+      ],
+      "path": "tests/reference_parity/_fixtures/sharpened_qvalues_Stata.csv",
+      "rows": 2474,
+      "size_bytes": 141207,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 2,
+      "header_preview": [
+        "case",
+        "pval"
+      ],
+      "path": "tests/reference_parity/_fixtures/sharpened_qvalues_input.csv",
+      "rows": 2474,
+      "size_bytes": 69270,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
       "path": "tests/reference_parity/_fixtures/shiftshare_weighted_R.json",
       "size_bytes": 950,
       "suffix": ".json"
@@ -12838,6 +14343,53 @@
       "path": "tests/reference_parity/_fixtures/shiftshare_weighted_shocks.csv",
       "rows": 25,
       "size_bytes": 509,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 4,
+      "header_preview": [
+        "y",
+        "d",
+        "w",
+        "z"
+      ],
+      "path": "tests/reference_parity/_fixtures/simex_data.csv",
+      "rows": 500,
+      "size_bytes": 18179,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 9,
+      "header_preview": [
+        "y",
+        "d",
+        "cnt",
+        "w",
+        "z",
+        "xs",
+        "yb",
+        "db",
+        "dm"
+      ],
+      "path": "tests/reference_parity/_fixtures/simex_det_data.csv",
+      "rows": 300,
+      "size_bytes": 16643,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 4,
+      "header_preview": [
+        "xf",
+        "z",
+        "yf",
+        "df"
+      ],
+      "path": "tests/reference_parity/_fixtures/simex_det_factor_data.csv",
+      "rows": 300,
+      "size_bytes": 7986,
       "suffix": ".csv"
     },
     {
@@ -13060,6 +14612,43 @@
     },
     {
       "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/spatial_treatment_R.json",
+      "size_bytes": 1095,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 6,
+      "header_preview": [
+        "design",
+        "s",
+        "x",
+        "y",
+        "p",
+        "W"
+      ],
+      "path": "tests/reference_parity/_fixtures/spatial_treatment_locations.csv",
+      "rows": 98,
+      "size_bytes": 6561,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 5,
+      "header_preview": [
+        "design",
+        "i",
+        "x",
+        "y",
+        "Y"
+      ],
+      "path": "tests/reference_parity/_fixtures/spatial_treatment_units.csv",
+      "rows": 1000,
+      "size_bytes": 64701,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
       "path": "tests/reference_parity/_fixtures/spdep_R.json",
       "size_bytes": 28558,
       "suffix": ".json"
@@ -13204,6 +14793,26 @@
       "path": "tests/reference_parity/_fixtures/ssc_presets_Stata.json",
       "size_bytes": 358,
       "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 10,
+      "header_preview": [
+        "tag",
+        "rel",
+        "b",
+        "se",
+        "pvalue",
+        "ll",
+        "ul",
+        "df",
+        "level",
+        "fixest"
+      ],
+      "path": "tests/reference_parity/_fixtures/stacked_crit_R.csv",
+      "rows": 12,
+      "size_bytes": 1854,
+      "suffix": ".csv"
     },
     {
       "category": "reference_fixture_csv",
@@ -13573,6 +15182,81 @@
     },
     {
       "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/suest_fe_Stata.json",
+      "size_bytes": 35405,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 8,
+      "header_preview": [
+        "r",
+        "m",
+        "yr",
+        "yf",
+        "x",
+        "w",
+        "f",
+        "g"
+      ],
+      "path": "tests/reference_parity/_fixtures/suest_fe_data.csv",
+      "rows": 484,
+      "size_bytes": 43247,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 3,
+      "header_preview": [
+        "config",
+        "id",
+        "index_hex"
+      ],
+      "path": "tests/reference_parity/_fixtures/summary_index_Stata.csv",
+      "rows": 7040,
+      "size_bytes": 273164,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 5,
+      "header_preview": [
+        "config",
+        "outcome",
+        "mean_hex",
+        "sd_hex",
+        "weight_hex"
+      ],
+      "path": "tests/reference_parity/_fixtures/summary_index_Stata_weights.csv",
+      "rows": 95,
+      "size_bytes": 4487,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 13,
+      "header_preview": [
+        "id",
+        "treat",
+        "w",
+        "y1",
+        "y2",
+        "y3",
+        "y4",
+        "y5",
+        "m1",
+        "m2",
+        "m3",
+        "m4",
+        "m5"
+      ],
+      "path": "tests/reference_parity/_fixtures/summary_index_input.csv",
+      "rows": 320,
+      "size_bytes": 56837,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
       "path": "tests/reference_parity/_fixtures/sunab_event_time_R.json",
       "size_bytes": 201,
       "suffix": ".json"
@@ -13582,6 +15266,30 @@
       "path": "tests/reference_parity/_fixtures/sunab_options_R.json",
       "size_bytes": 2995,
       "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/super_learner_R.json",
+      "size_bytes": 75440,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 8,
+      "header_preview": [
+        "x1",
+        "x2",
+        "x3",
+        "x4",
+        "y",
+        "yb",
+        "fold_reg",
+        "fold_clf"
+      ],
+      "path": "tests/reference_parity/_fixtures/super_learner_data.csv",
+      "rows": 400,
+      "size_bytes": 21067,
+      "suffix": ".csv"
     },
     {
       "category": "reference_result_json",
@@ -14077,6 +15785,12 @@
       "rows": 400,
       "size_bytes": 8189,
       "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/synth_basque_equal_v_R.json",
+      "size_bytes": 14017,
+      "suffix": ".json"
     },
     {
       "category": "reference_result_json",
@@ -14802,6 +16516,28 @@
       "suffix": ".csv"
     },
     {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/tte_longitudinal_R.json",
+      "size_bytes": 66293,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 6,
+      "header_preview": [
+        "id",
+        "age",
+        "ldl",
+        "x",
+        "A",
+        "Y"
+      ],
+      "path": "tests/reference_parity/_fixtures/tte_point.csv",
+      "rows": 600,
+      "size_bytes": 32020,
+      "suffix": ".csv"
+    },
+    {
       "category": "reference_fixture_csv",
       "columns": 3,
       "header_preview": [
@@ -15128,6 +16864,72 @@
     },
     {
       "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/winsor_infinite_R.json",
+      "size_bytes": 36953,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 3,
+      "header_preview": [
+        "n",
+        "p",
+        "pctile"
+      ],
+      "path": "tests/reference_parity/_fixtures/winsor_pctile_R.csv",
+      "rows": 12257,
+      "size_bytes": 109189,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 3,
+      "header_preview": [
+        "n",
+        "p",
+        "pctile"
+      ],
+      "path": "tests/reference_parity/_fixtures/winsor_pctile_Stata.csv",
+      "rows": 12257,
+      "size_bytes": 132648,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 4,
+      "header_preview": [
+        "x",
+        "x_a",
+        "x_b",
+        "x_c"
+      ],
+      "path": "tests/reference_parity/_fixtures/winsor_pctile_farr_R.csv",
+      "rows": 100,
+      "size_bytes": 1333,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 4,
+      "header_preview": [
+        "x",
+        "x_a",
+        "x_b",
+        "x_c"
+      ],
+      "path": "tests/reference_parity/_fixtures/winsor_pctile_winsor2_Stata.csv",
+      "rows": 100,
+      "size_bytes": 1339,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/wre_disjoint_Stata.json",
+      "size_bytes": 848,
+      "suffix": ".json"
+    },
+    {
+      "category": "reference_result_json",
       "path": "tests/reference_parity/_fixtures/wyoung_Stata.json",
       "size_bytes": 756,
       "suffix": ".json"
@@ -15344,6 +17146,29 @@
       "rows": 600,
       "size_bytes": 14301,
       "suffix": ".csv"
+    },
+    {
+      "category": "reference_fixture_csv",
+      "columns": 7,
+      "header_preview": [
+        "y",
+        "d",
+        "z",
+        "x",
+        "zfs",
+        "g",
+        "f"
+      ],
+      "path": "tests/reference_parity/_fixtures/zero_first_stage.csv",
+      "rows": 1500,
+      "size_bytes": 66726,
+      "suffix": ".csv"
+    },
+    {
+      "category": "reference_result_json",
+      "path": "tests/reference_parity/_fixtures/zero_first_stage_Stata.json",
+      "size_bytes": 1265,
+      "suffix": ".json"
     },
     {
       "category": "reference_result_json",
@@ -16103,6 +17928,18 @@
       "suffix": ".json"
     },
     {
+      "category": "generated_stata_result_json",
+      "path": "tests/stata_parity/results/90_eivreg_Stata.json",
+      "size_bytes": 2400,
+      "suffix": ".json"
+    },
+    {
+      "category": "generated_stata_result_json",
+      "path": "tests/stata_parity/results/91_biprobit_Stata.json",
+      "size_bytes": 2918,
+      "suffix": ".json"
+    },
+    {
       "category": "reference_fixture_csv",
       "columns": 13,
       "header_preview": [
@@ -16272,50 +18109,37 @@
       "environment_or_fixture_lock": 2,
       "generated_monte_carlo_result_json": 3,
       "generated_original_parity_result_json": 26,
-      "generated_paper_audit_or_example_json": 36,
+      "generated_paper_audit_or_example_json": 37,
       "generated_performance_result_json": 10,
-      "generated_r_parity_result_json": 179,
+      "generated_r_parity_result_json": 183,
       "generated_replication_result_csv": 4,
-      "generated_stata_result_json": 85,
+      "generated_stata_result_json": 87,
       "other_generated_or_schema_json": 27,
       "packaged_public_dataset_csv": 10,
       "public_original_extract_csv": 7,
-      "reference_fixture_csv": 552,
-      "reference_result_json": 421,
+      "reference_fixture_csv": 641,
+      "reference_result_json": 478,
       "runtime_schema_bundle_json": 5,
-      "same_byte_r_stata_fixture_csv": 94,
-      "schema_bundle_json": 5
+      "same_byte_r_stata_fixture_csv": 96
     },
-    "csv_file_count": 667,
+    "csv_file_count": 758,
     "csv_parse_failure_count": 0,
     "forbidden_raw_member_count": 0,
-    "generated_result_json_count": 343,
+    "generated_result_json_count": 350,
     "high_risk_path_hit_count": 0,
-    "json_file_count": 798,
+    "json_file_count": 857,
     "largest_data_files": [
       {
         "path": "src/statspai/schemas/agent_cards.json",
-        "size_bytes": 6546853
-      },
-      {
-        "path": "schemas/agent_cards.json",
-        "size_bytes": 6546853
+        "size_bytes": 7051703
       },
       {
         "path": "src/statspai/schemas/functions.json",
-        "size_bytes": 2820364
-      },
-      {
-        "path": "schemas/functions.json",
-        "size_bytes": 2820364
+        "size_bytes": 3034190
       },
       {
         "path": "src/statspai/schemas/tools.json",
-        "size_bytes": 2135639
-      },
-      {
-        "path": "schemas/tools.json",
-        "size_bytes": 2135639
+        "size_bytes": 2266865
       },
       {
         "path": "tests/reference_parity/_fixtures/spatial_survey_R.json",
@@ -16327,27 +18151,39 @@
       },
       {
         "path": "Paper-JSS/replication/results/dml_plr_designs.json",
-        "size_bytes": 1265659
+        "size_bytes": 1265658
       },
       {
         "path": "tests/reference_parity/_fixtures/grf_family_stat_data.csv",
         "size_bytes": 1084216
+      },
+      {
+        "path": "src/statspai/_parity_index.json",
+        "size_bytes": 1039069
+      },
+      {
+        "path": "Paper-JSS/replication/results/validation_evidence_audit.json",
+        "size_bytes": 1032128
+      },
+      {
+        "path": "tests/reference_parity/_fixtures/rdplot_R.json",
+        "size_bytes": 960010
       }
     ],
     "lockfile_count": 1,
     "packaged_public_dataset_csv_count": 10,
-    "prospective_archive_file_count": 4838,
+    "prospective_archive_file_count": 5318,
     "public_original_extract_csv_count": 7,
-    "reference_fixture_csv_count": 552,
-    "same_byte_r_stata_fixture_csv_count": 94,
-    "scoped_data_file_count": 1466,
+    "reference_fixture_csv_count": 641,
+    "same_byte_r_stata_fixture_csv_count": 96,
+    "scoped_data_file_count": 1616,
     "self_audit_json_excluded_from_data_counts": true,
     "suffix_counts": {
-      ".csv": 667,
-      ".json": 798,
+      ".csv": 758,
+      ".json": 857,
       ".lock": 1
     },
-    "total_data_bytes": 96157731,
+    "total_data_bytes": 92662251,
     "unknown_category_count": 0
   },
   "unknown_category_paths": []

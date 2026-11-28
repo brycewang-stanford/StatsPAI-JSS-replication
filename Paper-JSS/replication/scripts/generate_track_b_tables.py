@@ -28,6 +28,10 @@ COVERAGE_NAMES = {
         "homogeneous staggered ATT",
     ),
     "sp.sun_abraham overall ATT (staggered)": (
+        r"\code{sp.sun\_abraham}, event-time",
+        "same draws, pre-1.41 default headline",
+    ),
+    "sp.sun_abraham default ATT (staggered)": (
         r"\code{sp.sun\_abraham}",
         "homogeneous staggered ATT",
     ),
@@ -52,9 +56,13 @@ COVERAGE_NAMES = {
         r"\code{sp.dml} (IRM)",
         r"binary-\(D\) unconfounded, IRM ATE",
     ),
-    "sp.dml(model='plr') theta": (
+    "sp.dml(model='plr') theta, default short stacking": (
         r"\code{sp.dml} (PLR)",
-        r"continuous-\(D\) PLR, default learners",
+        r"continuous-\(D\) PLR, default short stacking",
+    ),
+    "sp.dml(model='plr') theta": (
+        r"\code{sp.dml} (PLR), boosting",
+        "same draws, pre-1.45 default learner",
     ),
     "sp.causal_question(design='causal_forest') AIPW ATE": (
         r"\code{sp.causal\_forest} (AIPW)",
@@ -86,7 +94,7 @@ ROBUST_NAMES = {
     "sp.causal_forest AIPW under overlap loss": (
         r"\code{sp.causal\_forest}",
         "severe overlap loss",
-        r"Under-covers as propensities approach 0 and 1; \code{sp.audit} has no overlap check for this class.",
+        r"Under-covers as propensities approach 0 and 1; \code{sp.audit} carries an overlap check for this class.",
     ),
 }
 
@@ -152,7 +160,7 @@ def render() -> str:
             r"\bottomrule",
             r"\end{tabular}",
             r"\endgroup",
-            r"\caption{Track B materialized coverage artifacts, all at \(B=1{,}000\). Next to the coverage rate: the estimator's bias, its Monte Carlo SD, the mean reported SE, their ratio (SE calibration: 1 is exact, above 1 conservative), and the mean interval length. A calibrated 95\% interval covers in \(\mathrm{Binomial}(1{,}000,\,0.95)\) of the draws, whose central 99\% region is "
+            r"\caption{Coverage of nominal 95\% intervals on known DGPs, all at \(B=1{,}000\). Next to the coverage rate: the estimator's bias, its Monte Carlo SD, the mean reported SE, their ratio (SE calibration: 1 is exact, above 1 conservative), and the mean interval length. A calibrated 95\% interval covers in \(\mathrm{Binomial}(1{,}000,\,0.95)\) of the draws, whose central 99\% region is "
             + rf"\([{lo:.3f},{hi:.3f}]\); rates outside it are discussed in the text. "
             + r"\code{sp.ivreg} returns bit-identical estimates and SEs to the suite's \code{sp.iv} on this configuration (asserted in \code{test\_validation\_entry\_points.py}). The HDFE member is measured through its own entry point, \code{sp.fast.feols}, on the same draws as the \code{sp.panel} row; the latter is family-level evidence only. The two DML rows are distinct configurations: the PLR row is the suite member; the IRM row (binary treatment, through \code{sp.causal\_question}) is reported separately and does not stand in for it. The forest row reports the fitted forest's own doubly-robust ATE at the default 2{,}000 trees.}",
             r"\label{tab:track-b-b1000}",
@@ -176,7 +184,7 @@ def render() -> str:
         [
             r"\bottomrule",
             r"\end{tabular}",
-            r"\caption{Track B robustness rows. These are descriptive failure-mode checks, not pass/fail calibration claims.}",
+            r"\caption{Stress cases of the coverage study. These are descriptive failure-mode checks, not pass/fail calibration claims.}",
             r"\label{tab:track-b-robustness}",
             r"\end{table}",
             "",

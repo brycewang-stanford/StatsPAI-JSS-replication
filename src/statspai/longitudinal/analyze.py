@@ -65,8 +65,8 @@ class LongitudinalResult(ResultProtocolMixin):
     >>> rows = []
     >>> for i in range(80):
     ...     base = rng.normal()
+    ...     a = int(rng.random() < 0.5)  # point treatment, constant per id
     ...     for t in range(3):
-    ...         a = int(rng.random() < 0.5)
     ...         y = 0.5 * a + 0.3 * base + rng.normal(0, 0.5)
     ...         rows.append({"id": i, "time": t, "A": a, "Y": y})
     >>> df = pd.DataFrame(rows)
@@ -129,6 +129,7 @@ def analyze(
     method: str = "auto",
     alpha: float = 0.05,
     trim: float = 0.01,
+    seed: Optional[int] = None,
 ) -> LongitudinalResult:
     """Unified longitudinal causal-effect estimator.
 
@@ -152,7 +153,13 @@ def analyze(
           - End-of-follow-up outcome + static regime  -> g-formula ICE
     alpha : float, default 0.05
     trim : float, default 0.01
-        Weight truncation quantile (MSM/IPW paths).
+        On the IPW path, propensity scores are clipped to
+        ``[trim, 1 - trim]``; on the MSM path it is passed to
+        :func:`sp.msm` as its ``trim``.
+    seed : int, optional
+        Seed of the g-formula path's 200 bootstrap replicates (recorded in
+        ``diagnostics['seed']``). Without it the bootstrap SE is not
+        reproducible. Ignored by the IPW and MSM paths.
 
     Returns
     -------
@@ -166,8 +173,8 @@ def analyze(
     >>> rows = []
     >>> for i in range(80):
     ...     base = rng.normal()
+    ...     a = int(rng.random() < 0.5)  # point treatment, constant per id
     ...     for t in range(3):
-    ...         a = int(rng.random() < 0.5)
     ...         y = 0.5 * a + 0.3 * base + rng.normal(0, 0.5)
     ...         rows.append({"id": i, "time": t, "A": a, "Y": y})
     >>> df = pd.DataFrame(rows)
@@ -243,6 +250,7 @@ def analyze(
             alpha,
             n,
             n_periods,
+            seed,
         )
     return _run_ipw(
         data,
@@ -299,7 +307,22 @@ def _run_msm(
     if ci is None or any(x is None for x in ci):
         z = 1.96
         ci = (est - z * se, est + z * se)
-    diag: dict = {}
+    import warnings
+
+    from ..exceptions import AssumptionWarning
+
+    exposure = "cumulative" if regime.kind == "static" else "current"
+    warnings.warn(
+        "longitudinal_analyze: the MSM path reports the MSM coefficient on "
+        f"{exposure} exposure, not E[Y] under regime {regime.name!r}; the "
+        "number does not depend on the regime. For the mean under a static "
+        "regime use method='g-formula'.",
+        AssumptionWarning,
+        stacklevel=3,
+    )
+    diag: dict = {
+        "estimand": f"MSM coefficient on {exposure} exposure (regime-independent)"
+    }
     info = getattr(res, "model_info", None)
     if isinstance(info, dict):
         for key in (
@@ -342,6 +365,7 @@ def _run_gformula(
     alpha: float,
     n: int,
     n_periods: int,
+    seed: Optional[int] = None,
 ) -> LongitudinalResult:
     from ..gformula import ice as _ice_fn
 
@@ -386,6 +410,7 @@ def _run_gformula(
         outcome_col=outcome_col,
         treatment_strategy=strategy,
         bootstrap=200,
+        seed=seed,
     )
 
     return LongitudinalResult(
@@ -396,7 +421,11 @@ def _run_gformula(
         ci=(float(res.ci[0]), float(res.ci[1])),
         n=n,
         n_periods=n_periods,
-        diagnostics={"bootstrap_reps": 200},
+        diagnostics={
+            "bootstrap_reps": 200,
+            "seed": seed,
+            "reproducible": seed is not None,
+        },
         underlying_result=res,
     )
 
@@ -499,7 +528,45 @@ def _run_ipw(
     n: int,
     n_periods: int,
 ) -> LongitudinalResult:
-    """Baseline-only IPW when no time-varying confounders are given."""
+    """Baseline-only IPW when no time-varying confounders are given.
+
+    Valid for a treatment that is constant within each id (a point
+    treatment recorded on every row) and a static regime that is constant
+    over time. Anything else is refused: this path reads one treatment per
+    id and compares it with the regime's first entry.
+    """
+    from ..exceptions import DataInsufficient, MethodIncompatibility
+
+    hint = (
+        "Pass the time-varying confounders as time_varying= so the call "
+        "routes to the g-formula (static regimes) or an MSM (dynamic "
+        "regimes), or use method='g-formula' / method='msm'."
+    )
+    n_levels = data.groupby(id_col)[treatment_col].nunique(dropna=False)
+    if (n_levels > 1).any():
+        raise MethodIncompatibility(
+            "longitudinal_analyze: the baseline-IPW path (no time_varying=) "
+            "needs a treatment that is constant within each id; "
+            f"{int((n_levels > 1).sum())} ids change treatment over time.",
+            recovery_hint=hint,
+            diagnostics={"ids_with_varying_treatment": int((n_levels > 1).sum())},
+        )
+    if regime.kind != "static":
+        raise MethodIncompatibility(
+            "longitudinal_analyze: the baseline-IPW path cannot evaluate a "
+            f"dynamic regime ({regime.name!r}).",
+            recovery_hint=hint,
+            diagnostics={"regime": regime.name},
+        )
+    assert not callable(regime.rule)
+    if len(set(float(v) for v in regime.rule)) > 1:
+        raise MethodIncompatibility(
+            "longitudinal_analyze: the baseline-IPW path compares a treatment "
+            "that is constant within id with a static regime that changes "
+            f"over time ({list(regime.rule)}).",
+            recovery_hint=hint,
+            diagnostics={"regime": list(regime.rule)},
+        )
     df = data.sort_values([id_col, time_col]).groupby(id_col).tail(1).copy()
     a = df[treatment_col].to_numpy(dtype=float)
     y = df[outcome_col].to_numpy(dtype=float)
@@ -513,23 +580,20 @@ def _run_ipw(
     ps = np.clip(ps, trim, 1 - trim)
     w = np.where(a == 1, 1 / ps, 1 / (1 - ps))
 
-    # Apply regime: if regime is static [1, ...] we estimate E[Y(1)]; if [0, ...]
-    # E[Y(0)].
-    # For dynamic or mixed regimes, fall back to the contrast of observed arms.
-    if regime.kind == "static":
-        assert not callable(regime.rule)
-        target = regime.rule[0]
-        mask = a == target
-        wm = w[mask]
-        if wm.sum() == 0:
-            estimate = float("nan")
-            se = float("nan")
-        else:
-            estimate = float(np.sum(wm * y[mask]) / wm.sum())
-            se = float(np.sqrt(np.sum(wm**2 * (y[mask] - estimate) ** 2)) / wm.sum())
-    else:
-        estimate = float(np.mean(y))
-        se = float(y.std(ddof=1) / np.sqrt(len(y)))
+    # Static regime constant over time: E[Y(target)] by the weighted mean of
+    # the ids treated at that level (Hajek), HC0 sandwich SE.
+    target = regime.rule[0]
+    mask = a == target
+    wm = w[mask]
+    if not mask.any():
+        raise DataInsufficient(
+            f"longitudinal_analyze: no id has treatment {target} under regime "
+            f"{regime.name!r}.",
+            recovery_hint="Check the treatment coding (0/1) and the regime.",
+            diagnostics={"regime": regime.name, "target": float(target)},
+        )
+    estimate = float(np.sum(wm * y[mask]) / wm.sum())
+    se = float(np.sqrt(np.sum(wm**2 * (y[mask] - estimate) ** 2)) / wm.sum())
 
     z = 1.96
     ci = (estimate - z * se, estimate + z * se)
@@ -602,8 +666,13 @@ def contrast(
     dict
         With keys ``regime_a``, ``regime_b``, ``contrast``, ``a_result``,
         ``b_result``.  The ``contrast`` value is the plug-in difference
-        ``a.estimate - b.estimate``; its SE uses the delta-method
-        approximation ``sqrt(se_a^2 + se_b^2)``.
+        ``a.estimate - b.estimate``. Its SE depends on the path. On the
+        g-formula path both regimes are bootstrapped on the same resamples
+        (one ``seed``, drawn and reported under ``seed`` when not given) and
+        the SE is that of the replicate-wise difference. On the IPW path the
+        two Hajek means use disjoint ids, so ``sqrt(se_a^2 + se_b^2)`` is
+        exact under its variance formula. The MSM path is refused: its
+        estimate is a coefficient that does not depend on the regime.
 
     Examples
     --------
@@ -613,8 +682,8 @@ def contrast(
     >>> rows = []
     >>> for i in range(80):
     ...     base = rng.normal()
+    ...     a = int(rng.random() < 0.5)  # point treatment, constant per id
     ...     for t in range(3):
-    ...         a = int(rng.random() < 0.5)
     ...         y = 0.5 * a + 0.3 * base + rng.normal(0, 0.5)
     ...         rows.append({"id": i, "time": t, "A": a, "Y": y})
     >>> df = pd.DataFrame(rows)
@@ -624,10 +693,14 @@ def contrast(
     >>> res["regime_a"], res["regime_b"]
     ('always_treat', 'never_treat')
     >>> sorted(res.keys())
-    ['a_result', 'b_result', 'ci', 'contrast', 'regime_a', 'regime_b', 'se']
+    ['a_result', 'b_result', 'ci', 'contrast', 'regime_a', 'regime_b', 'se', 'seed']
     >>> isinstance(res["contrast"], float)
     True
     """
+    if kwargs.get("seed") is None:
+        # One seed for both regimes, so a g-formula contrast is a paired
+        # bootstrap; drawn here and reported when the caller gave none.
+        kwargs["seed"] = int(np.random.SeedSequence().generate_state(1)[0])
     a = analyze(
         data,
         id=id,
@@ -647,13 +720,42 @@ def contrast(
         **kwargs,
     )
     delta = a.estimate - b.estimate
-    se = float(np.sqrt(a.se**2 + b.se**2))
+    if "msm" in (a.method, b.method):
+        from ..exceptions import MethodIncompatibility
+
+        raise MethodIncompatibility(
+            "longitudinal_contrast: the MSM path reports a regime-independent "
+            "coefficient, so the difference of two MSM results is 0 by "
+            "construction, not a regime contrast.",
+            recovery_hint=(
+                "For static regimes pass method='g-formula'; the MSM "
+                "coefficient itself is a_result.estimate from "
+                "sp.longitudinal_analyze(method='msm')."
+            ),
+            diagnostics={"methods": [a.method, b.method]},
+            alternative_functions=["sp.longitudinal_analyze", "sp.msm"],
+        )
+    if a.method == b.method == "g-formula":
+        # Both regimes are fitted on the same people, so their estimates
+        # are correlated: bootstrap the difference over common resamples.
+        da = getattr(a.underlying_result, "bootstrap_draws", None)
+        db = getattr(b.underlying_result, "bootstrap_draws", None)
+        if da is None or db is None or len(da) != len(db):
+            raise RuntimeError(  # pragma: no cover - both paths bootstrap
+                "longitudinal_contrast: g-formula bootstrap draws missing"
+            )
+        se = float(np.std(np.asarray(da) - np.asarray(db), ddof=1))
+    else:
+        # IPW: the two Hajek means use disjoint sets of ids, so their
+        # influence terms never overlap and the covariance is zero.
+        se = float(np.sqrt(a.se**2 + b.se**2))
     return {
         "regime_a": a.regime_name,
         "regime_b": b.regime_name,
         "contrast": float(delta),
         "se": se,
         "ci": (delta - 1.96 * se, delta + 1.96 * se),
+        "seed": kwargs["seed"],
         "a_result": a,
         "b_result": b,
     }

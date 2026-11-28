@@ -210,7 +210,26 @@ def _h_regress(cmd: StataCommand) -> Dict[str, Any]:
         )
     if cmd.in_range:
         notes.append(f"Stata `in {cmd.in_range}` dropped — use df.iloc[...].")
-    return _emit("regress", args, python, notes, semantics=semantics)
+    beta = "beta" in cmd.options
+    if beta:
+        semantics.append(
+            "beta -> sp.standardize_coefs(result): the Beta column Stata "
+            "prints is b * sd(x) / sd(y) on the estimation sample (its "
+            "e(beta)). As in Stata the fit itself (e(b), later test / "
+            "predict) stays unstandardised; sp.stata returns that fit with "
+            "e(beta) in model_info['beta']. The call below is the fit; "
+            "report_code gives the standardised table."
+        )
+    out = _emit("regress", args, python, notes, semantics=semantics)
+    if beta:
+        out["postprocess"] = {
+            "tool": "standardize_coefs",
+            "arguments": {},
+            "attach": "beta",
+            "drop": ["Intercept"],
+        }
+        out["report_code"] = f"sp.standardize_coefs({python})"
+    return out
 
 
 def _h_qreg(cmd: StataCommand) -> Dict[str, Any]:
@@ -536,8 +555,10 @@ def _absorb_terms(absorb: str) -> Tuple[List[str], Optional[str]]:
 
     ``a#b`` / ``i.a#i.b`` -> ``a^b`` (one FE per combination);
     ``i.g#c.x`` / ``c.x#i.g`` -> ``i.g#c.x`` (slope only) and ``##`` ->
-    ``i.g##c.x`` (FE and slope); ``name=term`` (saved FE) and the
-    ``, savefe`` suboptions are dropped. Returns ``(terms, error)``.
+    ``i.g##c.x`` (FE and slope). The ``name=`` of a saved effect and the
+    ``, savefe`` suboption are read by ``_stata_akm.plan_saved_effects``
+    (the handler carries them over or reports them). Returns
+    ``(terms, error)``.
     """
     spec = absorb.split(",", 1)[0]
     out: List[str] = []
@@ -632,6 +653,16 @@ def _hdfe_terms(terms: List[str], command: str) -> Tuple[Optional[str], List[str
             out.append(f"ib{mb.group(2)}.{mb.group(1)}")
         elif ("C(" in term or "I(" in term) and nested and _hdfe_product(term):
             out.append(_hdfe_product(term))  # type: ignore[arg-type]
+        elif (
+            len(pieces) == 2
+            and sum(_PATSY_FACTOR.match(p) is not None for p in pieces) == 1
+            and all(_PATSY_FACTOR.match(p) or _NAME.match(p) for p in pieces)
+        ):
+            # C(g):x without x on its own: a slope for every level of g,
+            # Stata's i.g#c.x, which sp.hdfe_ols writes the same way
+            fac = next(m for m in map(_PATSY_FACTOR.match, pieces) if m)
+            x = next(p for p in pieces if not _PATSY_FACTOR.match(p))
+            out.append(f"i.{fac.group(1)}#c.{x}")
         elif "C(" in term:
             return (
                 f"{command}: the factor-variable term {term!r} (a factor "
@@ -710,12 +741,25 @@ def _h_reghdfe(cmd: StataCommand) -> Dict[str, Any]:
     fe_list, err = _absorb_terms(absorb)
     if err is not None:
         return _emit_error(err, command="reghdfe", suggestions=[])
+    from ._stata_akm import plan_saved_effects
+
+    save_fe, save_err = plan_saved_effects(absorb, fe_list)
     clusters = _cluster_vars(cmd)
     robust = "robust" in cmd.options or _opt_matches(cmd.options.get("vce"), "robust")
     if cmd.weight is not None and robust and not clusters:
-        return _weighted_robust_feols(
+        out = _weighted_robust_feols(
             cmd, "reghdfe", _build_formula(y, list(xs)), fe_list
         )
+        if out.get("ok") and (save_fe or save_err):
+            out["untranslated_options"] = list(
+                out.get("untranslated_options") or []
+            ) + ["absorb(name=...) / savefe"]
+            out["notes"].append(
+                "The saved fixed effects are not created: this weighted robust "
+                "fit runs in sp.feols, whose fixef() uses fixest's "
+                "normalisation, not reghdfe's."
+            )
+        return out
     err, xs = _hdfe_terms(list(xs), "reghdfe")
     if err is not None:
         return _emit_error(err, command="reghdfe", suggestions=[])
@@ -726,7 +770,8 @@ def _h_reghdfe(cmd: StataCommand) -> Dict[str, Any]:
         args["cluster"] = clusters[0] if len(clusters) == 1 else clusters
         if len(clusters) > 1 and fe_list:
             # reghdfe scales every term of the multi-way sum by
-            # G_min/(G_min - 1); sp.hdfe_ols's default is per term.
+            # G_min/(G_min - 1), sp.hdfe_ols's default since 1.41; spelled
+            # out so the translation does not depend on the version.
             args["cluster_df"] = "min"
     elif robust:
         args["vce"] = "robust"
@@ -752,7 +797,21 @@ def _h_reghdfe(cmd: StataCommand) -> Dict[str, Any]:
             f"`df = df.query({cmd.if_cond!r})` before calling (Stata treats "
             "missing as +infinity in comparisons; pandas does not)."
         )
-    return _emit("hdfe_ols", args, python, notes)
+    out = _emit("hdfe_ols", args, python, notes)
+    if save_err is not None:
+        out["untranslated_options"] = ["absorb(name=...) / savefe"]
+        out["notes"].append(save_err)
+    elif save_fe:
+        out["save_fe"] = dict(save_fe)
+        out["notes"].append(
+            "Saved fixed effects "
+            + ", ".join(f"{v} <- {t}" for v, t in save_fe.items())
+            + ": fit.fixef(absorb_constant=False) is reghdfe's normalisation "
+            "(_cons in .attrs['constant']). reghdfe leaves them missing "
+            "outside e(sample); the code maps every row whose level was "
+            "estimated (sp.stata reproduces the missing rows)."
+        )
+    return out
 
 
 def _h_areg(cmd: StataCommand) -> Dict[str, Any]:
@@ -1214,6 +1273,89 @@ _UNTRANSLATED_GUIDANCE: Dict[str, Tuple[str, List[str]]] = {
         "sp.overlap_plot(data, treatment=, covariates=).",
         ["overlap_plot"],
     ),
+    "suest": (
+        "`suest` combines stored estimates; sp.suest(data, equations=["
+        "'y1 ~ x + i.g | fe', 'y2 ~ x + i.g | fe'], cluster=['a', 'b']) fits "
+        "the equations and returns their joint covariance, with "
+        ".test_equal() / .wald() for cross-equation hypotheses (Stata's "
+        "G/(G-1) factor; absorbed effects swept per equation).",
+        ["suest"],
+    ),
+    "pdslasso": (
+        "`pdslasso y d (x1-xp)` is post-double-selection rigorous lasso: "
+        "sp.rlasso_effect(x=[controls], y=, d=, method='double selection', "
+        "data=df, cluster=). `ivlasso` has no counterpart yet.",
+        ["rlasso_effect", "rlasso_effects"],
+    ),
+    "rlasso": (
+        "lassopack's `rlasso y x1-xp` is sp.rlasso(...) (rigorous, "
+        "plug-in penalty lasso); for the effect of one regressor with "
+        "selected controls use sp.rlasso_effect.",
+        ["rlasso", "rlasso_effect"],
+    ),
+    "iebaltab": (
+        "`iebaltab x1 x2, grpvar(treat)` is the balance table "
+        "sp.balance_table(data, treat=, covariates=[...]); "
+        "sp.balance_vs_randomization adds a randomization-based test.",
+        ["balance_table", "balance_vs_randomization"],
+    ),
+    "randtreat": (
+        "`randtreat, generate(t) strata(s)` assigns treatment; use "
+        "sp.randomize(data, n_arms=, prob=, strata=, cluster=, seed=), which "
+        "returns the assignment column and its balance check. Misfit "
+        "handling follows its own rule, so assignments differ from Stata's "
+        "draw even with the same seed.",
+        ["randomize"],
+    ),
+    "shapley2": (
+        "`shapley2, stat(r2)` after regress is sp.shapley_r2(data, y=, x=[...], "
+        "groups={name: [...]}) on the same regressors (exact over all "
+        "subsets). shapley2 stores each subset R-squared as a float, so "
+        "the two agree to about 1e-7.",
+        ["shapley_r2"],
+    ),
+    "kalpha": (
+        "`kalpha c1 c2 c3, scale(n|o|i|r)` is sp.krippendorff_alpha(df[[c1, "
+        "c2, c3]], level='nominal' | 'ordinal' | 'interval' | 'ratio', "
+        "bootstrap=True, seed=) with units in rows and coders in columns.",
+        ["krippendorff_alpha"],
+    ),
+    "kappaetc": (
+        "`kappaetc` reports several agreement coefficients; Krippendorff's "
+        "alpha is sp.krippendorff_alpha and Cohen's kappa for two raters is "
+        "sp.cohen_kappa.",
+        ["krippendorff_alpha", "cohen_kappa"],
+    ),
+    "swindex": (
+        "`swindex y1 y2 y3, generate(idx) normby(treat) flip(y3)` is "
+        "sp.summary_index(data, outcomes=[...], treat=, method='anderson', "
+        "reverse=[...]); `norescale` / `fullrescale` are rescale='none' / "
+        "'full'. method='klk' gives the Kling-Liebman-Katz equal-weight index.",
+        ["summary_index"],
+    ),
+    "qqvalue": (
+        "`qqvalue p, method(m)` is sp.adjust_pvalues(p, method=): bonferroni, "
+        "sidak, holm and hochberg keep their names, simes is 'bh' and "
+        "yekutieli is 'by'. Anderson's sharpened q-values are "
+        "sp.sharpened_qvalues(p) (or method='bky').",
+        ["adjust_pvalues", "sharpened_qvalues"],
+    ),
+    "fmm": (
+        "`fmm k: regress | logit | poisson y x, lcprob(z)` is sp.fmm('y ~ x', "
+        "data, k, family='gaussian' | 'logit' | 'poisson', "
+        "class_covariates=['z'], vce=); estat lcprob / lcmean are "
+        ".class_probs / .class_means. Classes are ordered by their mean, so "
+        "the labels may be a permutation of Stata's.",
+        ["fmm"],
+    ),
+    "ivmediate": (
+        "`ivmediate y x, mediator(m) treatment(t) instrument(z) absorb(f)` is "
+        "sp.iv_mediate(data, y=, treat=, mediator=, instrument=, "
+        "covariates=[...], absorb=, cluster=, equations='independent'), "
+        "which is ivmediate's variance of the indirect effect; "
+        "equations='joint' keeps the covariance between the equations.",
+        ["iv_mediate"],
+    ),
     "weakivtest": (
         "`weakivtest` is sp.effective_f_test(data, endog=, instruments=, "
         "exog=, y=), which reports the effective F and the Montiel Olea-Pflueger "
@@ -1472,6 +1614,26 @@ def _ivregress_gmm(cmd: StataCommand, formula: str) -> Dict[str, Any]:
 
 
 def _h_ivreghdfe(cmd: StataCommand) -> Dict[str, Any]:
+    """``ivreghdfe``; saved fixed effects (``absorb(name=var)`` /
+    ``savefe``) of the IV fit are reported, not created: the IV path of
+    ``sp.hdfe_ols`` keeps no fixed-effect state."""
+    out = _h_ivreghdfe_fit(cmd)
+    if out.get("ok") and any("=" in tok for tok in cmd.varlist):
+        from ._stata_akm import saved_effects
+
+        named, savefe = saved_effects(cmd.options.get("absorb") or "")
+        if named or savefe:
+            out["untranslated_options"] = list(
+                out.get("untranslated_options") or []
+            ) + ["absorb(name=...) / savefe"]
+            out["notes"].append(
+                "The saved fixed effects of ivreghdfe are not created: the IV "
+                "fit of sp.hdfe_ols has no fixef()."
+            )
+    return out
+
+
+def _h_ivreghdfe_fit(cmd: StataCommand) -> Dict[str, Any]:
     """``ivreghdfe y x (d = z), absorb(id year)`` -> ``sp.hdfe_ols`` IV part.
 
     ``sp.hdfe_ols("y ~ x | fe | d ~ z")`` absorbs with the reghdfe engine and
@@ -3844,7 +4006,12 @@ def _h_ppmlhdfe(cmd: StataCommand) -> Dict[str, Any]:
     if y is None:
         return _emit_error("ppmlhdfe requires an outcome variable", command="ppmlhdfe")
     absorb = cmd.options.get("absorb") or ""
-    fe_list = [v for v in absorb.split() if v]
+    from ._stata_akm import saved_effects
+
+    saved, savefe = saved_effects(absorb)
+    # `name=var` saves the effect; the column is `var`. Suboptions after
+    # the comma (`, savefe`) are not fixed effects.
+    fe_list = [v.split("=", 1)[-1] for v in absorb.split(",", 1)[0].split() if v]
     cluster = _vce_cluster(cmd) or cmd.options.get("cluster")
     if cluster:
         cluster = cluster.split()[0]
@@ -3878,7 +4045,14 @@ def _h_ppmlhdfe(cmd: StataCommand) -> Dict[str, Any]:
         # written out when Stata names it (a [pw=] implies it too).
         args["robust"] = "robust"
         python = python[:-1] + ", robust='robust')"
-    return _emit("ppmlhdfe", args, python, notes)
+    out = _emit("ppmlhdfe", args, python, notes)
+    if saved or savefe:
+        out["untranslated_options"] = ["absorb(name=...) / savefe"]
+        out["notes"].append(
+            "The saved fixed effects of ppmlhdfe are not created by this "
+            "translation."
+        )
+    return out
 
 
 def _h_mlogit(cmd: StataCommand) -> Dict[str, Any]:
@@ -4617,6 +4791,19 @@ def _fv_crossed(tok: str) -> Optional[str]:
     return _fv_part(tok)
 
 
+def _fv_level_one(raw: List[str]) -> Optional[Tuple[str, str]]:
+    """``[i.f, 1.d]`` (either order; ``ibn.f`` / bare ``f`` too) ->
+    ``(f, d)``; None for anything else."""
+    if len(raw) != 2:
+        return None
+    for fac, lev in (raw, raw[::-1]):
+        mf = re.fullmatch(r"(?:i\.|ibn\.)?([A-Za-z_]\w*)", fac)
+        ml = re.fullmatch(r"1\.([A-Za-z_]\w*)", lev)
+        if mf and ml and mf.group(1) != ml.group(1):
+            return mf.group(1), ml.group(1)
+    return None
+
+
 def _fv_token(tok: str) -> Optional[str]:
     """A varlist token in factor-variable notation -> formula syntax."""
     if "##" in tok:
@@ -4636,11 +4823,20 @@ def _fv_token(tok: str) -> Optional[str]:
         return " + ".join(terms)
     if "#" in tok:
         raw = tok.split("#")
+        # `i.f#1.d` (also `ibn.f#1.d`, `f#1.d`, `1.d#i.f`): Stata builds one
+        # column per level of f, every level kept, each the indicator of that
+        # level times the indicator d == 1. With d a 0/1 column that is
+        # C(f):d, which both formula grammars code with every level of f
+        # (the note in _rewrite_factor_vars says so). Other levels (`2.d`)
+        # and longer products keep the refusal below.
+        lone = _fv_level_one(raw)
+        if lone is not None:
+            return f"C({lone[0]}):{lone[1]}"
         # In `a#b` a variable without a prefix is a factor (i.a). Next to a
         # single level (`treat#1.pre`) Stata then builds one column per level
         # of `a`, which a product of two columns does not reproduce.
         if any(re.fullmatch(r"\d+\.[A-Za-z_]\w*", t) for t in raw) and any(
-            re.fullmatch(r"(?:i\.)?[A-Za-z_]\w*", t) for t in raw
+            re.fullmatch(r"(?:i\.|ibn\.)?[A-Za-z_]\w*", t) for t in raw
         ):
             return None
         parts: List[str] = []
@@ -5085,6 +5281,7 @@ def _normalise_command(
     toks = grouped
     out: List[str] = []
     factor_used = False
+    level_one: List[Tuple[str, str]] = []
     for tok in toks:
         if _TS_OP_RE.match(tok):
             return (
@@ -5101,6 +5298,15 @@ def _normalise_command(
         if new is None:
             return f"factor-variable term {tok!r} is not translated", info
         factor_used = factor_used or "C(" in new
+        if "#" in tok and "##" not in tok and _fv_level_one(tok.split("#")):
+            fac, lev = _fv_level_one(tok.split("#"))  # type: ignore[misc]
+            level_one.append((tok, lev))
+            info["semantics"].append(
+                f"{tok} -> C({fac}):{lev}, one column per level of {fac} times "
+                f"{lev}: Stata's coding when {lev} is a 0/1 indicator (1.{lev} "
+                f"is read as the column {lev}). If {lev} takes other values, "
+                f"create the indicator of {lev} == 1 first."
+            )
         out.append(new)
     # A product of two factors is coded the way Stata codes it only when
     # the lower-order terms are in the model (a##b, or a b a#b). On its own,
@@ -5112,6 +5318,19 @@ def _normalise_command(
     err = _fv_cell_error(out)
     if err is not None:
         return err, info
+    # With d itself in the model, `d i.f#1.d` is collinear and Stata drops the
+    # LAST level of f from the product; both formula grammars drop the first.
+    # Same fit, other coefficients, so refuse rather than mislabel them.
+    for tok, lev in level_one:
+        if lev in out or f"C({lev})" in out:
+            return (
+                f"factor-variable term {tok!r} next to {lev!r} itself is not "
+                f"translated: Stata omits the last level of the product there, "
+                f"the formula the first. Drop {lev!r} (the product then has a "
+                f"column for every level) or write the levels you want as "
+                f"columns",
+                info,
+            )
     cmd.varlist = out
     if factor_used:
         info["semantics"].append(
@@ -5359,11 +5578,13 @@ def _apply_weight(payload: Dict[str, Any], weight: Tuple[str, str]) -> Dict[str,
 
 # Handlers kept in their own modules register here. They import the helpers
 # above, so the import has to come after them.
+from . import _stata_akm as _akm  # noqa: E402
 from . import _stata_basics as _basics  # noqa: E402
 from . import _stata_design as _design  # noqa: E402
 from . import _stata_did as _did  # noqa: E402
 from . import _stata_extra as _extra  # noqa: E402
 from . import _stata_gs as _gs  # noqa: E402
+from . import _stata_ivinfer as _ivinfer  # noqa: E402
 from . import _stata_matching as _matching  # noqa: E402
 from . import _stata_mht as _mht  # noqa: E402
 from . import _stata_models as _models  # noqa: E402
@@ -5388,6 +5609,8 @@ STATA_COMMAND_MAP.update(_survival.HANDLERS)
 STATA_COMMAND_MAP.update(_extra.HANDLERS)
 STATA_COMMAND_MAP.update(_gs.HANDLERS)
 STATA_COMMAND_MAP.update(_mht.HANDLERS)
+STATA_COMMAND_MAP.update(_ivinfer.HANDLERS)
+STATA_COMMAND_MAP.update(_akm.HANDLERS)
 
 _POSTEST_HANDLERS = frozenset(
     {
@@ -5541,6 +5764,7 @@ def from_stata(line: str, columns: Optional[Sequence[str]] = None) -> Dict[str, 
         or handler in _extra.LITERAL
         or handler in _gs.LITERAL
         or handler in _mht.LITERAL
+        or handler in _ivinfer.LITERAL
     ):
         # postestimation commands take variable names / expressions, which
         # their handlers interpret themselves (``contrast i.g`` -> ``g``);
@@ -5588,6 +5812,8 @@ def from_stata(line: str, columns: Optional[Sequence[str]] = None) -> Dict[str, 
         payload = _report_options(
             payload, tracked, dict(canonical), expanded, prefixes, parsed
         )
+        # the saved fixed effects: python_script = fit + fixef + columns
+        _akm.saved_effects_code(payload)
     return mark_completeness(payload)
 
 

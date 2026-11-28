@@ -302,6 +302,11 @@ class DLMResult(ResultProtocolMixin):
     _citation_keys = ("petris2009dynamic", "carter1994gibbs", "fruhwirth1994data")
 
     @property
+    def log_likelihood(self) -> float:
+        """Alias of :attr:`loglik`, the name most StatsPAI results use."""
+        return float(self.loglik)
+
+    @property
     def coef(self) -> pd.Series:
         return self.params
 
@@ -549,7 +554,9 @@ def dlm(
     if method not in ("mle", "gibbs"):
         raise MethodIncompatibility("method must be 'mle' or 'gibbs'.")
     if not isinstance(data, pd.DataFrame):
-        raise MethodIncompatibility("data must be a pandas DataFrame.")
+        raise MethodIncompatibility(
+            f"sp.dlm: data must be a pandas DataFrame; got {type(data).__name__}."
+        )
     if not 0.0 < level < 1.0:
         raise MethodIncompatibility(f"level must be in (0, 1); got {level}.")
     work = data
@@ -567,6 +574,10 @@ def dlm(
 
         _refuse_repeated_dates(data[time], time, "dlm")
         work = data.sort_values(time, kind="stable")
+    else:
+        from ._forecast_common import require_time_order
+
+        require_time_order(data.index, fn="dlm")
     y_df, X_df = create_design_matrices(formula, work)
     if len(X_df) < len(work):
         raise MethodIncompatibility(

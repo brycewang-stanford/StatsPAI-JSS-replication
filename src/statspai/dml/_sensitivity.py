@@ -130,6 +130,10 @@ class DMLSensitivityResult(ResultProtocolMixin):
         module notes.
     q : float
     alpha : float
+        One minus the ``level`` of the interval for the range.
+    rho : float
+        Degree of adversity the bounds were computed under (1 is the
+        worst case).
     method : str
         Always ``"DML-OVB (Chernozhukov-Cinelli-Newey 2022)"``.
 
@@ -171,6 +175,7 @@ class DMLSensitivityResult(ResultProtocolMixin):
     se_high: float = float("nan")
     ci_low: float = float("nan")
     ci_high: float = float("nan")
+    rho: float = 1.0
     method: str = "DML-OVB (Chernozhukov-Cinelli-Newey 2022)"
 
     def summary(self) -> str:
@@ -186,6 +191,11 @@ class DMLSensitivityResult(ResultProtocolMixin):
             f"{self.rv_qa:.4f}   "
             "(strength to lose significance)",
         ]
+        if self.rho != 1.0:
+            lines.append(
+                f"  Degree of adversity rho          : {self.rho:.4f}   "
+                "(1 is the worst case)"
+            )
         if self.cf_y is not None and self.cf_d is not None:
             lines += [
                 f"  Bias bound (cf_y={self.cf_y:.3f}, cf_d={self.cf_d:.3f}) : "
@@ -336,14 +346,16 @@ class _ScoreBounds:
             "ci_high": float(np.median(hi + z * shi)),
         }
 
-    def robustness_value(self, null: float, what: str, upper_side: bool) -> float:
-        """Smallest ``cf_y = cf_d`` at which the bound, or its interval, hits ``null``."""
+    def robustness_value(
+        self, null: float, what: str, upper_side: bool, rho: float = 1.0
+    ) -> float:
+        """Smallest ``cf_y = cf_d`` at which the bound or its interval hits ``null``."""
         side = "high" if upper_side else "low"
         key = f"theta_{side}" if what == "theta" else f"ci_{side}"
         sign = -1.0 if upper_side else 1.0
 
         def gap(cf: float) -> float:
-            return sign * (self.scenario(cf / np.sqrt(1.0 - cf))[key] - null)
+            return sign * (self.scenario(rho * cf / np.sqrt(1.0 - cf))[key] - null)
 
         if gap(0.0) <= 0:
             return 0.0
@@ -374,6 +386,9 @@ def dml_sensitivity(
     benchmark_covariates: Optional[Sequence[str]] = None,
     k_y: float = 1.0,
     k_d: float = 1.0,
+    *,
+    rho: float = 1.0,
+    level: Optional[float] = None,
 ) -> DMLSensitivityResult:
     """Compute DML-OVB sensitivity for a fitted DML CausalResult.
 
@@ -392,14 +407,39 @@ def dml_sensitivity(
         residualised outcome and treatment. If both are given, the
         report includes a bias bound, the adjusted-estimate range, the
         standard errors of its two ends and an interval for the range.
-    benchmark_covariates : list of str, optional
-        Subset of the original covariates to benchmark against. For each
-        ``X_k``, the benchmark sets ``cf_y_bench, cf_d_bench`` to the
-        partial R² that ``X_k`` itself contributes (multiplied by
-        ``k_y, k_d`` to express "what if a confounder were k× as strong
-        as ``X_k``?").
+    benchmark_covariates : list of str or of lists of str, optional
+        Covariates of the fit to benchmark against. For each entry (a
+        name, or a list of names left out together) the same model is
+        refitted on the same rows and splits without it, and
+        ``cf_y_bench`` / ``cf_d_bench`` are the gains in outcome and
+        Riesz-representer variation the entry brings (``doubleml``'s
+        ``sensitivity_benchmark``), multiplied by ``k_y`` / ``k_d`` to
+        express "what if a confounder were k times as strong as
+        ``X_k``?". The table also reports ``delta_theta`` (short minus
+        long estimate) and ``rho``, the degree of adversity. A name that
+        is not a covariate of the fit raises, and so does a fit that
+        cannot be refitted (sample weights, survey design, two-way
+        clustering, external predictions).
+
+        Up to 1.43.1 the benchmark was the squared correlation of
+        ``X_k`` with the cross-fitted residuals, which is zero by
+        construction because ``X_k`` is among the regressors behind
+        them, and unknown names were skipped silently.
     k_y, k_d : float
         Multipliers for the benchmark strengths.
+    rho : float, default 1.0
+        Degree of adversity, between -1 and 1: the correlation between the
+        confounding the omitted variable creates in the outcome regression
+        and in the Riesz representer. The bias bound is ``|rho|`` times the
+        worst-case one, and the robustness values are the strengths needed
+        at that ``rho``. The default 1 is the worst case (``doubleml``'s
+        ``sensitivity_analysis(rho=)`` has the same default). The ``rho``
+        column of the benchmark table is an estimate one can plug in here.
+    level : float, optional
+        Coverage of the interval for the adjusted-estimate range, and the
+        level behind ``rv_qa``. Default ``1 - alpha`` of the fit, 0.95
+        unless the fit asked for something else (``doubleml``'s
+        ``sensitivity_analysis(level=)`` defaults to 0.95 as well).
 
     Returns
     -------
@@ -440,6 +480,23 @@ def dml_sensitivity(
     se = float(result.se)
     alpha = getattr(result, "alpha", None)
     alpha = 0.05 if alpha is None else float(alpha)
+    if level is not None:
+        if not (isinstance(level, (int, float)) and 0.0 < float(level) < 1.0):
+            raise MethodIncompatibility(
+                f"dml_sensitivity: level must lie strictly between 0 and 1, "
+                f"got {level!r}.",
+                recovery_hint="Pass a coverage such as level=0.95 or level=0.90.",
+            )
+        alpha = 1.0 - float(level)
+    if not (isinstance(rho, (int, float)) and -1.0 <= float(rho) <= 1.0):
+        raise MethodIncompatibility(
+            f"dml_sensitivity: rho must lie in [-1, 1], got {rho!r}.",
+            recovery_hint=(
+                "rho is a correlation. Use rho=1.0 for the worst case, or the "
+                "rho column of the benchmark table."
+            ),
+        )
+    rho_abs = abs(float(rho))
     y_resid = info.get("_y_resid")
     d_resid = info.get("_d_resid")
     reps = info.get("_sens")
@@ -477,12 +534,27 @@ def dml_sensitivity(
     null = (1.0 - q) * theta
     upper_side = null > theta
     if bounds is not None:
-        rv_q = bounds.robustness_value(null, "theta", upper_side)
-        rv_qa = bounds.robustness_value(null, "ci", upper_side)
+        if rho_abs > 0:
+            rv_q = bounds.robustness_value(null, "theta", upper_side, rho_abs)
+            rv_qa = bounds.robustness_value(null, "ci", upper_side, rho_abs)
+        else:
+            # No strength of a confounder that is uncorrelated across the
+            # two regressions moves the bound: the value is 1 unless the
+            # estimate (or its interval) is already at the null.
+            flat = bounds.scenario(0.0)
+            side = "high" if upper_side else "low"
+            sign = -1.0 if upper_side else 1.0
+            rv_q = 1.0 if sign * (flat[f"theta_{side}"] - null) > 0 else 0.0
+            rv_qa = 1.0 if sign * (flat[f"ci_{side}"] - null) > 0 else 0.0
     else:
         crit = float(_stats.norm.ppf(1 - alpha / 2))
-        rv_q = _robustness_value(q * abs(theta), s)
-        rv_qa = _robustness_value(max(abs(theta) - crit * se, 0.0), s)
+        s_rho = s * rho_abs
+        if rho_abs > 0:
+            rv_q = _robustness_value(q * abs(theta), s_rho)
+            rv_qa = _robustness_value(max(abs(theta) - crit * se, 0.0), s_rho)
+        else:
+            rv_q = 1.0 if q * abs(theta) > 0 else 0.0
+            rv_qa = 1.0 if abs(theta) - crit * se > 0 else 0.0
 
     # User-specified scenario (cf_y, cf_d): bias bound, adjusted range and,
     # when the score elements are available, its sampling error.
@@ -491,7 +563,7 @@ def dml_sensitivity(
     if cf_y is not None and cf_d is not None:
         cf_d = float(np.clip(cf_d, 0.0, 0.999))
         cf_y = float(np.clip(cf_y, 0.0, 0.999))
-        strength = float(np.sqrt(cf_y * cf_d / (1 - cf_d)))
+        strength = rho_abs * float(np.sqrt(cf_y * cf_d / (1 - cf_d)))
         bias_bound = strength * s
         if bounds is not None:
             sc = bounds.scenario(strength)
@@ -501,60 +573,14 @@ def dml_sensitivity(
         else:
             adj_low, adj_high = theta - bias_bound, theta + bias_bound
 
-    # Benchmark covariates: compute the partial-R² each contributes to
-    # the residualised regression. For PLR we need the X matrix, which
-    # we recover from result.model_info['_X_design'] if present.
+    # Benchmark covariates: refit without them and compare (see _benchmark).
     benchmarks = pd.DataFrame()
-    X_design = info.get("_X_design")
-    cov_names = info.get("_covariate_names")
-    if (
-        benchmark_covariates
-        and X_design is not None
-        and cov_names is not None
-        and y_resid is not None
-        and d_resid is not None
-    ):
-        y_resid = np.asarray(y_resid, dtype=float).ravel()
-        d_resid = np.asarray(d_resid, dtype=float).ravel()
-        X = np.asarray(X_design, dtype=float)
-        rows: List[Dict[str, Any]] = []
-        for name in benchmark_covariates:
-            if name not in cov_names:
-                continue  # pragma: no cover
-            j = list(cov_names).index(name)
-            xk = X[:, j]
-            # Partial R²(X_k; D | other X) ≈ corr(X_k, d_resid)²
-            # Partial R²(X_k; Y | D, other X) ≈ corr(X_k_resid, y_resid)²
-            try:
-                cov = np.cov(xk, d_resid)
-                r2_d = float(cov[0, 1] ** 2 / max(cov[0, 0] * cov[1, 1], 1e-12))
-                cov_y = np.cov(xk, y_resid)
-                r2_y = float(cov_y[0, 1] ** 2 / max(cov_y[0, 0] * cov_y[1, 1], 1e-12))
-            except Exception as exc:  # pragma: no cover
-                from ..core._fallback import warn_fallback
+    if benchmark_covariates is not None and len(benchmark_covariates) > 0:
+        from ._benchmark import benchmark_table
 
-                warn_fallback(
-                    f"DML sensitivity benchmark for covariate {name!r}",
-                    exc,
-                    "it is left out of the benchmark table",
-                )
-                continue  # pragma: no cover
-            cf_y_b = float(np.clip(k_y * r2_y, 0.0, 0.999))
-            cf_d_b = float(np.clip(k_d * r2_d, 0.0, 0.999))
-            bias_b = float(np.sqrt(cf_y_b * cf_d_b / (1 - cf_d_b)) * s)
-            rows.append(
-                {
-                    "variable": name,
-                    "k_y": k_y,
-                    "k_d": k_d,
-                    "cf_y_bench": cf_y_b,
-                    "cf_d_bench": cf_d_b,
-                    "bias_bound": bias_b,
-                    "adjusted_low": theta - bias_b,
-                    "adjusted_high": theta + bias_b,
-                }
-            )
-        benchmarks = pd.DataFrame(rows)
+        benchmarks = benchmark_table(
+            info, benchmark_covariates, theta=theta, s=s, k_y=k_y, k_d=k_d
+        )
 
     return DMLSensitivityResult(
         estimate=theta,
@@ -574,4 +600,5 @@ def dml_sensitivity(
         se_high=se_high,
         ci_low=ci_low,
         ci_high=ci_high,
+        rho=float(rho),
     )

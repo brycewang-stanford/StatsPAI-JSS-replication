@@ -204,9 +204,11 @@ def main() -> int:
                 question="Are the simulation rows implemented as validation evidence?",
                 classification="implemented",
                 answer=(
-                    "The committed B=1000 Track-B artifacts cover all thirteen "
-                    "nominal rows -- nine suite members through their own entry "
-                    "points and four supplemental rows -- with bias, Monte Carlo "
+                    "The committed B=1000 Track-B artifacts cover all fifteen "
+                    "nominal rows -- eleven for nine suite members through their "
+                    "own entry points (Sun-Abraham and DML PLR each under the "
+                    "current and the replaced default) and four supplemental "
+                    "rows -- with bias, Monte Carlo "
                     "SD, SE calibration and interval length, plus three "
                     "documented robustness failure-mode rows."
                 ),
@@ -223,7 +225,7 @@ def main() -> int:
                 },
                 failures=[
                     "B=1000 coverage headline rows are not complete"
-                    if len(coverage_rows) != 13
+                    if len(coverage_rows) != 15
                     else "",
                     "coverage robustness rows are not complete"
                     if len(robustness_rows) != 3

@@ -58,7 +58,11 @@ RELEASE = _release_version()
 #: and the registry inventory five categories. The rows were cut to about
 #: forty words each and the body shortened first; the second affiliation
 #: block still moves to a 58th page.
-PAGE_CEILING = 48
+# 53 since the 1.46.7 re-anchor: the summary and workflow transcripts of
+# Section 4, the scope table, the SE column and five correction rows were
+# added on a referee-style review, and three older rows and the examples
+# table's prose column were cut.
+PAGE_CEILING = 53
 
 
 HERE = Path(__file__).resolve().parent
@@ -862,7 +866,7 @@ def main() -> int:
             "Monte Carlo content is framed as validation rather than a standalone simulation study",
             bool(
                 _has_snippet(cover_letter, "not an estimator-research paper")
-                and _has_snippet(active_manuscript, "representative, not exhaustive")
+                and _has_snippet(active_manuscript, "It is not exhaustive")
                 and _has_snippet(
                     active_manuscript,
                     r"coverage study checks 95\% intervals on known DGPs",

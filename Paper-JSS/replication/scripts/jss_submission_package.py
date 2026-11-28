@@ -111,7 +111,9 @@ INACTIVE_MANUSCRIPT_SECTION_FILES = {
 
 ROOT_INCLUDE_DIRS = [
     ROOT / "src",
-    ROOT / "schemas",
+    # Not ROOT / "schemas": that import-free bundle is byte-identical to
+    # src/statspai/schemas, and two copies cost 2 MB of a 50 MB limit.
+    # ``python scripts/dump_schemas.py`` writes it from the archive.
     ROOT / "tests" / "reference_parity",
     ROOT / "tests" / "external_parity",
     ROOT / "tests" / "coverage_monte_carlo",
@@ -502,7 +504,7 @@ def _jss_archive_citation_bytes() -> bytes:
 #: schema-drift gate; this keeps the archive consistent with what it contains.
 ARCHIVE_SCHEMA_FILES = tuple(
     f"{prefix}{name}"
-    for prefix in ("schemas/", "src/statspai/schemas/")
+    for prefix in ("src/statspai/schemas/",)
     for name in ("agent_cards.json", "functions.json", "index.json", "result.schema.json", "tools.json")
 )
 
@@ -532,9 +534,11 @@ def _regenerate_archive_schemas(archive: Path) -> list[str]:
         if missing:
             sys.exit("FAIL -- schema bundle members missing from the archive: " + ", ".join(missing))
         rebuilt = archive.with_suffix(".rebuild.zip")
-        with zipfile.ZipFile(rebuilt, "w", compression=zipfile.ZIP_DEFLATED) as out:
+        with zipfile.ZipFile(rebuilt, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as out:
             for name, data in members.items():
-                out.writestr(infos[name], regenerated.get(name, data))
+                out.writestr(
+                    infos[name], regenerated.get(name, data), compresslevel=9
+                )
         shutil.move(str(rebuilt), str(archive))
     return list(ARCHIVE_SCHEMA_FILES)
 
@@ -543,6 +547,8 @@ def _zip_info(path: Path, arcname: str) -> zipfile.ZipInfo:
     info = zipfile.ZipInfo.from_file(path, arcname)
     info.date_time = FIXED_ZIP_DATETIME
     info.compress_type = zipfile.ZIP_DEFLATED
+    # writestr() takes the level from the ZipInfo, not from the ZipFile.
+    info._compresslevel = 9  # noqa: SLF001
     return info
 
 
@@ -582,7 +588,7 @@ def main() -> int:
 
     ascii_normalized_source_files: list[str] = []
     jss_archive_generated_files: list[str] = []
-    with zipfile.ZipFile(ARCHIVE, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(ARCHIVE, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for path in files:
             arcname = _arcname(path)
             if path == ROOT / "README.md":

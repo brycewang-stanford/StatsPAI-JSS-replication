@@ -14,6 +14,7 @@ Athey, S. & Imbens, G. W. (2006).
 
 from __future__ import annotations
 
+import warnings
 from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
@@ -22,6 +23,7 @@ from scipy import stats
 
 from .._aliases import accepts_aliases
 from .._result_serialize import ResultProtocolMixin
+from ..exceptions import MethodIncompatibility
 
 # numpy 2.0 renamed ``trapz`` to ``trapezoid``; the project supports numpy 1.x
 # on older Pythons, so bind whichever exists.
@@ -428,6 +430,16 @@ def _dte_cic(
 # ══════════════════════════════════════════════════════════════════════
 
 
+def _boot_sd(boot: np.ndarray) -> np.ndarray:
+    """Column SD of bootstrap draws (ddof = 1), NaN with < 2 finite draws."""
+    n_ok = np.isfinite(boot).sum(axis=0)
+    out = np.full(boot.shape[1], np.nan)
+    ok = n_ok >= 2
+    if ok.any():
+        out[ok] = np.nanstd(boot[:, ok], axis=0, ddof=1)
+    return out
+
+
 @accepts_aliases(treat="treatment")
 def distributional_te(
     data: pd.DataFrame,
@@ -486,9 +498,33 @@ def distributional_te(
         raise ValueError("Covariates (x) required for DR method.")
 
     rng = np.random.default_rng(seed)
-    Y_vec = data[y].values.astype(float)
-    D_vec = data[treatment].values.astype(int)
-    X_mat = data[x].values.astype(float) if x is not None else None
+    cols = [y, treatment] + list(x or [])
+    frame = data[cols].dropna()
+    if len(frame) < len(data):
+        # Until 2026-10-27 a single missing value turned the evaluation grid
+        # and every reported number into NaN, without a message.
+        warnings.warn(
+            f"distributional_te: dropped {len(data) - len(frame)} row(s) with "
+            "missing values.",
+            UserWarning,
+            stacklevel=2,
+        )
+    Y_vec = frame[y].to_numpy(dtype=float)
+    D_raw = frame[treatment].to_numpy(dtype=float)
+    codes = (0.0, 1.0, 2.0, 3.0) if method == "cic" else (0.0, 1.0)
+    if not np.isin(D_raw, codes).all():
+        coding = (
+            "0-3 (ctrl-pre, ctrl-post, treat-pre, treat-post)"
+            if method == "cic"
+            else "0/1"
+        )
+        raise MethodIncompatibility(
+            f"distributional_te(method={method!r}): treatment must be coded "
+            f"{coding}; found {sorted(np.unique(D_raw).tolist())[:6]}.",
+            recovery_hint=f"Recode {treatment!r} as {coding}.",
+        )
+    D_vec = D_raw.astype(int)
+    X_mat = frame[list(x)].to_numpy(dtype=float) if x is not None else None
     n = len(Y_vec)
 
     taus = np.asarray(quantiles if quantiles else [0.1, 0.25, 0.5, 0.75, 0.9])
@@ -597,8 +633,11 @@ def distributional_te(
         cvm_stat = float(_trapz(dte_hat**2, grid))
         cvm_p = np.nan
 
-    result_shell.dte_se = np.nanstd(boot_dte, axis=0)
-    result_shell.qte_se = np.nanstd(boot_qte, axis=0)
+    # Bootstrap SD with ddof = 1, as every other bootstrap SE in qte/
+    # (ddof = 0 before 1.41, smaller by sqrt((B - 1) / B)). Fewer than two
+    # finite draws leave the SE undefined.
+    result_shell.dte_se = _boot_sd(boot_dte)
+    result_shell.qte_se = _boot_sd(boot_qte)
     result_shell.ks_pvalue = ks_p
     result_shell.cvm_stat = cvm_stat
     result_shell.cvm_pvalue = cvm_p

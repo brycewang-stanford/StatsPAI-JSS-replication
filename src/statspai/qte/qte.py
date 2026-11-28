@@ -46,6 +46,8 @@ from scipy import stats
 
 from .._aliases import accepts_aliases
 from .._result_serialize import ResultProtocolMixin
+from ..core._covariates import expands_categorical_covariates as _expands_categorical
+from ..exceptions import MethodIncompatibility
 
 # ══════════════════════════════════════════════════════════════════════
 #  QTEResult
@@ -521,40 +523,25 @@ def qdid(
 # ══════════════════════════════════════════════════════════════════════
 
 
-def _qreg_coef(
-    y: np.ndarray, X: np.ndarray, tau: float, max_iter: int = 500, tol: float = 1e-6
-) -> np.ndarray:
-    """Interior-point quantile regression via iteratively reweighted LS.
+def _qreg_coef(y: np.ndarray, X: np.ndarray, tau: float) -> np.ndarray:
+    """Quantile-regression coefficients: the exact check-function minimiser.
 
-    Minimises  sum rho_tau(y - X beta)  where rho_tau(u) = u*(tau - I(u<0)).
-    Uses the IRLS algorithm of Koenker & d'Orey (1987).
+    Delegates to the solver of ``sp.qreg`` (``regression.quantile._qreg_fit``,
+    the dual LP finished at its vertex), which matches ``quantreg::rq``. Until
+    2026-10-27 this was an iteratively reweighted least-squares loop stopped
+    at a coefficient change of 1e-6, which lands near the minimiser but not
+    on it (off by up to 0.04 on a 500-row example).
     """
-    n, k = X.shape
-    # OLS start
-    beta = np.linalg.lstsq(X, y, rcond=None)[0]
+    from ..regression.quantile import _qreg_fit
 
-    for _ in range(max_iter):
-        resid = y - X @ beta
-        # Weights: avoid division by zero
-        w = np.where(resid > 0, tau, 1 - tau) / np.maximum(np.abs(resid), 1e-8)
-        # X'W without the n x n diagonal; row-major, as X.T @ diag(w) returns it,
-        # so the products below round the same way
-        XtW = np.ascontiguousarray(X.T * w)
-        try:
-            beta_new = np.linalg.solve(XtW @ X, XtW @ y)
-        except np.linalg.LinAlgError:
-            break
-        if np.max(np.abs(beta_new - beta)) < tol:
-            beta = beta_new
-            break
-        beta = beta_new
-    return np.asarray(beta)
+    return np.asarray(_qreg_fit(np.asarray(y, float), np.asarray(X, float), tau))
 
 
 _QTE_METHODS = ("firpo_qte", "firpo_qtt", "conditional_qr", "distribution")
 
 
 @accepts_aliases(covariates="controls", treat="treatment")
+@_expands_categorical("controls")
 def qte(
     data: pd.DataFrame,
     y: str,
@@ -623,11 +610,14 @@ def qte(
         Firpo (2007) but computed the coefficient on ``D`` in a
         *conditional* quantile regression — a different estimand with no
         causal interpretation absent rank invariance. It is renamed
-        ``'conditional_qr'`` (the old name still works and emits a
-        ``DeprecationWarning``), the Firpo attribution is removed from it,
+        ``'conditional_qr'``, the Firpo attribution is removed from it,
         and the genuine Firpo estimators are available as ``'firpo_qte'`` /
         ``'firpo_qtt'``. ``method='distribution'`` is unchanged numerically
         but is now correctly labelled QTT rather than QTE.
+
+    .. versionchanged:: 1.41
+        The old name ``method='quantile_regression'`` (deprecated in 1.21)
+        is removed and raises :class:`statspai.exceptions.MethodIncompatibility`.
 
     Examples
     --------
@@ -651,27 +641,35 @@ def qte(
         quantiles = [0.1, 0.25, 0.5, 0.75, 0.9]
     taus = np.asarray(quantiles, dtype=float)
     if np.any((taus <= 0) | (taus >= 1)):
-        raise ValueError("quantiles must lie strictly inside (0, 1).")
+        raise ValueError(
+            f"sp.qte: quantiles must lie strictly inside (0, 1); got {taus.tolist()}."
+        )
 
     if method == "quantile_regression":
-        warnings.warn(
-            "sp.qte(method='quantile_regression') is deprecated and will be "
-            "removed in 1.23.0. It was labelled Firpo (2007) but computes a "
-            "CONDITIONAL quantile treatment effect. Use "
-            "method='conditional_qr' for the same numbers under the correct "
-            "name, or method='firpo_qte' for the actual Firpo estimator. "
-            "See MIGRATION.md.",
-            DeprecationWarning,
-            stacklevel=2,
+        raise MethodIncompatibility(
+            "sp.qte(method='quantile_regression') was removed in 1.41 (it "
+            "was deprecated in 1.21). It was labelled Firpo (2007) but "
+            "computed a CONDITIONAL quantile treatment effect.",
+            recovery_hint="Use method='conditional_qr' for the same numbers "
+            "under the correct name, or method='firpo_qte' for the Firpo "
+            "(2007) unconditional QTE. See MIGRATION.md.",
+            diagnostics={"method": method, "valid_methods": list(_QTE_METHODS)},
         )
-        method = "conditional_qr"
+    if method not in _QTE_METHODS:
+        raise MethodIncompatibility(
+            f"Unknown QTE method {method!r}. Use one of {_QTE_METHODS}.",
+            recovery_hint=f"Pass method= one of {', '.join(_QTE_METHODS)}.",
+            diagnostics={"method": method, "valid_methods": list(_QTE_METHODS)},
+        )
 
     cols = [y, treatment] + (controls or [])
     df = data[cols].dropna()
     yv = df[y].values.astype(float)
-    dv = df[treatment].astype(int).values
-    if not np.all(np.isin(dv, (0, 1))):
+    # check before converting: astype(int) would truncate 0.6 to 0
+    dv_raw = df[treatment].to_numpy(dtype=float)
+    if not np.all(np.isin(dv_raw, (0.0, 1.0))):
         raise ValueError("treatment must be binary (0/1).")
+    dv = dv_raw.astype(int)
 
     if method in ("firpo_qte", "firpo_qtt"):
         return _qte_firpo(
@@ -683,7 +681,7 @@ def qte(
         return _qte_distribution(
             df, yv, dv, taus, y, treatment, controls, n_boot, alpha, seed
         )
-    raise ValueError(f"Unknown QTE method {method!r}. Use one of {_QTE_METHODS}.")
+    raise AssertionError(method)  # pragma: no cover - validated above
 
 
 def _qte_firpo(

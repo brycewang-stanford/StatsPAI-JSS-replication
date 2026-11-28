@@ -88,6 +88,8 @@
   breakindent=2em,
   postbreak={\mbox{$\hookrightarrow$\space}},
   showstringspaces=false,
+  % summary() prints "Partial R\texttwosuperior"; listings reads bytes.
+  literate={²}{{\textsuperscript{2}}}1,
   aboveskip=1.2\medskipamount,
   belowskip=0.6\medskipamount,
 }
@@ -133,30 +135,36 @@
 \Shorttitle{\statspai{}: Validation-Tiered \proglang{Python} Causal Inference}
 
 \Abstract{
-\statspai{} is a \proglang{Python} package for applied causal inference
-and econometrics whose functions carry evidence labels. This article asks
-what such a label certifies and describes a design that lets a user check.
-The strongest check is the narrowest. For 40 entry points,
-\code{sp.validation\_scope} reads a fitted object and reports which reference
-runs covered its variant and inference option, and whether they compared the
-standard error as well as the point estimate. More widely, a call trace bound
-to the source files on its path establishes which implementation ran in each
-of \RParityModuleCount{} modules compared with \proglang{R} implementations on
-identical data (\RParityStrictCount{} at same-data parity, with
-\proglang{Stata} references for \StataParityModuleCount{}). Those modules back
-\ParityTrackACertifiedCount{} of the \RegistryCertified{} functions the registry
-labels \code{certified}. The others rest on stored reference results, each
-held by a test, with no finer record. Further tests hold the entry point a
-label credits and whether each automated check applies to a fit. Stochastic
-estimators are graded by seed-replicated equivalence against an explicit
-margin. The evidence adds known-truth recovery, Monte Carlo coverage that
-reports under-coverage where it occurs, and timings. Applying the design found
-defects that numerical agreement alone had missed, among them parity rows that
-compared \proglang{R} with itself and an instrumental-variables entry point
-that returned CR1 errors when CR2 was requested. Seven worked examples,
-executed as printed, and a licence-free replication path accompany the article.
-The agent-facing interface is evaluated by mechanical and contractual checks,
-not by agent behaviour.
+\statspai{} is a \proglang{Python} package for applied causal inference and
+econometrics. One import provides regression with robust and clustered
+inference, instrumental variables, high-dimensional fixed effects, staggered
+difference-in-differences, regression discontinuity, synthetic control,
+double machine learning, causal forests, and matching. Its mature result classes share
+reporting and sensitivity analysis, and a machine-readable registry
+describes its functions to users and to language-model agents. A package of
+this breadth invites a question that a test suite does not answer for the
+user: was the model just fitted, with this variant and this standard error,
+ever compared with a reference implementation? \statspai{} is designed so
+that the question can be put to the software. Each function carries an
+evidence label, and \code{sp.validation\_scope} reads a fitted object and
+reports which reference runs covered its configuration and which outputs
+they compared. A limited-information maximum likelihood fit with HC3 errors,
+for example, is reported as covered for the coefficient and not covered for
+its standard error. The evidence behind the labels compares
+\RParityModuleCount{} method modules with their \proglang{R} implementations
+on identical data, \StataParityModuleCount{} of them also with
+\proglang{Stata}; \RParityStrictCount{} of the \RParityModuleCount{} agree
+on their headline estimates within the same-data tolerance. A call trace establishes which implementation
+ran in each module, and that none handed the computation to its reference. The causal forest, whose estimates depend
+on a seed, is held to seed-replicated equivalence, and Monte Carlo coverage is reported where
+intervals under-cover as well as where they do not. The reach of the
+strongest checks is limited and stated: the configuration-level query covers
+40 entry points, and the traced modules back \ParityTrackACertifiedCount{}
+of the \RegistryCertified{} functions labelled \code{certified}. Building
+the checks exposed defects that agreement of numbers had missed.
+Seven worked examples, executed as printed, and a licence-free replication path
+accompany the article. The agent-facing interface is evaluated by mechanical
+and contractual checks, not by agent behaviour.
 }
 
 \Keywords{causal inference, applied econometrics, software validation,

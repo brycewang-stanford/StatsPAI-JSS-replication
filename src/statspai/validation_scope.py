@@ -552,8 +552,16 @@ _LINEAR_LEARNERS = {"LinearRegression", "LogisticRegression"}
 def _x_dml(r: Any) -> Dict[str, Optional[str]]:
     mi = _mi(r)
     learners_used = {str(mi.get("ml_g")), str(mi.get("ml_m"))}
-    if mi.get("default_learners"):
+    if mi.get("default_learners") and learners_used == {"ShortStack"}:
+        # The PLR default since 1.45.
+        learners = "stack"
+    elif mi.get("default_learners"):
         learners = "default"
+    elif list(mi.get("learner_aliases") or ()) == ["gbm", "gbm"]:
+        # Its predecessor, gradient boosting. Only the string alias maps
+        # here: a supplied estimator object is not told apart from another
+        # of the same class with different settings.
+        learners = "gbm"
     elif learners_used <= _LINEAR_LEARNERS:
         learners = "linear"
     else:
@@ -2390,7 +2398,24 @@ _add(
                     "crit_dist": _vals("normal"),
                 },
                 _COV,
-                "95% CI coverage of the default event-time aggregate",
+                "95% CI coverage of the event-time aggregate with normal "
+                "intervals, the defaults before 1.41 (0.950)",
+                "sp.sun_abraham()",
+            ),
+            _Row(
+                "B",
+                _B,
+                {
+                    "control_group": _vals("nevertreated"),
+                    "aggregation": _vals("fixest_att"),
+                    "share_variance": _vals("estimated"),
+                    "window_rule": _vals("report"),
+                    "crit_dist": _vals("t_cluster"),
+                },
+                _COV,
+                "95% CI coverage of the default headline since 1.41, the "
+                "cell-weighted ATT with Student-t intervals on the cluster "
+                "degrees of freedom (0.950, mean SE 1.02 of the MC SD)",
                 "sp.sun_abraham()",
             ),
             _Row(
@@ -2510,7 +2535,12 @@ _add(
                 "tests/reference_parity/test_es_crit_parity.py)",
             ),
         },
-        defaults={"share_variance": "estimated", "crit_dist": "normal"},
+        # the 1.41 defaults with a unit id: fixest_att headline, t(G-1)
+        defaults={
+            "share_variance": "estimated",
+            "aggregation": "fixest_att",
+            "crit_dist": "t_cluster",
+        },
         note="window_rule only matters with event_window=; 'report' fits the "
         "saturated regression and is what every row without a window runs. "
         "'reference' (the behaviour before 1.39.0) is kept to reproduce "
@@ -3194,10 +3224,11 @@ _add(
         "and weights varying within a unit were demeaned by one pass of "
         "unit and time means, which is not the two-way projection; the "
         "option fixture pins the corrected fit. crit_dist is the "
-        "distribution of the p-values and intervals: 'normal' is the default "
-        "before 1.41, 't_cluster' / 't_resid' are t(G-1) / t(N-K) "
-        "(parity='stata' / 'r' or crit_dist='t'); rows that compare only "
-        "coefficients and SEs ran the default.",
+        "distribution of the p-values and intervals: 't_cluster' / "
+        "'t_resid' are t(G-1) / t(N-K) (the default since 1.41, "
+        "parity='stata' / 'r' or crit_dist='t'), 'normal' is "
+        "crit_dist='normal' (the default before 1.41); rows that compare "
+        "only coefficients and SEs ran 'normal'.",
         invariant={
             "crit_dist": (
                 ("estimate", "se", "vcov", "joint_test"),
@@ -3207,7 +3238,8 @@ _add(
                 "in tests/reference_parity/test_es_crit_parity.py)",
             ),
         },
-        defaults={"crit_dist": "normal"},
+        # every fit clusters, so the default (crit_dist='t', 1.41) is t(G-1)
+        defaults={"crit_dist": "t_cluster"},
     )
 )
 
@@ -4566,6 +4598,22 @@ _add(
                 "sp.synth(method='classic')",
             ),
             _Row(
+                "T2",
+                _RP + "test_synth_basque_equal_v_parity.py",
+                {
+                    "v_method": _vals("equal"),
+                    "weights": _vals("unique"),
+                    "code_path": _vals("native"),
+                },
+                _EST + ("se",),
+                "default call on the Basque replica (module 07's bytes): every "
+                "optimum certified unique (KKT), ATT vs R Synth with equal "
+                "unscaled V to 2e-12, placebo SD (result.se) to 5e-7; placebos "
+                "ipop solves only at loose settings agree to its precision, "
+                "ours attaining the lower objective",
+                "sp.synth(method='classic')",
+            ),
+            _Row(
                 "T4",
                 _RP + "test_synth_regression_v_stata.py",
                 {
@@ -4600,7 +4648,10 @@ _add(
         "Placebo p-values are not part of any row. backend='synth' (code_path "
         "'synth') runs R Synth itself, so it has no row. Equal V with non-unique "
         "weights returns the minimum-norm optimum, a selection no reference "
-        "shares; it has no row. Regression V (Stata synth's default) is "
+        "shares; it has no row. With V fixed (equal or regression V) the "
+        "weights dimension comes from a KKT certificate of the fit's own "
+        "optimum; a fit it cannot certify leaves the dimension unchecked. "
+        "Regression V (Stata synth's default) is "
         "certified only on the identified design, because Stata reports gaps "
         "from rounded weights. The identified design has a zero-loss solution, "
         "where V does not move W: its nested row checks the nested code path end "
@@ -5058,7 +5109,7 @@ _add(
         {
             "model": ("plr", "irm", "pliv", "iivm"),
             "score": ("partialling out", "iv-type", "ate", "atte", "late"),
-            "learners": ("linear", "default", "other"),
+            "learners": ("linear", "default", "stack", "gbm", "other"),
             "n_folds": tuple(str(k) for k in range(2, 21)),
             "n_rep": ("1", ">1"),
             # propensity trimming / normalisation of the IRM and IIVM scores
@@ -5164,14 +5215,32 @@ _add(
                 {
                     "model": _vals("plr"),
                     "score": _vals("partialling out"),
-                    "learners": _vals("default"),
+                    "learners": _vals("gbm"),
                     "n_folds": _vals("5"),
                     "n_rep": _vals("1"),
                     "ipw": _vals("n/a"),
                 },
                 _COV,
-                "95% CI coverage with the default learners: 0.883 (bias 0.5 MC SD, "
-                "mean SE 0.88 of the MC SD); see mechanisms/dml_plr_learners.py",
+                "95% CI coverage with gradient boosting, the default before "
+                "1.45: 0.883 (bias 0.5 MC SD, mean SE 0.88 of the MC SD); see "
+                "mechanisms/dml_plr_learners.py",
+                "sp.dml(model='plr', n_folds=5, ml_g='gbm', ml_m='gbm')",
+            ),
+            _Row(
+                "B",
+                _B,
+                {
+                    "model": _vals("plr"),
+                    "score": _vals("partialling out"),
+                    "learners": _vals("stack"),
+                    "n_folds": _vals("5"),
+                    "n_rep": _vals("1"),
+                    "ipw": _vals("n/a"),
+                },
+                _COV,
+                "95% CI coverage with the default since 1.45, short stacking, "
+                "on the same draws: 0.949 (bias 0.05 MC SD, mean SE 1.01 of "
+                "the MC SD). One design; lower on others, see the note",
                 "sp.dml(model='plr', n_folds=5)",
             ),
             _Row(
@@ -5328,8 +5397,12 @@ _add(
             ),
         ),
         note="With default (flexible) learners the estimate depends on the learner, so "
-        "deterministic parity exists only for fixed learners and folds; the default-"
-        "learner PLR interval under-covers (0.883) on the Track B design. ipw 'other' "
+        "deterministic parity exists only for fixed learners and folds; the gradient-"
+        "boosting PLR interval (learners 'gbm', the default before 1.45) under-covers "
+        "(0.883) on the Track B design, where the short-stacking default since 1.45 "
+        "(learners 'stack') covers 0.949. That is one design: in the package's "
+        "other simulations short stacking covered as low as 0.72 (smooth additive "
+        "confounding, tests/reliability/dml_learners.py). ipw 'other' "
         "rows ran trimming at 0.1 and normalize_ipw=True at the 0.01 threshold. "
         "n_folds 6-9 and 11-20 have no row. Under n_rep > 1 the per-repetition "
         "estimates and SEs and the median estimate match DoubleML, but the "
@@ -6384,7 +6457,7 @@ def validation_scope(
     **configuration
         Dimension values to use instead of (or in addition to) those read
         from ``result``, e.g. ``validation_scope(function="dml",
-        model="plr", learners="default", ...)``. Values must lie in the
+        model="plr", learners="stack", ...)``. Values must lie in the
         dimension's domain.
 
     Returns

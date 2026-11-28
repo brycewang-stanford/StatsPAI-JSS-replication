@@ -44,6 +44,7 @@ import pandas as pd
 from scipy import stats as sp_stats
 
 from .._aliases import accepts_aliases
+from .._export_path import checks_export_path
 from .._result_serialize import attach_result_protocol
 from ..exceptions import DataInsufficient, MethodIncompatibility
 from ._diagnostics import extract_diagnostic_rows
@@ -117,6 +118,12 @@ def _hc_recompute_se(
         if not isinstance(value, pd.Series):
             return None
         out[key] = value.reindex(names)
+    # The re-run's intervals sit on its own reference distribution (t(G - 1)
+    # after vcov='cluster ...'), which other levels must reuse.
+    from .estimates import _fit_ci_alpha, _fit_ci_df
+
+    out["ci_alpha"] = _fit_ci_alpha(new)
+    out["ci_df"] = _fit_ci_df(new, model_data.params.index)
     return out
 
 
@@ -145,6 +152,8 @@ def _apply_vcov_to_panels(
             object.__setattr__(md, "pvalues", recompute["pvalues"])
             object.__setattr__(md, "conf_int_lower", recompute["conf_int_lower"])
             object.__setattr__(md, "conf_int_upper", recompute["conf_int_upper"])
+            object.__setattr__(md, "ci_alpha", recompute["ci_alpha"])
+            object.__setattr__(md, "ci_df", recompute["ci_df"])
             flat_idx += 1
     if skipped:
         cols = ", ".join(f"({c})" for c in skipped)
@@ -157,6 +166,86 @@ def _apply_vcov_to_panels(
             UserWarning,
             stacklevel=3,
         )
+
+
+def _reference_df_json(model: _ModelData, term: Any) -> Any:
+    """``model.ci_df[term]`` for ``to_dict``: a number, ``"z"`` or ``None``."""
+    ci_df = getattr(model, "ci_df", None)
+    if not isinstance(ci_df, pd.Series) or term not in ci_df.index:
+        return None
+    value = float(ci_df[term])
+    if np.isnan(value):
+        return None
+    if not np.isfinite(value):
+        return "z"
+    return int(value) if value.is_integer() else value
+
+
+def _reference_df_from_json(
+    coefs: Dict[str, Any], terms: List[str]
+) -> Optional[pd.Series]:
+    """Inverse of :func:`_reference_df_json` over a payload's terms."""
+    values: List[float] = []
+    seen = False
+    for t in terms:
+        raw = (coefs.get(t) or {}).get("reference_df")
+        if raw == "z":
+            values.append(float("inf"))
+            seen = True
+        elif raw is None:
+            values.append(float("nan"))
+        else:
+            values.append(float(raw))
+            seen = True
+    return pd.Series(values, index=terms, dtype=float) if seen else None
+
+
+def _match_coef_names(
+    names: Sequence[str], patterns: Any, role: str, warn: bool = True
+) -> set:
+    """Coefficient names selected by ``keep=`` / ``drop=`` entries.
+
+    An entry that is a coefficient name selects that name. Otherwise it is
+    a pattern, as in Stata's ``esttab`` (wildcards), fixest's ``etable``,
+    pyfixest's ``etable`` and maketables (regular expressions): with ``*``
+    or ``?`` it is a glob, else a regular expression searched anywhere in
+    the name, so ``drop=["fyear"]`` hides ``C(fyear)[T.1997]`` and
+    ``inv_at:C(fyear)[T.1997]``. Before 2026-11-19 such an entry selected
+    nothing without a word. An entry that selects nothing warns.
+    """
+    import fnmatch
+    import re
+
+    names = [str(n) for n in names]
+    exact = set(names)
+    out: set = set()
+    unmatched: List[str] = []
+    for pat in patterns or []:
+        pat = str(pat)
+        if pat in exact:
+            out.add(pat)
+            continue
+        if "*" in pat or "?" in pat:
+            hits = [n for n in names if fnmatch.fnmatchcase(n, pat)]
+        else:
+            try:
+                rx = re.compile(pat)
+                hits = [n for n in names if rx.search(n)]
+            except re.error:
+                hits = [n for n in names if pat in n]
+        if hits:
+            out.update(hits)
+        else:
+            unmatched.append(pat)
+    if unmatched and warn:
+        warnings.warn(
+            f"regtable: {role}= entr{'ies' if len(unmatched) > 1 else 'y'} "
+            f"{unmatched} matched no coefficient (an entry is an exact name, "
+            "a glob with * / ?, or a regular expression).",
+            UserWarning,
+            stacklevel=6,
+        )
+    return out
 
 
 def _format_fe_label(token: str) -> str:
@@ -174,18 +263,30 @@ def _build_fe_size_rows(
     """Build per-FE level-count rows for ``fixef_sizes=True``.
 
     Reads ``model_info['n_fe_levels']`` from each result (a dict of
-    FE-name → int). Currently populated by count.py and the pyfixest
-    adapter family; other estimators silently contribute empty cells.
+    FE-name → int; count.py and the pyfixest adapter family), and
+    otherwise counts the levels of the absorbed effects a ``sp.feols`` /
+    ``sp.fepois`` / ``sp.feglm`` fit keeps for its estimation sample.
+    A model that has fixed effects and neither source is named in a
+    warning: its cells would be blank, which reads as "no fixed effects".
     Rows that would be empty across every column are dropped so plain
     OLS bundles stay clean.
     """
     rows: "OrderedDict[str, List[str]]" = OrderedDict()
     union: List[str] = []
     per_col: List[Dict[str, int]] = []
-    for r in flat_results:
+    uncounted: List[int] = []
+    for position, r in enumerate(flat_results, start=1):
         mi = getattr(r, "model_info", {}) or {}
         levels = mi.get("n_fe_levels") if isinstance(mi, dict) else None
         if levels is None or not isinstance(levels, dict):
+            state = getattr(r, "_fe_state", None)
+            names = getattr(state, "names", None)
+            labels = getattr(state, "levels", None)
+            if names and labels and len(names) == len(labels):
+                levels = {str(k): len(v) for k, v in zip(names, labels)}
+        if levels is None or not isinstance(levels, dict):
+            if isinstance(mi, dict) and mi.get("fixed_effects"):
+                uncounted.append(position)
             per_col.append({})
             continue
         coerced: Dict[str, int] = {}
@@ -198,6 +299,18 @@ def _build_fe_size_rows(
         for k in coerced:
             if k not in union:
                 union.append(k)
+    if uncounted:
+        warnings.warn(
+            "regtable(fixef_sizes=True): model(s) "
+            + ", ".join(f"({i})" for i in uncounted)
+            + " absorb fixed effects but do not record the number of "
+            "levels (interacted effects such as a^b, or an estimator "
+            "that does not keep them), so they get no '# <effect>' "
+            "cell. Count them on the estimation sample and pass "
+            "add_rows={'# Firm': [...]}.",
+            UserWarning,
+            stacklevel=3,
+        )
     if not union:
         return rows
     for tok in union:
@@ -400,6 +513,7 @@ _STAT_NAMES_FOR_HINT = (
     "ll",
     "aic",
     "bic",
+    "rmse",
     "ymean",
     "ysd",
     "FE",
@@ -715,6 +829,19 @@ class RegtableResult:
             self._flat_to_panel.extend([pi] * len(panel.models))
         self._auto_fmt_cache: Dict[Tuple[int, str], str] = {}
 
+        # A keep= / drop= entry that selects nothing in any panel is
+        # reported here, once, at the call that built the table. Every
+        # renderer resolves the rows again, and used to repeat the warning
+        # each time the table printed.
+        self._filter_vars(
+            list(
+                OrderedDict.fromkeys(
+                    v for panel in panels for m in panel.models for v in m.params.index
+                )
+            ),
+            warn=True,
+        )
+
     # --- helpers -----------------------------------------------------------
 
     def _display_pair(
@@ -758,8 +885,12 @@ class RegtableResult:
         largest = 0.0
         seen = False
         models = self.panels[panel_idx].models if panel_idx < len(self.panels) else []
-        for m in models:
-            b, se = self._display_pair(m, var, flat_idx)
+        base_idx = sum(len(p.models) for p in self.panels[:panel_idx])
+        for off, m in enumerate(models):
+            # Each model's own flat position: eform is per column, so the
+            # precision of a logit column must not depend on whether an OLS
+            # column happens to be rendered first.
+            b, se = self._display_pair(m, var, base_idx + off)
             if b is None:
                 continue
             seen = True
@@ -837,13 +968,23 @@ class RegtableResult:
         ``R² / Adj. R² / F`` rows.
         """
         models = [m for p in panels for m in p.models]
+
+        def _has(m: Any, key: str) -> bool:
+            # NaN is how a model says "not defined here" (the R-squared
+            # of a Poisson fit): it fills no cell.
+            v = m.stats.get(key)
+            if v is None:
+                return False
+            try:
+                return not np.isnan(float(v))
+            except (TypeError, ValueError):
+                return True
+
         keys = ["N", "R2", "adj_R2", "F"]
-        if any(m.stats.get("Pseudo R-squared") is not None for m in models):
+        if any(_has(m, "Pseudo R-squared") for m in models):
             keys = ["N", "R2", "adj_R2", "pseudo_r2", "F", "ll"]
         return [
-            k
-            for k in keys
-            if any(m.stats.get(_STAT_ALIASES.get(k, k)) is not None for m in models)
+            k for k in keys if any(_has(m, _STAT_ALIASES.get(k, k)) for m in models)
         ]
 
     def _resolve_stat_keys(self) -> List[str]:
@@ -883,13 +1024,16 @@ class RegtableResult:
         for m in models:
             for v in m.params.index:
                 seen[v] = None
-        all_vars = list(seen)
+        return self._filter_vars(list(seen))
 
+    def _filter_vars(self, all_vars: List[str], warn: bool = False) -> List[str]:
+        """``all_vars`` after ``keep=``, ``drop=`` and ``order=``."""
         if self.keep is not None:
-            keep_set = set(self.keep)
+            keep_set = _match_coef_names(all_vars, self.keep, "keep", warn=warn)
             all_vars = [v for v in all_vars if v in keep_set]
         if self.drop:
-            all_vars = [v for v in all_vars if v not in self.drop]
+            drop_set = _match_coef_names(all_vars, self.drop, "drop", warn=warn)
+            all_vars = [v for v in all_vars if v not in drop_set]
         if self.order:
             ordered: List[str] = []
             remaining = list(all_vars)
@@ -1116,7 +1260,7 @@ class RegtableResult:
         fixed precision for the whole table and cannot take the row-adaptive
         format.
         """
-        if var not in model.params.index:
+        if var not in model.params.index or not self._shows_statistic:
             return ""
         if self.statistic_template is not None:
             ctx = self._build_cell_context(model, var, flat_idx)
@@ -1158,7 +1302,10 @@ class RegtableResult:
         b = float(model.params[var])
         se_v = model.std_errors.get(var, np.nan)
         _, se_new = self._apply_coef_transform(b, se_v, flat_idx)
-        return f"({_fmt_val(se_new if se_new is not None else se_v, cell_fmt)})"
+        se_txt = _fmt_val(se_new if se_new is not None else se_v, cell_fmt)
+        # A coefficient-only fit (coef_only=True) has no standard error:
+        # leave the cell empty instead of printing "()".
+        return f"({se_txt})" if se_txt else ""
 
     def _has_any_eform(self) -> bool:
         return any(self.eform_flags)
@@ -1209,6 +1356,26 @@ class RegtableResult:
         return {"t": "t-statistics", "p": "p-values"}.get(
             self.se_type, "Standard errors"
         )
+
+    def _se_enclosure(self) -> str:
+        """What the second line of each cell is printed in: confidence
+        intervals go in square brackets, everything else in parentheses."""
+        return "brackets" if self.se_type == "ci" else "parentheses"
+
+    @property
+    def _shows_statistic(self) -> bool:
+        """Whether each coefficient gets a second (statistic) line.
+
+        ``se_type="none"`` or ``statistic=""`` gives a coefficient-only
+        table: no statistic rows and no "... in parentheses" footer.
+        """
+        return self.se_type != "none" and self.statistic_template != ""
+
+    def _statistic_note_lines(self) -> List[str]:
+        """The "Standard errors in parentheses" footer, if one applies."""
+        if not self._shows_statistic:
+            return []
+        return [f"{self._se_label()} in {self._se_enclosure()}"]
 
     def _multi_se_cell(
         self,
@@ -1263,7 +1430,7 @@ class RegtableResult:
 
     def _footer_note_lines(self) -> List[str]:
         """Canonical footer lines shared by Word/Excel bundle exports."""
-        note_lines = [f"{self._se_label()} in parentheses"]
+        note_lines = self._statistic_note_lines()
         for ext_idx, (label, _) in enumerate(self.multi_se):
             lo, hi = _MULTI_SE_BRACKETS[ext_idx % len(_MULTI_SE_BRACKETS)]
             note_lines.append(f"{label} in {lo}…{hi}")
@@ -1301,10 +1468,11 @@ class RegtableResult:
                 row += f"{self._coef_cell(m, var, base_idx + off):>{col_w}}"
             lines.append(row)
             # SE row
-            row2 = " " * label_w
-            for off, m in enumerate(models):
-                row2 += f"{self._se_cell(m, var, base_idx + off):>{col_w}}"
-            lines.append(row2)
+            if self._shows_statistic:
+                row2 = " " * label_w
+                for off, m in enumerate(models):
+                    row2 += f"{self._se_cell(m, var, base_idx + off):>{col_w}}"
+                lines.append(row2)
             # Extra SE rows from multi_se. Each label maps to one entry per
             # model across the WHOLE table, so we slice into the panel using
             # cumulative model offsets.
@@ -1317,7 +1485,8 @@ class RegtableResult:
                     )
                     row3 += f"{cell:>{col_w}}"
                 lines.append(row3)
-            lines.append("")  # blank between vars
+            if self._shows_statistic or self.multi_se:
+                lines.append("")  # blank between vars
         return lines
 
     def _ascii_mode(self) -> bool:
@@ -1464,7 +1633,7 @@ class RegtableResult:
         lines.append(thick)
 
         # Notes
-        lines.append(f"{self._se_label()} in parentheses")
+        lines.extend(self._statistic_note_lines())
         for ext_idx, (label, _) in enumerate(self.multi_se):
             lo, hi = _MULTI_SE_BRACKETS[ext_idx % len(_MULTI_SE_BRACKETS)]
             lines.append(f"{label} in {lo}…{hi}")
@@ -1541,10 +1710,11 @@ class RegtableResult:
             for var in var_list:
                 row_e += f"{self._coef_cell(m, var, mi):>{col_w}}"
             lines.append(row_e)
-            row_s = " " * label_w
-            for var in var_list:
-                row_s += f"{self._se_cell(m, var, mi):>{col_w}}"
-            lines.append(row_s)
+            if self._shows_statistic:
+                row_s = " " * label_w
+                for var in var_list:
+                    row_s += f"{self._se_cell(m, var, mi):>{col_w}}"
+                lines.append(row_s)
         lines.append(thick)
         # Stats: one row per stat — N, R², Adj. R², F (each cell is the
         # value for that model under the corresponding column? No — in
@@ -1582,15 +1752,16 @@ class RegtableResult:
                 for k in self._stat_keys:
                     row_e += f"{self._stat_cell(m, k):>{col_w}}"
                 lines.append(row_e)
-                row_s = " " * label_w
-                for var in var_list:
-                    row_s += f"{self._se_cell(m, var, mi):>{col_w}}"
-                for _ in self._stat_keys:
-                    row_s += f"{'':>{col_w}}"
-                lines.append(row_s)
+                if self._shows_statistic:
+                    row_s = " " * label_w
+                    for var in var_list:
+                        row_s += f"{self._se_cell(m, var, mi):>{col_w}}"
+                    for _ in self._stat_keys:
+                        row_s += f"{'':>{col_w}}"
+                    lines.append(row_s)
             lines.append(thick)
         # Notes
-        lines.append(f"{self._se_label()} in parentheses")
+        lines.extend(self._statistic_note_lines())
         if self._has_any_eform():
             lines.append(self._eform_note())
         if self.show_stars:
@@ -1658,17 +1829,18 @@ class RegtableResult:
                 )
             lines.append("</tr>")
             # SE row
-            lines.append("<tr>")
-            lines.append("<td></td>")
-            for var in var_list:
-                lines.append(
-                    f'<td style="text-align:center; padding:0 12px; '
-                    f'color:#555; font-size:12px;">'
-                    f"{_html_escape(self._se_cell(m, var, mi))}</td>"
-                )
-            for _ in self._stat_keys:
+            if self._shows_statistic:
+                lines.append("<tr>")
                 lines.append("<td></td>")
-            lines.append("</tr>")
+                for var in var_list:
+                    lines.append(
+                        f'<td style="text-align:center; padding:0 12px; '
+                        f'color:#555; font-size:12px;">'
+                        f"{_html_escape(self._se_cell(m, var, mi))}</td>"
+                    )
+                for _ in self._stat_keys:
+                    lines.append("<td></td>")
+                lines.append("</tr>")
         # Bottom rule
         lines.append(
             f'<tr><td colspan="{ncols}" '
@@ -1677,11 +1849,11 @@ class RegtableResult:
         lines.append("</tbody>")
         # Notes
         lines.append("<tfoot>")
-        note = f"{self._se_label()} in parentheses"
-        lines.append(
-            f'<tr><td colspan="{ncols}" style="text-align:left; font-size:11px; '
-            f'padding:4px 8px 0 8px;">{_html_escape(note)}</td></tr>'
-        )
+        for note in self._statistic_note_lines():
+            lines.append(
+                f'<tr><td colspan="{ncols}" style="text-align:left; font-size:11px; '
+                f'padding:4px 8px 0 8px;">{_html_escape(note)}</td></tr>'
+            )
         if self.show_stars:
             lines.append(
                 f'<tr><td colspan="{ncols}" style="text-align:left; font-size:11px; '
@@ -1812,23 +1984,26 @@ class RegtableResult:
                         flat_idx += 1
                 lines.append("</tr>")
                 # SE row
-                lines.append("<tr>")
-                lines.append("<td></td>")
-                flat_idx = 0
-                for gi, p2 in enumerate(self.panels):
-                    for m in p2.models:
-                        if gi == pi:
-                            lines.append(
-                                f'<td style="text-align:center; padding:0 12px; '
-                                f'color:#555; font-size:12px;">'
-                                f"{_html_escape(self._se_cell(m, var, flat_idx))}</td>"
-                            )
-                        else:
-                            lines.append(
-                                '<td style="text-align:center; padding:0 12px;"></td>'
-                            )
-                        flat_idx += 1
-                lines.append("</tr>")
+                if self._shows_statistic:
+                    lines.append("<tr>")
+                    lines.append("<td></td>")
+                    flat_idx = 0
+                    for gi, p2 in enumerate(self.panels):
+                        for m in p2.models:
+                            if gi == pi:
+                                se_html = _html_escape(self._se_cell(m, var, flat_idx))
+                                lines.append(
+                                    f'<td style="text-align:center; padding:0 12px; '
+                                    f'color:#555; font-size:12px;">'
+                                    f"{se_html}</td>"
+                                )
+                            else:
+                                lines.append(
+                                    '<td style="text-align:center; '
+                                    'padding:0 12px;"></td>'
+                                )
+                            flat_idx += 1
+                    lines.append("</tr>")
                 # Extra SE rows from multi_se
                 base_idx = sum(len(p.models) for p in self.panels[:pi])
                 for ext_idx, (_, per_model_list) in enumerate(self.multi_se):
@@ -1917,11 +2092,11 @@ class RegtableResult:
 
         # Notes
         lines.append("<tfoot>")
-        note_text = f"{self._se_label()} in parentheses"
-        lines.append(
-            f'<tr><td colspan="{ncols}" style="text-align:left; font-size:11px; '
-            f'padding:4px 8px 0 8px;">{_html_escape(note_text)}</td></tr>'
-        )
+        for note_text in self._statistic_note_lines():
+            lines.append(
+                f'<tr><td colspan="{ncols}" style="text-align:left; font-size:11px; '
+                f'padding:4px 8px 0 8px;">{_html_escape(note_text)}</td></tr>'
+            )
         for ext_idx, (label, _) in enumerate(self.multi_se):
             lo, hi = _MULTI_SE_BRACKETS[ext_idx % len(_MULTI_SE_BRACKETS)]
             multi_note = f"{label} in {lo}…{hi}"
@@ -2136,24 +2311,25 @@ class RegtableResult:
                 lines.append(f"{label} & " + " & ".join(cells) + " \\\\")
                 # SE row — siunitx wraps the parenthesised SE in braces so the
                 # S column treats it as centred text, not an uncertainty.
-                cells2: List[str] = []
-                flat_idx = 0
-                for gi, p2 in enumerate(self.panels):
-                    for m in p2.models:
-                        if gi == pi:
-                            se_txt = _latex_escape(
-                                self._se_cell(
-                                    m,
-                                    var,
-                                    flat_idx,
-                                    fmt_override=_si_fmt if siunitx else None,
+                if self._shows_statistic:
+                    cells2: List[str] = []
+                    flat_idx = 0
+                    for gi, p2 in enumerate(self.panels):
+                        for m in p2.models:
+                            if gi == pi:
+                                se_txt = _latex_escape(
+                                    self._se_cell(
+                                        m,
+                                        var,
+                                        flat_idx,
+                                        fmt_override=_si_fmt if siunitx else None,
+                                    )
                                 )
-                            )
-                            cells2.append("{%s}" % se_txt if siunitx else se_txt)
-                        else:
-                            cells2.append("{}" if siunitx else "")
-                        flat_idx += 1
-                lines.append(" & " + " & ".join(cells2) + " \\\\")
+                                cells2.append("{%s}" % se_txt if siunitx else se_txt)
+                            else:
+                                cells2.append("{}" if siunitx else "")
+                            flat_idx += 1
+                    lines.append(" & " + " & ".join(cells2) + " \\\\")
                 # Extra SE rows (multi_se) — rejected under siunitx above.
                 base_idx = sum(len(p.models) for p in self.panels[:pi])
                 for ext_idx, (_, per_model_list) in enumerate(self.multi_se):
@@ -2224,7 +2400,7 @@ class RegtableResult:
         # Notes — collected once, then emitted either as full-width
         # \multicolumn rows inside the tabular (default) or as a
         # threeparttable \begin{tablenotes} block after \end{tabular}.
-        note_texts: List[str] = [f"{self._se_label()} in parentheses"]
+        note_texts: List[str] = self._statistic_note_lines()
         for ext_idx, (label, _) in enumerate(self.multi_se):
             lo, hi = _MULTI_SE_BRACKETS[ext_idx % len(_MULTI_SE_BRACKETS)]
             note_texts.append(f"{label} in {lo}…{hi}")
@@ -2321,16 +2497,17 @@ class RegtableResult:
                         flat_idx += 1
                 lines.append(f"| {label} |" + "|".join(f" {c} " for c in cells) + "|")
                 # SE row
-                cells2: List[str] = []
-                flat_idx = 0
-                for gi, p2 in enumerate(self.panels):
-                    for m in p2.models:
-                        if gi == pi:
-                            cells2.append(self._se_cell(m, var, flat_idx))
-                        else:
-                            cells2.append("")
-                        flat_idx += 1
-                lines.append("| |" + "|".join(f" {c} " for c in cells2) + "|")
+                if self._shows_statistic:
+                    cells2: List[str] = []
+                    flat_idx = 0
+                    for gi, p2 in enumerate(self.panels):
+                        for m in p2.models:
+                            if gi == pi:
+                                cells2.append(self._se_cell(m, var, flat_idx))
+                            else:
+                                cells2.append("")
+                            flat_idx += 1
+                    lines.append("| |" + "|".join(f" {c} " for c in cells2) + "|")
                 # Extra SE rows from multi_se
                 base_idx = sum(len(p.models) for p in self.panels[:pi])
                 for ext_idx, (_, per_model_list) in enumerate(self.multi_se):
@@ -2372,14 +2549,18 @@ class RegtableResult:
             lines.append(f"| {row_label} |" + "|".join(f" {c} " for c in cells_t) + "|")
 
         lines.append("")
-        lines.append(f"*{self._se_label()} in parentheses*")
+        lines.extend(f"*{line}*" for line in self._statistic_note_lines())
         for ext_idx, (label, _) in enumerate(self.multi_se):
             lo, hi = _MULTI_SE_BRACKETS[ext_idx % len(_MULTI_SE_BRACKETS)]
             lines.append(f"*{label} in {lo}…{hi}*")
         if self._has_any_eform():
             lines.append(f"*{self._eform_note()}*")
         if self.show_stars:
-            lines.append(f"*{self._star_note()}*")
+            # Escape the legend's asterisks: inside the italic wrapper an
+            # unescaped "***" opens bold-italic and the line renders as
+            # "**** p<0.01 ...".
+            star_note = self._star_note().replace("*", "\\*")
+            lines.append(f"*{star_note}*")
         for note in self.notes:
             lines.append(f"*{note}*")
 
@@ -2492,10 +2673,11 @@ class RegtableResult:
                     label,
                     _panel_cells(pi, lambda m, mi, off: self._coef_cell(m, var, mi)),
                 )
-                _emit(
-                    "",
-                    _panel_cells(pi, lambda m, mi, off: self._se_cell(m, var, mi)),
-                )
+                if self._shows_statistic:
+                    _emit(
+                        "",
+                        _panel_cells(pi, lambda m, mi, off: self._se_cell(m, var, mi)),
+                    )
                 # Extra SE rows (multi_se)
                 for ext_idx, (_, per_model_list) in enumerate(self.multi_se):
                     _emit(
@@ -2637,6 +2819,9 @@ class RegtableResult:
                         if m.conf_int_upper is not None
                         else None
                     ),
+                    # df of the t reference for intervals at other levels;
+                    # "z" for the normal, None when the fit did not say.
+                    "reference_df": _reference_df_json(m, term),
                 }
             models.append(
                 {
@@ -2648,6 +2833,7 @@ class RegtableResult:
                         for k, v in (getattr(m, "stats", {}) or {}).items()
                     },
                     "df_resid": self._jsonable(getattr(m, "df_resid", None)),
+                    "ci_level": 1.0 - float(getattr(m, "ci_alpha", 0.05)),
                 }
             )
 
@@ -2830,6 +3016,12 @@ class RegtableResult:
                 stats=dict(m.get("stats", {}) or {}),
                 depvar=m.get("depvar") or "",
                 df_resid=m.get("df_resid"),
+                ci_alpha=(
+                    1.0 - float(m["ci_level"])
+                    if m.get("ci_level") is not None
+                    else None
+                ),
+                ci_df=_reference_df_from_json(coefs, terms),
             )
 
         models = [_build_model(m) for m in payload.get("models", [])]
@@ -2872,6 +3064,7 @@ class RegtableResult:
     # Excel
     # ═══════════════════════════════════════════════════════════════════════
 
+    @checks_export_path("excel")
     def to_excel(self, filename: str) -> None:
         """Export table to Excel as a strict book-tab three-line table.
 
@@ -2991,6 +3184,7 @@ class RegtableResult:
     # Word (docx)
     # ═══════════════════════════════════════════════════════════════════════
 
+    @checks_export_path("word")
     def to_word(self, filename: str) -> None:
         """Export table to Word (.docx) file in AER/QJE book-tab style.
 
@@ -3074,6 +3268,7 @@ class RegtableResult:
 
         doc.save(filename)
 
+    @checks_export_path("word")
     def to_docx(self, filename: str) -> None:
         """Alias for :meth:`to_word` — mirrors Stata ``outreg2`` convention."""
         self.to_word(filename)
@@ -3144,9 +3339,113 @@ class _PanelData:
         self.models = models
 
 
+_MODEL_TERM_SERIES = (
+    "params",
+    "std_errors",
+    "tvalues",
+    "pvalues",
+    "conf_int_lower",
+    "conf_int_upper",
+    "ci_df",
+)
+
+
+def _merge_shared_labels(
+    panels: List[_PanelData],
+    multi_se: List[Tuple[str, List[Dict[str, float]]]],
+    coef_labels: Dict[str, str],
+    *,
+    keep: Optional[List[str]],
+    drop: set,
+    order: Optional[List[str]],
+) -> Dict[str, str]:
+    """Merge coefficients that render under the same label into one row.
+
+    Mirrors esttab's ``rename()``: when ``coef_labels`` (or ``coef_map``)
+    gives two coefficients the same label and no model has both, they share
+    one row. The row sits where the first of them would have been (table
+    order after ``keep`` / ``drop`` / ``order``). A model that has both
+    cannot be shown in one cell, so that is refused.
+
+    Model data are copied before renaming, so a ``_ModelData`` the caller
+    passed in is not mutated. Returns the label map, now keyed by the
+    surviving coefficient name of each merged group.
+    """
+    models = [m for p in panels for m in p.models]
+    seen: "OrderedDict[str, None]" = OrderedDict()
+    for m in models:
+        for v in m.params.index:
+            seen[str(v)] = None
+    names = list(seen)
+    if keep is not None:
+        keep_set = _match_coef_names(names, keep, "keep", warn=False)
+        names = [v for v in names if v in keep_set]
+    if drop:
+        drop_set = _match_coef_names(names, drop, "drop", warn=False)
+        names = [v for v in names if v not in drop_set]
+    if order:
+        ordered = [v for v in order if v in names]
+        names = list(dict.fromkeys(ordered + names))
+
+    groups: "OrderedDict[str, List[str]]" = OrderedDict()
+    for v in names:
+        groups.setdefault(str(coef_labels.get(v, v)), []).append(v)
+    rename: Dict[str, str] = {}
+    for label, members in groups.items():
+        if len(members) < 2:
+            continue
+        for col, m in enumerate(models, start=1):
+            present = [v for v in members if v in m.params.index]
+            if len(present) > 1:
+                raise MethodIncompatibility(
+                    f"Coefficients {present} of model ({col}) all map to the "
+                    f"label {label!r}; one row cannot hold two estimates "
+                    "of the same model.",
+                    recovery_hint=(
+                        "Give these coefficients distinct labels, or drop "
+                        "one of them with drop= (or leave it out of coef_map)."
+                    ),
+                    diagnostics={
+                        "label": label,
+                        "coefficients": present,
+                        "model": col,
+                    },
+                )
+        for v in members[1:]:
+            rename[v] = members[0]
+    if not rename:
+        return coef_labels
+
+    for panel in panels:
+        new_models: List[_ModelData] = []
+        for m in panel.models:
+            if not any(v in m.params.index for v in rename):
+                new_models.append(m)
+                continue
+            fields = {}
+            for attr in _ModelData.__slots__:
+                val = getattr(m, attr)
+                if attr in _MODEL_TERM_SERIES and isinstance(val, pd.Series):
+                    val = val.rename(index=lambda t: rename.get(str(t), t))
+                fields[attr] = val
+            new_models.append(_ModelData(**fields))
+        panel.models = new_models
+    for _, per_model in multi_se:
+        for i, entry in enumerate(per_model):
+            if any(v in entry for v in rename):
+                per_model[i] = {rename.get(k, k): val for k, val in entry.items()}
+    out = {k: v for k, v in coef_labels.items() if k not in rename}
+    for old, new in rename.items():
+        out.setdefault(new, coef_labels.get(old, old))
+    return out
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # regtable() — the main public API
 # ═══════════════════════════════════════════════════════════════════════════
+
+
+_VALID_SE_TYPES = ("se", "t", "p", "ci", "none")
 
 
 @accepts_aliases(
@@ -3213,8 +3512,11 @@ def regtable(
     ----------
     *args : model results or lists of model results
         ``EconometricResults``, ``CausalResult``, or any duck-typed object
-        with ``params`` / ``std_errors`` attributes. Pass multiple lists
-        to create a multi-panel table.
+        with ``params`` / ``std_errors`` attributes. A fitted
+        ``sp.causal_forest`` is a one-row ``ATE`` column (``cf.ate()``, the
+        forest's doubly robust estimate and its SE); ``cf.att()`` or any
+        other ``ScalarEffect`` is a row named by its estimand. Pass
+        multiple lists to create a multi-panel table.
     panel_labels : list of str, optional
         Labels for each panel (e.g., ``["Panel A: Wages", "Panel B: Hours"]``).
     coef_labels : dict, optional
@@ -3235,16 +3537,31 @@ def regtable(
     model_labels : list of str, optional
         Column header labels. Defaults to ``(1), (2), ...``.
     keep : list of str, optional
-        Only show these variables.
+        Only show these variables. Each entry is a coefficient name, or
+        else a pattern: a glob with ``*`` / ``?`` (Stata ``esttab``) or a
+        regular expression searched in the name (fixest, pyfixest and
+        maketables ``etable``). An entry that matches nothing warns.
     drop : list of str, optional
-        Hide these variables.
+        Hide these variables; entries as for ``keep``, so
+        ``drop=["fyear"]`` hides every ``C(fyear)`` term and its
+        interactions.
     order : list of str, optional
         Reorder variables.
     stats : list of str, optional
         Summary statistics. Defaults to ``["N", "R2", "adj_R2", "F"]``.
+        Also ``"ll"``, ``"aic"``, ``"bic"``, ``"rmse"``, ``"pseudo_r2"``,
+        ``"ymean"``, ``"ysd"``. For ``sp.feols`` and ``sp.fepois``
+        columns ``"rmse"``, ``"aic"`` and ``"bic"`` are the numbers of
+        fixest's ``fitstat(~ rmse + aic + bic)``, the fixed effects
+        counted as parameters. A weighted ``sp.feols`` column leaves
+        ``"aic"`` / ``"bic"`` empty.
     se_type : str, default ``"se"``
         What to show beneath coefficients: ``"se"``, ``"t"``, ``"p"``,
-        or ``"ci"`` for confidence intervals.
+        ``"ci"`` for confidence intervals, or ``"none"`` for a
+        coefficient-only table. ``"none"`` drops the statistic rows and
+        the "Standard errors in parentheses" footer; stars (unless
+        ``stars=False``), ``stats=`` rows and ``notes=`` stay.
+        ``statistic=""`` has the same effect.
     stars : bool, default True
         Append significance stars.
     star_levels : tuple, default ``(0.10, 0.05, 0.01)``
@@ -3388,10 +3705,12 @@ def regtable(
         or the legacy four-parameter spec.
     consistency_check : bool, default True
         When two or more columns are passed and their sample sizes
-        differ, emit a ``UserWarning``. Reviewer red flag — disable by
-        setting ``False`` (or annotate with ``notes=[...]``) when the
-        N-mismatch is intentional (IV first stage on a subsample,
-        RD bandwidth restriction, etc.).
+        differ, emit a ``UserWarning``. This sample-size comparison is
+        the only check it controls. When the N-mismatch is intentional
+        (IV first stage on a subsample, RD bandwidth restriction,
+        etc.), explain it with ``notes=[...]`` and set
+        ``consistency_check=False``. A note on its own documents the
+        difference for the reader but does not silence the warning.
     estimate : str, optional
         Custom format string for the **top** (coefficient) line in
         each cell. Mirrors R ``modelsummary``'s ``estimate=`` argument.
@@ -3452,11 +3771,13 @@ def regtable(
         Hansen-J / first-stage F right under the main results block.
     fixef_sizes : bool, default False
         Auto-emit "# Firm: 1,234" / "# Year: 30" rows showing the
-        number of distinct levels per fixed effect. Reads
-        ``model_info['n_fe_levels']`` from each result — currently
-        populated by ``count.py`` (Poisson/NegBin) and the pyfixest
-        adapter; other estimators silently no-op. Mirrors R fixest's
-        ``etable(..., fixef_sizes=TRUE)``.
+        number of distinct levels per fixed effect on the estimation
+        sample. Available for ``sp.feols`` / ``sp.fepois`` / ``sp.feglm``
+        fits with additive fixed effects and for the count models that
+        record ``model_info['n_fe_levels']``. A model that absorbs fixed
+        effects without recording their sizes (interacted effects such
+        as ``a^b``) is named in a warning and gets no cell. Mirrors R
+        fixest's ``etable(..., fixef_sizes=TRUE)``.
     vcov : str, optional
         Re-report the SE / t / p / CI columns under another ``vce=``
         (also accepted as ``vce=``): ``"HC1"`` / ``"robust"``, ``"HC3"``,
@@ -3540,6 +3861,18 @@ def regtable(
             f"{sorted(_VALID_OUTPUTS)}",
             recovery_hint="Choose a supported table output format.",
             diagnostics={"output": output},
+        )
+
+    if isinstance(se_type, str):
+        se_type = se_type.lower()
+    if se_type not in _VALID_SE_TYPES:
+        raise MethodIncompatibility(
+            f"se_type={se_type!r} is invalid. Must be one of: "
+            f"{list(_VALID_SE_TYPES)}",
+            recovery_hint=(
+                "Use 'se', 't', 'p', 'ci', or 'none' for a coefficient-only " "table."
+            ),
+            diagnostics={"se_type": se_type},
         )
 
     # --- Resolve numeric precision (digits= is the int-flavoured alias) ---
@@ -3752,8 +4085,11 @@ def regtable(
             warnings.warn(
                 f"Sample sizes differ across columns (range "
                 f"{min(ns):,}–{max(ns):,}). If this is intentional (e.g. "
-                f"IV first stage on a subsample), add a footnote via "
-                f"notes=[...]; otherwise re-fit on a common sample.",
+                f"IV first stage on a subsample), explain it in a footnote "
+                f"via notes=[...] and pass consistency_check=False to "
+                f"silence this warning (notes= alone does not, and "
+                f"consistency_check governs only this sample-size check); "
+                f"otherwise re-fit on a common sample.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -3806,9 +4142,9 @@ def regtable(
 
     # --- fixef_sizes: emit "# <FE>: count" rows ------------------------
     # Reads ``model_info['n_fe_levels']`` (a dict of FE-name → integer
-    # count) per model — currently populated by count.py / nbreg /
-    # ppmlhdfe; other estimators are silent no-ops. Mirrors R fixest's
-    # ``fixef_sizes = TRUE``.
+    # count) per model, or the absorbed effects a feols / fepois / feglm
+    # fit keeps; a model with fixed effects and no count is named in a
+    # warning. Mirrors R fixest's ``fixef_sizes = TRUE``.
     if fixef_sizes:
         fe_size_rows = _build_fe_size_rows(flat_results)
         for label, vals in fe_size_rows.items():
@@ -3841,6 +4177,20 @@ def regtable(
         repro_note = build_repro_note(**repro_kwargs)
         if repro_note:
             final_notes.append(repro_note)
+
+    # --- labels shared by several coefficients: one row ----------------
+    # esttab's ``rename()`` merges two coefficients that map to the same
+    # name into one row; ``coef_labels`` / ``coef_map`` used to print the
+    # label twice, each row filled in different columns.
+    if coef_labels:
+        coef_labels = _merge_shared_labels(
+            panels,
+            multi_se_norm,
+            dict(coef_labels),
+            keep=list(keep) if keep else None,
+            drop=set(drop) if drop else set(),
+            order=list(order) if order else None,
+        )
 
     result = RegtableResult(
         panels=panels,

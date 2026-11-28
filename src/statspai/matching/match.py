@@ -32,6 +32,7 @@ Cunningham, S. (2021). *Causal Inference: The Mixtape*. Yale University Press.
     [@rosenbaum1983central]
 """
 
+import math
 import operator
 import warnings
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
@@ -42,6 +43,7 @@ from scipy import stats
 from scipy.spatial.distance import cdist
 
 from .._input_validation import check_columns
+from ..core._covariates import expands_categorical_covariates as _expands_categorical
 from ..core.results import CausalResult
 from ..exceptions import DataInsufficient, MethodIncompatibility, StatsPAIError
 from . import _metric_tree
@@ -219,6 +221,7 @@ def _kernel_weight(u: np.ndarray, kernel: str) -> np.ndarray:
 # ======================================================================
 
 
+@_expands_categorical("covariates")
 def match(
     data: pd.DataFrame,
     y: str,
@@ -488,8 +491,21 @@ def match(
         matching with a fixed number of matches; requesting it there warns.
         ``'auto'`` (the default) resolves to ``'abadie_imbens'`` for
         nearest-neighbour matching, ``'psmatch2'`` for kernel / radius, and
-        ``'bootstrap'`` for ``'llr'`` -- in each case the estimator measured
-        to be correctly sized for that matching scheme.
+        ``'bootstrap'`` for ``'llr'``. For kernel and radius matching the
+        ``'psmatch2'`` default is the number Stata reports, not a sized
+        one: in a design where the covariates explain half of the outcome
+        variance it averaged 1.5 times the sampling standard deviation
+        (95% intervals covered 99.6%), while ``se_method='bootstrap'`` was
+        within 4% (``tests/reliability/se_screen/causal/matching.py``).
+
+        Every analytic option takes the propensity score as given. A score
+        estimated on the same sample balances the covariates better than
+        the true one, so these standard errors are conservative for
+        score-based matching, stratification and full matching (1.2 to 1.5
+        times the sampling standard deviation in the same design; in band
+        when the true score is supplied through ``pscore=``).
+        ``'abadie_imbens_2016'`` and ``'bootstrap'`` account for the
+        estimation of the score.
 
         With ``estimand='ATE'`` (nearest-neighbour matching) the options
         are the ATE counterparts, all symmetric in the two arms:
@@ -512,10 +528,13 @@ def match(
         above. ``'psmatch2'`` is defined for the ATT only.
 
         ``method='stratify'`` and ``method='cem'`` accept ``'auto'`` (the
-        within-cell variance, recorded as ``'analytic'``) and
-        ``'bootstrap'``; ``distance='exact'`` accepts ``'auto'`` / ``'ai'``
-        (the matched-pair SE) and ``'bootstrap'``. Other values are
-        refused there rather than ignored.
+        within-cell variance, recorded as ``'analytic'``; for the CEM ATT
+        each arm's variance is pooled over the cells, and through 1.43.1
+        it was taken around the arm's overall mean, which made the
+        standard error about 1.4 times too large when the cells predict
+        the outcome) and ``'bootstrap'``; ``distance='exact'`` accepts
+        ``'auto'`` / ``'ai'`` (the matched-pair SE) and ``'bootstrap'``.
+        Other values are refused there rather than ignored.
 
         A standard error that cannot be estimated (a single matched unit,
         a stratum with one unit in an arm) is ``NaN``, with ``NaN`` p-value
@@ -850,7 +869,11 @@ class _LazyDistance:
     _CELLS = 1 << 24
 
     def __init__(
-        self, compute: Any, shape: Tuple[int, int], points: Any = None
+        self,
+        compute: Any,
+        shape: Tuple[int, int],
+        points: Any = None,
+        cache_rows: Optional[int] = None,
     ) -> None:
         self._compute = compute
         self.shape = shape
@@ -858,14 +881,18 @@ class _LazyDistance:
         #: (:mod:`._metric_tree`); returns ``None`` where it does not apply.
         self.points = points
         self._BLOCK = max(1, min(2048, self._CELLS // max(shape[1], 1)))
+        #: Rows computed per ``dist[i]`` miss. Rows read in sequence share a
+        #: block; rows read in an arbitrary order (matching without
+        #: replacement) are computed one at a time (``cache_rows=1``).
+        self._CACHE = self._BLOCK if cache_rows is None else max(1, int(cache_rows))
         self._start = -1
         self._rows: Optional[np.ndarray] = None
 
     def __getitem__(self, i: int) -> np.ndarray:
         i = int(i)
         if self._rows is None or not (self._start <= i < self._start + len(self._rows)):
-            self._start = (i // self._BLOCK) * self._BLOCK
-            stop = min(self._start + self._BLOCK, self.shape[0])
+            self._start = (i // self._CACHE) * self._CACHE
+            stop = min(self._start + self._CACHE, self.shape[0])
             self._rows = self._compute(np.arange(self._start, stop))
         row: np.ndarray = self._rows[i - self._start]
         return row
@@ -957,6 +984,13 @@ def _mahalanobis_inverse(cov: np.ndarray) -> np.ndarray:
         (corr + corr.T) / 2.0, rcond=_MAHALANOBIS_RANK_TOL, hermitian=True
     )
     return np.asarray(pinv / np.outer(scale, scale), dtype=float)
+
+
+#: The denominator of every SMD ``sp.match`` reports, before and after
+#: matching: ``sqrt((s_t^2 + s_c^2) / 2)`` with the two arms' sample
+#: variances taken in the raw (unmatched, unweighted) estimation sample.
+#: ``cobalt::bal.tab(s.d.denom = "pooled")`` standardizes the same way.
+_SMD_DENOMINATOR = "pooled SD of the two arms in the raw sample"
 
 
 def _standardized_difference(mean_t: float, mean_c: float, sd_pool: float) -> float:
@@ -1309,7 +1343,10 @@ class MatchEstimator:
         treat_vals = self.data[self.treat].dropna().unique()
         if not set(treat_vals).issubset({0, 1, 0.0, 1.0}):
             raise MethodIncompatibility(
-                f"Treatment must be binary (0/1), got values: {treat_vals}",
+                "Treatment must be binary (0/1), got "
+                f"{len(treat_vals)} distinct values: "
+                + ", ".join(map(str, list(treat_vals[:5])))
+                + (", ..." if len(treat_vals) > 5 else ""),
                 recovery_hint=(
                     "Matching assumes a binary treatment. For multi-valued "
                     "treatments use sp.multi_treatment; for continuous use "
@@ -2127,7 +2164,9 @@ class MatchEstimator:
         # (age -1.20, re75 -2.17 on nsw_dw) as the balance after matching.
         if isinstance(balance, pd.DataFrame):
             balance.attrs["stage"] = "before matching"
+            balance.attrs["smd_denominator"] = _SMD_DENOMINATOR
             result.model_info["balance_before"] = balance
+            result.model_info["smd_denominator"] = _SMD_DENOMINATOR
             covs = balance[balance["variable"] != "propensity_score"]
             if len(covs):
                 result.model_info["max_abs_smd_before"] = float(covs["smd"].abs().max())
@@ -2620,7 +2659,31 @@ class MatchEstimator:
 
         arr = np.asarray(estimates, dtype=float)
         info["bootstrap_bias"] = float(np.mean(arr)) - float(self._point_estimate)
-        return float(np.std(arr, ddof=1)), info
+        sd = float(np.std(arr, ddof=1))
+        # A scale that a few wild replications cannot move: the
+        # interquartile range over its value for a normal distribution.
+        q25, q75 = np.percentile(arr, [25.0, 75.0])
+        robust = float((q75 - q25) / 1.3489795003921634)
+        info["bootstrap_se_iqr"] = robust
+        if len(arr) >= 20 and robust > 0 and sd > 2.0 * robust:
+            # Local linear weights are unbounded when a treated unit has few
+            # distinct controls inside the bandwidth, and resampling makes
+            # that more likely; one such replication can dominate the
+            # standard deviation.
+            info["bootstrap_heavy_tails"] = True
+            warnings.warn(
+                f"sp.match: the bootstrap distribution has heavy tails: its "
+                f"standard deviation ({sd:.4g}) is more than twice the scale "
+                f"its interquartile range implies ({robust:.4g}), so a few "
+                "replications dominate the reported standard error. For "
+                "method='llr' this usually means the bandwidth leaves some "
+                "treated units with too few controls; try a larger bwidth. "
+                "The interquartile scale is in "
+                "model_info['bootstrap_se_iqr'].",
+                UserWarning,
+                stacklevel=3,
+            )
+        return sd, info
 
     def _resolve_se_method(self) -> str:
         """Resolve ``se_method='auto'`` to a concrete estimator.
@@ -2832,10 +2895,16 @@ class MatchEstimator:
         With-replacement matching reads the matrix one target row at a time,
         so for it the rows are computed lazily in blocks (same ``cdist``
         call, bit-identical values): the full ``n_treated x n_control``
-        matrix was ~0.8 GB at n = 20,000 and grows quadratically. Without
-        replacement the processing order needs every row, so the matrix is
-        built in full as before.
+        matrix was ~0.8 GB at n = 20,000 and grows quadratically.
+
+        Without replacement the rows are read in the processing order, one
+        target at a time, so they are computed one at a time as well (the
+        ``'smallest_min_dist'`` order takes its row minima from blocks
+        first). Only the dynamic orders (``'closest'`` / ``'farthest'``),
+        which re-read every remaining row at every step, still build the
+        matrix in full.
         """
+        lazy_rows = not self.replace and self.m_order not in ("closest", "farthest")
         if self._pairs is not None and self.method == "nearest":
             pairs = self._pairs
 
@@ -2850,6 +2919,9 @@ class MatchEstimator:
             if self.replace:
                 # no ``points``: the k-d tree does not see the constraints
                 return _LazyDistance(block, (len(idx_from), len(idx_to)))
+            if lazy_rows:
+                return _LazyDistance(block, (len(idx_from), len(idx_to)), cache_rows=1)
+            self._warn_dense_distance(len(idx_from), len(idx_to))
             return block(np.arange(len(idx_from)))
         if self.replace and self.method not in ("kernel", "radius", "llr"):
             return _LazyDistance(
@@ -2857,7 +2929,34 @@ class MatchEstimator:
                 (len(idx_from), len(idx_to)),
                 points=lambda: self._metric_points(X, idx_from, idx_to),
             )
+        if lazy_rows and self.method == "nearest":
+            return _LazyDistance(
+                lambda rows: self._distance_block(X, idx_from[rows], idx_to, pscore),
+                (len(idx_from), len(idx_to)),
+                cache_rows=1,
+            )
+        if not self.replace:
+            self._warn_dense_distance(len(idx_from), len(idx_to))
         return self._distance_block(X, idx_from, idx_to, pscore)
+
+    #: Size of a dense distance matrix (bytes) from which it is announced.
+    _DENSE_WARN_BYTES = 1 << 30
+
+    def _warn_dense_distance(self, n_from: int, n_to: int) -> None:
+        """Say how large the full distance matrix is before allocating it."""
+        nbytes = 8 * int(n_from) * int(n_to)
+        if nbytes < self._DENSE_WARN_BYTES:
+            return
+        warnings.warn(
+            f"sp.match(replace=False, m_order={self.m_order!r}) builds the "
+            f"full {n_from:,} x {n_to:,} distance matrix "
+            f"({nbytes / 2**30:.1f} GiB) and rescans it at every step. The "
+            "static orders ('largest', 'smallest', 'data', "
+            "'smallest_min_dist') match in memory proportional to the "
+            "sample size.",
+            UserWarning,
+            stacklevel=5,
+        )
 
     def _mahvars_block(self, idx_from: np.ndarray, idx_to: np.ndarray) -> np.ndarray:
         """Mahalanobis distances on ``mahvars`` (pooled within-arm covariance)."""
@@ -3192,6 +3291,10 @@ class MatchEstimator:
         weights_c = []
         # per matched cell: (size, difference in means, variance of it)
         cells: List[Tuple[int, float, float]] = []
+        # per matched cell: (treated count, control count), and each arm's
+        # sum of squared deviations from its own cell mean
+        cell_counts: List[Tuple[int, int]] = []
+        ss_within = {1: 0.0, 0: 0.0}
 
         for s in np.unique(strata):
             in_s = strata == s
@@ -3202,6 +3305,9 @@ class MatchEstimator:
                 matched_c.extend(c_in.tolist())
                 w = len(t_in) / len(c_in)
                 weights_c.extend([w] * len(c_in))
+                cell_counts.append((len(t_in), len(c_in)))
+                ss_within[1] += float(np.sum((Y[t_in] - Y[t_in].mean()) ** 2))
+                ss_within[0] += float(np.sum((Y[c_in] - Y[c_in].mean()) ** 2))
                 if self.estimand == "ATE":
                     vt = (
                         np.var(Y[t_in], ddof=1) / len(t_in) if len(t_in) > 1 else np.nan
@@ -3228,16 +3334,34 @@ class MatchEstimator:
 
         att = float(np.mean(Y_t) - np.average(Y_c, weights=w_c))
 
-        var_t = np.var(Y_t, ddof=1) / len(Y_t) if len(Y_t) > 1 else 0
-        var_c = (
-            (
-                np.average((Y_c - np.average(Y_c, weights=w_c)) ** 2, weights=w_c)
-                / len(Y_c)
+        # Within-cell variance. The ATT is sum_s (n_ts / N_t) (mean_ts -
+        # mean_cs) over the matched cells, so its variance is
+        #   sum_s (n_ts / N_t)^2 (sigma_t^2 / n_ts + sigma_c^2 / n_cs),
+        # with each arm's outcome variance pooled over the cells (the
+        # residual variance of a regression on cell indicators): a fine
+        # coarsening leaves many cells with one unit of an arm, where a
+        # cell's own variance is not estimable. Through 1.43.1 the two
+        # variances were taken around the arms' overall means, which adds
+        # the outcome variation between cells -- the variation exact
+        # matching on the cells removes from the estimate.
+        n_t_cells = np.array([c[0] for c in cell_counts], dtype=float)
+        n_c_cells = np.array([c[1] for c in cell_counts], dtype=float)
+        df_t = n_t_cells.sum() - len(cell_counts)
+        df_c = n_c_cells.sum() - len(cell_counts)
+        if df_t > 0 and df_c > 0:
+            sig_t = ss_within[1] / df_t
+            sig_c = ss_within[0] / df_c
+            share_t = n_t_cells / n_t_cells.sum()
+            se = float(
+                np.sqrt(np.sum(share_t**2 * (sig_t / n_t_cells + sig_c / n_c_cells)))
             )
-            if len(Y_c) > 1
-            else 0
-        )
-        se = float(np.sqrt(var_t + var_c))
+        else:
+            se = float("nan")
+            self._se_undefined = (
+                "every matched cell holds a single treated or a single "
+                "control unit, so the outcome variance within cells cannot "
+                "be estimated; use coarser bins or se_method='bootstrap'"
+            )
 
         if self.estimand == "ATE":
             # The ATT above weights a cell by its number of treated units.
@@ -3697,7 +3821,14 @@ class MatchEstimator:
         if mo == "data":
             return np.argsort(target_order, kind="stable")
         if mo == "smallest_min_dist":
-            return np.lexsort((target_order, np.min(dist, axis=1)))
+            if isinstance(dist, _LazyDistance):
+                parts = [np.min(b, axis=1) for b in dist.blocks() if b.shape[1]]
+                row_min = (
+                    np.concatenate(parts) if parts else np.full(dist.shape[0], np.inf)
+                )
+            else:
+                row_min = np.min(dist, axis=1)
+            return np.lexsort((target_order, row_min))
         if mo in ("smallest", "largest"):
             if pscore_target is None:
                 raise MethodIncompatibility(
@@ -3769,6 +3900,23 @@ class MatchEstimator:
         # so (see the `m_order` documentation on `sp.match`). The order is
         # a user choice, not an implementation detail.
         if not self.replace:
+            if (
+                self.distance == "propensity"
+                and self._pairs is None
+                and self.m_order not in ("closest", "farthest")
+                and pscore_target is not None
+                and pscore_pool is not None
+                and dist.shape[1] > 0
+                and bool(np.all(np.isfinite(pscore_target)))
+                and bool(np.all(np.isfinite(pscore_pool)))
+            ):
+                return self._nn_match_noreplace_score(
+                    np.asarray(pscore_target, dtype=float),
+                    np.asarray(pscore_pool, dtype=float),
+                    caliper,
+                    np.asarray(target_order, dtype=float),
+                    np.asarray(pool_order, dtype=float),
+                )
             used = np.zeros(dist.shape[1], dtype=bool)
             static_order = self._target_processing_order(
                 dist, target_order, pscore_target
@@ -3827,6 +3975,109 @@ class MatchEstimator:
         return self._nn_match_replace(
             dist, caliper, pool_order, pscore_target, pscore_pool
         )
+
+    def _nn_match_noreplace_score(
+        self,
+        target: np.ndarray,
+        pool: np.ndarray,
+        caliper: Optional[float],
+        target_order: np.ndarray,
+        pool_order: np.ndarray,
+    ) -> Tuple[List[np.ndarray], List[np.ndarray]]:
+        """Greedy matching without replacement on a scalar score.
+
+        The same rule as the row loop of :meth:`_nn_match_from_dist` (each
+        target, in the ``m_order`` order, takes its ``n_matches`` nearest
+        unused pool units inside the caliper, ties by pool order), found on
+        the sorted pool instead of a distance row. Distance is monotone in
+        the score gap, so a target's nearest unused units are the first
+        unused ones on either side of its place in the sorted pool; each
+        side is walked through ``n_matches`` units and on through any unit
+        at the same distance as the last, which is every unit the
+        (distance, pool order) sort can select. Used units are skipped
+        with path-compressed pointers, so the search needs memory
+        proportional to the sample, not ``n_target x n_pool`` distances.
+        """
+        n_target, n_pool = len(target), len(pool)
+        k_max = int(self.n_matches)
+        order = np.lexsort((pool_order, pool))
+        ps_arr = pool[order]
+        pos_all = np.searchsorted(ps_arr, target, side="left")
+
+        mo = self.m_order
+        if mo == "data":
+            proc = np.argsort(target_order, kind="stable")
+        elif mo == "smallest_min_dist":
+            left = _score_distance(target, ps_arr[np.clip(pos_all - 1, 0, n_pool - 1)])
+            left[pos_all == 0] = np.inf
+            right = _score_distance(target, ps_arr[np.clip(pos_all, 0, n_pool - 1)])
+            right[pos_all == n_pool] = np.inf
+            proc = np.lexsort((target_order, np.minimum(left, right)))
+        else:  # 'smallest' / 'largest'
+            key = target if mo == "smallest" else -target
+            proc = np.lexsort((target_order, key))
+
+        ps = ps_arr.tolist()
+        rank = pool_order[order].tolist()
+        col = order.tolist()
+        tgt = target.tolist()
+        pos_list = pos_all.tolist()
+        cal = None if caliper is None else float(caliper)
+        # nxt[j]: first unused sorted position >= j (n_pool: none);
+        # prv[j + 1] - 1: last unused sorted position <= j (-1: none).
+        nxt = list(range(n_pool + 1))
+        prv = list(range(n_pool + 1))
+        sqrt = math.sqrt
+
+        def _next(j: int) -> int:
+            r = j
+            while nxt[r] != r:
+                r = nxt[r]
+            while nxt[j] != r:
+                nxt[j], j = r, nxt[j]
+            return r
+
+        def _prev(j: int) -> int:
+            j += 1
+            r = j
+            while prv[r] != r:
+                r = prv[r]
+            while prv[j] != r:
+                prv[j], j = r, prv[j]
+            return r - 1
+
+        matches: List[np.ndarray] = [np.array([], dtype=int) for _ in range(n_target)]
+        weights: List[np.ndarray] = [np.array([], dtype=float) for _ in range(n_target)]
+        for i in proc.tolist():
+            p = tgt[i]
+            cand: List[Tuple[float, float, int, int]] = []
+            for step in (1, -1):
+                j = _next(pos_list[i]) if step == 1 else _prev(pos_list[i] - 1)
+                taken = 0
+                d_last = 0.0
+                while 0 <= j < n_pool:
+                    gap = p - ps[j]
+                    # as `_score_distance` forms it: a product, then a root
+                    d = sqrt(gap * gap)
+                    if cal is not None and d > cal:
+                        break
+                    if taken >= k_max and d > d_last:
+                        break
+                    cand.append((d, rank[j], col[j], j))
+                    taken += 1
+                    if taken <= k_max:
+                        d_last = d
+                    j = _next(j + 1) if step == 1 else _prev(j - 1)
+            if not cand:
+                continue
+            cand.sort()
+            chosen = cand[:k_max]
+            for _, _, _, j in chosen:
+                nxt[j] = j + 1
+                prv[j + 1] = j
+            matches[i] = np.array([c[2] for c in chosen], dtype=int)
+            weights[i] = np.ones(len(chosen), dtype=float) / len(chosen)
+        return matches, weights
 
     def _nn_match_row(
         self, d: np.ndarray, caliper: Optional[float], pool_order: np.ndarray
@@ -4390,8 +4641,11 @@ def _matched_balance(
     Means are weighted by the matched-frame weights (``_weight``: how often
     a control is used, or the kernel / stratum weight). The denominator is
     the pooled standard deviation of the *raw* sample, the one the
-    before-matching table uses, so the two tables are comparable (the
-    MatchIt / cobalt convention).
+    before-matching table uses, so the two tables are comparable
+    (``cobalt::bal.tab(s.d.denom = "pooled")``; cobalt's own default for
+    an ATT is the treated group's standard deviation, which is what
+    ``sp.bal_tab(estimand='ATT')`` uses). The convention is recorded in
+    ``attrs['smd_denominator']``.
     """
     if not {"_weight", "_treated"} <= set(matched.columns):
         return None
@@ -4424,6 +4678,7 @@ def _matched_balance(
         return None
     out = pd.DataFrame(rows)
     out.attrs["stage"] = "after matching"
+    out.attrs["smd_denominator"] = _SMD_DENOMINATOR
     return out
 
 

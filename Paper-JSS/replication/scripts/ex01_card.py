@@ -3,7 +3,7 @@ StatsPAI JSS replication script -- Section 4.1 worked example.
 
 Card (1995) returns to schooling. Runs OLS, 2SLS (nearc4 instrument),
 DML (partially-linear regression), and a causal forest on the
-calibrated replica `sp.datasets.card_1995()`.
+public extract `sp.datasets.card_1995()` (wooldridge::card).
 
 Run with:
     python ex01_card.py            # writes results/ex01_card.json + .tex
@@ -34,7 +34,7 @@ TABLES_DIR = HERE.parent / "tables"
 def run() -> dict:
     df = sp.datasets.card_1995()
     out: dict = {
-        "dataset": "sp.datasets.card_1995() (calibrated replica)",
+        "dataset": "sp.datasets.card_1995() (public extract, wooldridge::card)",
         "n": int(len(df)),
     }
 

@@ -206,9 +206,7 @@ WORKFLOW_TOOL_SPECS: List[Dict[str, Any]] = [
         "name": "honest_did_from_result",
         "description": (
             "Rambachan-Roth (2023) honest CIs on a fitted DID / "
-            "event-study result. Auto-extracts betas + sigma + "
-            "pre/post-period counts from the result; the LLM never "
-            "ferries arrays."
+            "event-study result; betas and sigma are read off the result."
         ),
         "input_schema": {
             "type": "object",
@@ -221,11 +219,7 @@ WORKFLOW_TOOL_SPECS: List[Dict[str, Any]] = [
                     "type": "string",
                     "enum": ["SD", "RM"],
                     "default": "SD",
-                    "description": (
-                        "SD = smoothness deviation "
-                        "(Rambachan-Roth default); "
-                        "RM = relative magnitude."
-                    ),
+                    "description": "SD smoothness; RM relative magnitude.",
                 },
                 "e": {
                     "type": "integer",
@@ -234,8 +228,9 @@ WORKFLOW_TOOL_SPECS: List[Dict[str, Any]] = [
                 },
                 "m_bar": {
                     "type": "number",
-                    "description": "Bound on deviation magnitude (optional).",
+                    "description": "Deviation bound M (optional).",
                 },
+                "alpha": {"type": "number", "description": "0.05 = 95% CI."},
             },
             "required": ["result_id"],
         },
@@ -272,11 +267,9 @@ WORKFLOW_TOOL_SPECS: List[Dict[str, Any]] = [
     {
         "name": "preflight",
         "description": (
-            "Run pre-fit identification checks for a chosen method on a "
-            "DataFrame. Verdict in {PASS, WARN, FAIL}. ALWAYS call this "
-            "before fitting on an unfamiliar dataset to surface design "
-            "problems (overlap, cohort sizes, IV first-stage F, "
-            "running-variable density at the cutoff)."
+            "Pre-fit identification checks for a method; verdict PASS, "
+            "WARN or FAIL. Call before fitting unfamiliar data: overlap, "
+            "cohort sizes, IV first-stage F, RD density at the cutoff."
         ),
         "input_schema": {
             "type": "object",
@@ -295,6 +288,8 @@ WORKFLOW_TOOL_SPECS: List[Dict[str, Any]] = [
                 "cohort": {"type": "string"},
                 "running_var": {"type": "string"},
                 "instrument": {"type": "string"},
+                "instruments": {"type": "array", "items": {"type": "string"}},
+                "formula": {"type": "string"},
                 "covariates": {
                     "type": "array",
                     "items": {"type": "string"},
@@ -409,9 +404,9 @@ WORKFLOW_TOOL_SPECS: List[Dict[str, Any]] = [
                 "kind": {
                     "type": "string",
                     "description": (
-                        "Override the auto-detected plot kind. "
-                        "Common values: 'event_study', 'rdplot', "
-                        "'synth_gap', 'love_plot', 'coef_plot'."
+                        "Plot kind, e.g. 'event_study', 'rdplot', "
+                        "'synth_gap', 'love_plot', 'coef_plot'; the "
+                        "reply lists valid_kinds for the result."
                     ),
                 },
                 "figsize": {
@@ -431,11 +426,11 @@ WORKFLOW_TOOL_SPECS: List[Dict[str, Any]] = [
     {
         "name": "bibtex",
         "description": (
-            "Return verified BibTeX entries from paper.bib (StatsPAI's "
-            "single source of truth for citations). Pass one or more "
-            "bib keys (e.g. 'callaway2021difference'). NEVER invent "
-            "citations — call this tool instead. Unknown keys return "
-            "an empty entry plus a list of close matches."
+            "Verified BibTeX entries from paper.bib, the only source "
+            "for citations: NEVER invent one. Pass bib keys, or a "
+            "result's citation_key (an estimator name), which resolves "
+            "to that estimator's verified keys. Unknown keys return an "
+            "empty entry and close matches."
         ),
         "input_schema": {
             "type": "object",
@@ -681,8 +676,9 @@ WORKFLOW_TOOL_SPECS: List[Dict[str, Any]] = [
             "{columns}, drop {columns}, rename {mapping}, dropna "
             "{columns?}, fillna {value | mapping}, assign {column, expr} "
             "(DataFrame.eval), sort {by, ascending?}, sample {n, seed?}, "
-            "winsor {columns?, cuts?=[1,99]} (replaces in place), "
-            "wide_to_long {stubnames, i, j, sep?}, long_to_wide {index, "
+            "winsor {columns?, cuts?=[1,99], by?, trim?, method?, "
+            "include_infinite?} (in place), wide_to_long {stubnames, i, j, "
+            "sep?, suffix?}, long_to_wide {index, "
             "columns, values}, mice {columns?, m?} (single completed "
             "dataset), function {name, arguments?} (any sp.<name> taking "
             "data= and returning a DataFrame). query / assign expressions "
@@ -754,6 +750,67 @@ WORKFLOW_TOOL_SPECS: List[Dict[str, Any]] = [
 WORKFLOW_TOOL_NAMES = frozenset(t["name"] for t in WORKFLOW_TOOL_SPECS)
 
 
+#: Workflow tools whose implementation reads a fixed set of argument keys
+#: (their schema properties plus the spellings below). Any other key is
+#: refused rather than ignored: ``honest_did_from_result(alpha=0.1)`` used
+#: to return the 95% interval. Tools that forward their arguments to a
+#: library function (preflight, detect_design, cross_validate,
+#: call_function, load_data) are left to that function's own signature.
+_FIXED_ARGUMENT_TOOLS: Dict[str, frozenset] = {
+    "audit_result": frozenset(),
+    "audit": frozenset(),
+    "brief_result": frozenset(),
+    "brief": frozenset(),
+    "interpret_result": frozenset(),
+    "sensitivity_from_result": frozenset({"treatment"}),
+    "vcov_from_result": frozenset(),
+    "honest_did_from_result": frozenset(),
+    "plot_from_result": frozenset(),
+    "from_stata": frozenset({"line"}),
+    "from_r": frozenset({"line"}),
+    "bibtex": frozenset(),
+    "search_functions": frozenset(),
+    "describe_function": frozenset(),
+    "route_estimator": frozenset(),
+    "describe_data": frozenset(),
+    "transform_data": frozenset(),
+}
+
+
+def refuse_unknown_arguments(
+    name: str,
+    arguments: Dict[str, Any],
+    specs: List[Dict[str, Any]],
+    extra: Optional[Dict[str, frozenset]] = None,
+) -> Optional[Dict[str, Any]]:
+    """``unknown_argument`` error for keys a fixed-argument tool ignores.
+
+    Returns ``None`` when every key is one the tool reads. Keys starting
+    with ``_`` (server-internal) and the server-handled arguments are
+    always accepted.
+    """
+    table = _FIXED_ARGUMENT_TOOLS if extra is None else extra
+    if name not in table:
+        return None
+    spec = next((t for t in specs if t["name"] == name), None)
+    if spec is None:
+        return None
+    from .tools._dispatch import _SERVER_HANDLED_ARGS, unknown_argument_error
+
+    accepted = set(spec.get("input_schema", {}).get("properties", {}))
+    accepted |= set(table[name]) | {"result_id"}
+    unknown = sorted(
+        str(k)
+        for k in arguments
+        if k not in accepted
+        and k not in _SERVER_HANDLED_ARGS
+        and not str(k).startswith("_")
+    )
+    if not unknown:
+        return None
+    return unknown_argument_error(name, unknown, accepted, arguments=arguments)
+
+
 def workflow_tool_manifest() -> List[Dict[str, Any]]:
     """Return manifest entries for every workflow tool."""
     return [dict(t) for t in WORKFLOW_TOOL_SPECS]
@@ -795,6 +852,10 @@ def execute_workflow_tool(
     """
     rid_arg = arguments.get("result_id") or result_id
 
+    refused = refuse_unknown_arguments(name, arguments, WORKFLOW_TOOL_SPECS)
+    if refused is not None:
+        return refused
+
     if name == "bibtex":
         return _tool_bibtex(arguments)
 
@@ -826,7 +887,7 @@ def execute_workflow_tool(
         )
 
     if name == "plot_from_result":
-        return _tool_plot_from_result(rid_arg, arguments)
+        return _tool_plot_from_result(rid_arg, arguments, data)
 
     if name == "from_stata":
         return _tool_from_stata(arguments)
@@ -954,8 +1015,14 @@ def _tool_audit(rid: Optional[str], *, detail: str) -> Dict[str, Any]:
     audit_fn = getattr(sp, "audit", None)
     if audit_fn is None:
         return {"error": "sp.audit is not available in this build"}
+    from ._followup_evidence import checks_run
+
+    # Checks this session already ran on the fit (honest_did_from_result,
+    # rdplacebo, ...): the audit reads only the result object, so without
+    # them it lists a check as missing after the agent has run it.
+    ran = checks_run(rid)
     try:
-        report = audit_fn(obj)
+        report = audit_fn(obj, evidence=ran) if ran else audit_fn(obj)
     except Exception as e:
         from .remediation import remediate
 
@@ -1095,17 +1162,36 @@ def _deterministic_interpretation(obj: Any, summary: Dict[str, Any]) -> str:
     method = fields.get("method")
     if method:
         parts.append(f"Method: {method}.")
+
+    def _first(*keys: str) -> Any:
+        # Results serialise as se / pvalue / ci; the legacy field-by-field
+        # serializer as std_error / p_value / conf_low. Read both: reading
+        # only the legacy names left SE, CI and p out of the text.
+        for key in keys:
+            if fields.get(key) is not None:
+                return fields[key]
+        return None
+
     est = fields.get("estimate")
-    se = fields.get("std_error")
+    se = _first("std_error", "se")
     if est is not None:
         sentence = f"Point estimate: {est:.4g}"
         if se is not None:
             sentence += f" (standard error {se:.4g})"
         parts.append(sentence + ".")
     lo, hi = fields.get("conf_low"), fields.get("conf_high")
+    ci = fields.get("ci")
+    if (lo is None or hi is None) and isinstance(ci, (list, tuple)) and len(ci) == 2:
+        lo, hi = ci
     if lo is not None and hi is not None:
-        parts.append(f"95% confidence interval: [{lo:.4g}, {hi:.4g}].")
-    p = fields.get("p_value")
+        alpha = fields.get("alpha")
+        level = (
+            100.0 * (1.0 - float(alpha))
+            if isinstance(alpha, (int, float)) and 0 < alpha < 1
+            else 95.0
+        )
+        parts.append(f"{level:g}% confidence interval: [{lo:.4g}, {hi:.4g}].")
+    p = _first("p_value", "pvalue")
     if p is not None:
         parts.append(f"p-value: {p:.4g}.")
     if not parts:
@@ -1483,6 +1569,8 @@ def _tool_honest_did_from_result(
     call_kwargs: Dict[str, Any] = {"e": event_time, "method": method}
     if m_grid is not None:
         call_kwargs["m_grid"] = m_grid
+    if arguments.get("alpha") is not None:
+        call_kwargs["alpha"] = float(arguments["alpha"])
     try:
         result = fn(event_result, **call_kwargs)
     except Exception as exc:
@@ -1537,12 +1625,16 @@ def _tool_honest_did_from_result(
             "restriction": method,
             "event_time": event_time,
             "rows": result.to_dict(orient="records"),
+            # None when no M on the grid rejects zero: 0.0 used to read as
+            # "robust up to M = 0" even when M = 0 was never evaluated.
             "max_rejecting_M": (
                 float(result.loc[result["rejects_zero"], "M"].max())
                 if "rejects_zero" in result and bool(result["rejects_zero"].any())
-                else 0.0
+                else None
             ),
         }
+        if "alpha" in call_kwargs:
+            out["alpha"] = call_kwargs["alpha"]
     else:
         from .tools import _default_serializer
 
@@ -1555,7 +1647,7 @@ def _tool_honest_did_from_result(
         new_rid = RESULT_CACHE.put(
             result,
             tool="honest_did_from_result",
-            arguments={"source": rid, "method": method, "e": event_time},
+            arguments={"source": rid, "method": method, "e": event_time, **call_kwargs},
         )
         out["result_id"] = new_rid
         out["result_uri"] = f"statspai://result/{new_rid}"
@@ -1989,20 +2081,263 @@ def _coerce_to_fig(ret: Any) -> Any:
     return plt.gcf() if plt.get_fignums() else None
 
 
+#: Other spellings of a plot kind (``CausalResult.plot(type=...)`` names).
+_PLOT_KIND_ALIASES: Dict[str, str] = {
+    "coefplot": "coef_plot",
+    "coef": "coef_plot",
+    "gap": "synth_gap",
+    "trajectory": "synth_path",
+    "path": "synth_path",
+    "synth_trajectory": "synth_path",
+    "both": "synth",
+    "weights": "synth_weights",
+    "balance": "love_plot",
+    "balanceplot": "love_plot",
+    "density": "rddensity",
+    "rd_plot": "rdplot",
+    "eventstudy": "event_study",
+}
+
+#: plot kind -> ``result.plot(type=...)`` value.
+_PLOT_TYPE_BY_KIND: Dict[str, str] = {
+    "coef_plot": "coefplot",
+    "fitted": "fitted",
+    "event_study": "event_study",
+    "synth": "both",
+    "synth_gap": "gap",
+    "synth_path": "trajectory",
+    "synth_weights": "weights",
+    "love_plot": "balance",
+    "rddensity": "density",
+    "impact": "all",
+    "cate_plot": "cate",
+}
+
+
+def _plot_kinds(obj: Any) -> List[str]:
+    """The plot kinds this result can draw, the default first.
+
+    Read from what the result holds, not from its class name: an RD fit
+    can draw ``rdplot`` (binned scatter, needs the dataset) and
+    ``coef_plot``; a synthetic-control fit its paths, gap and weights; a
+    regression its coefficients or fitted values. A kind outside this
+    list is refused, where it used to be echoed back over an unrelated
+    picture.
+    """
+    from ..core.next_steps import _detect_family
+
+    mi = getattr(obj, "model_info", None)
+    mi = mi if isinstance(mi, dict) else {}
+    method = str(getattr(obj, "method", "") or "")
+    kinds: List[str] = []
+    is_causal = callable(getattr(obj, "_is_synth_result", None))
+    if is_causal:
+        if obj._is_density_test():
+            return ["rddensity"]
+        detail = getattr(obj, "detail", None)
+        if "event_study" in mi:
+            kinds.append("event_study")
+        if obj._is_synth_result():
+            kinds += ["synth", "synth_gap", "synth_path", "synth_weights"]
+        elif "causal impact" in method.lower() or "intervention_time" in mi:
+            kinds.append("impact")
+        if detail is not None and "smd" in getattr(detail, "columns", []):
+            kinds.append("love_plot")
+        if mi.get("neural_causal"):
+            kinds.append("cate_plot")
+        if _detect_family(method.lower()) == "rd" and "kink" not in method.lower():
+            kinds.append("rdplot")
+        kinds.append("coef_plot")
+        return kinds
+    if hasattr(obj, "params") and hasattr(obj, "data_info"):
+        return ["coef_plot", "fitted"]
+    # Domain results: the class-name table, then the result's own plot().
+    detected = _detect_plot_kind(obj)
+    if detected != "coef_plot":
+        kinds.append(detected)
+    if callable(getattr(obj, "plot", None)):
+        kinds.append("auto")
+    return kinds
+
+
+def _fit_frame(
+    rid: Optional[str], data: Optional[pd.DataFrame]
+) -> Optional[pd.DataFrame]:
+    """The dataset a cached fit was made on, when it can still be reached.
+
+    The frame sent with this call, else the fit's ``data_id`` handle, else
+    its local file if the bytes are unchanged (same SHA-256 as at fit
+    time). ``None`` otherwise: the caller names what to pass.
+    """
+    if data is not None:
+        return data
+    entry = RESULT_CACHE.get_entry(str(rid)) if rid else None
+    prov = (entry.arguments if entry is not None else {}).get("_mcp_data_provenance")
+    if not isinstance(prov, dict):
+        return None
+    handle = prov.get("data_id")
+    if handle:
+        from ._data_cache import DATA_CACHE
+
+        frame: Optional[pd.DataFrame] = DATA_CACHE.get(handle)
+        return frame
+    if (
+        prov.get("source_type") == "local"
+        and prov.get("sha256")
+        and "sample_n" not in prov
+        and "columns_requested" not in prov
+    ):
+        from ._data_loader import data_provenance, load_dataframe
+
+        path = str(prov.get("source"))
+        try:
+            if data_provenance(path).get("sha256") != prov["sha256"]:
+                return None
+            return load_dataframe(path)
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+def _rdplot_figure(
+    obj: Any, rid: Optional[str], data: Optional[pd.DataFrame], figsize: Any
+) -> Any:
+    """``sp.rdplot`` on the fit's own outcome, running variable and cutoff."""
+    from ..core.next_steps import _fit_context
+    from ..rd.rdrobust import rdplot
+
+    ctx = _fit_context(obj)
+    entry = RESULT_CACHE.get_entry(str(rid)) if rid else None
+    fit_args = dict(entry.arguments) if entry is not None else {}
+    y = ctx.get("y") or fit_args.get("y")
+    x = ctx.get("running") or fit_args.get("x")
+    c = ctx.get("cutoff", fit_args.get("c", 0.0))
+    frame = _fit_frame(rid, data)
+    missing = [k for k, v in (("y", y), ("x", x)) if not isinstance(v, str)]
+    if frame is None:
+        missing.append("data_id")
+    if missing:
+        return {
+            "error": (
+                "plot_from_result(kind='rdplot') draws the binned outcome "
+                "against the running variable and needs the dataset the fit "
+                f"was made on; missing {missing}."
+            ),
+            "error_kind": "missing_arguments",
+            "missing_arguments": missing,
+            "hint": (
+                "Pass data_id (or data_path) with this call, or use "
+                "kind='coef_plot', which is drawn from the cached estimate."
+            ),
+        }
+    fig, _ax = rdplot(
+        frame, y=str(y), x=str(x), c=float(c or 0.0), figsize=tuple(figsize)
+    )
+    return fig
+
+
+def _draw_plot_kind(
+    obj: Any,
+    kind: str,
+    *,
+    rid: Optional[str],
+    data: Optional[pd.DataFrame],
+    figsize: Any,
+) -> Any:
+    """Figure for an applicable ``kind``; a dict is an error payload."""
+    if kind == "rdplot" and callable(getattr(obj, "_is_synth_result", None)):
+        return _rdplot_figure(obj, rid, data, figsize)
+    plot_type = _PLOT_TYPE_BY_KIND.get(kind)
+    plot_fn = getattr(obj, "plot", None)
+    if plot_type is not None and callable(plot_fn):
+        try:
+            import inspect as _inspect
+
+            takes_type = "type" in _inspect.signature(plot_fn).parameters
+        except (TypeError, ValueError):
+            takes_type = False
+        if takes_type:
+            try:
+                ret = plot_fn(type=plot_type, figsize=figsize)
+            except TypeError:
+                # a plot that takes no figsize (three-panel impact plot)
+                ret = plot_fn(type=plot_type)
+            return _coerce_to_fig(ret)
+    return _render_plot_figure(obj, kind, figsize=figsize)
+
+
 def _tool_plot_from_result(
     rid: Optional[str],
     arguments: Dict[str, Any],
+    data: Optional[pd.DataFrame] = None,
 ) -> Dict[str, Any]:
     obj = _need_result(rid)
     if isinstance(obj, dict) and "error" in obj:
         return obj
-    kind = arguments.get("kind") or _detect_plot_kind(obj)
     figsize = arguments.get("figsize") or (8, 5)
     if isinstance(figsize, list):
         figsize = tuple(figsize[:2]) if len(figsize) >= 2 else (8, 5)
 
+    valid = _plot_kinds(obj)
+    requested = arguments.get("kind")
+    note: Optional[str] = None
+    if requested in (None, "", "auto"):
+        kind = valid[0] if valid else "auto"
+    else:
+        kind = _PLOT_KIND_ALIASES.get(str(requested), str(requested))
+        if kind not in valid:
+            return {
+                "error": (
+                    f"plot_from_result: kind={requested!r} is not a plot a "
+                    f"{type(obj).__name__} from "
+                    f"{getattr(obj, 'method', None) or 'this fit'!s} can draw."
+                ),
+                "error_kind": "method_incompatibility",
+                "result_class": type(obj).__name__,
+                "requested_kind": requested,
+                "valid_kinds": valid,
+                "hint": (
+                    "Use one of valid_kinds, or omit kind for the default "
+                    f"({valid[0]!r})."
+                    if valid
+                    else "This result has no plot."
+                ),
+            }
+    # The binned RD scatter needs the data; without it the default is the
+    # estimate, and the reply says how to get the scatter.
+    if (
+        requested in (None, "", "auto")
+        and kind == "rdplot"
+        and _fit_frame(rid, data) is None
+    ):
+        kind = "coef_plot"
+        note = (
+            "The default plot of an RD fit is kind='rdplot' (binned outcome "
+            "against the running variable); it needs the dataset, so pass "
+            "data_id with this call. Drawn instead: the coefficient plot."
+        )
+
     edits = arguments.get("edits")
-    fig = _render_plot_figure(obj, kind, figsize=figsize)
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg", force=False)
+        fig = _draw_plot_kind(obj, kind, rid=rid, data=data, figsize=figsize)
+    except ImportError:
+        fig = None
+    except Exception as exc:  # noqa: BLE001 - returned to the agent as an error
+        from .remediation import remediate
+
+        return {
+            "error": f"plot_from_result(kind={kind!r}): {type(exc).__name__}: {exc}",
+            "result_class": type(obj).__name__,
+            "attempted_kind": kind,
+            "valid_kinds": valid,
+            "remediation": remediate(exc, context={"tool": "plot_from_result"}),
+        }
+    if isinstance(fig, dict):
+        fig.setdefault("valid_kinds", valid)
+        return fig
     edited: Dict[str, Any] = {}
     if fig is not None and edits:
         edited = _apply_figure_edits(fig, edits)
@@ -2021,11 +2356,13 @@ def _tool_plot_from_result(
             ),
             "result_class": type(obj).__name__,
             "attempted_kind": kind,
+            "valid_kinds": valid,
             "fix": "pip install matplotlib  # or pass kind='coef_plot'",
         }
-    return {
+    out: Dict[str, Any] = {
         "result_id": rid,
         "kind": kind,
+        "valid_kinds": valid,
         "figsize": list(figsize),
         "mime_type": "image/png",
         "image_bytes": len(png),
@@ -2035,6 +2372,9 @@ def _tool_plot_from_result(
         # text payload so the agent doesn't see raw base64 in chat.
         "_plot_png": png,
     }
+    if note:
+        out["note"] = note
+    return out
 
 
 # ----------------------------------------------------------------------
@@ -2069,6 +2409,18 @@ def _tool_from_r(arguments: Dict[str, Any]) -> Dict[str, Any]:
     out = from_r(expr)
     out["source"] = "r"
     out["input"] = expr
+    if out.get("error") and not out.get("error_kind"):
+        # Same keys as every other tool failure, so a client that branches
+        # on error_kind / hint handles a refused translation too.
+        out["error_kind"] = "untranslated"
+        out.setdefault(
+            "hint",
+            "from_r takes one call, fn(...): split a script into its calls, "
+            "drop the `name <-` assignment, and translate the estimation "
+            "call itself (not summary() / coeftest() around it). "
+            "search_functions(query=<R function name>) finds the StatsPAI "
+            "counterpart when a call is not translated.",
+        )
     return out
 
 
@@ -2192,7 +2544,7 @@ def _load_builtin_dataset(name: str, arguments: Dict[str, Any]) -> Dict[str, Any
     data_id = register_frame(frame, provenance=prov, tool="load_data")
     out: Dict[str, Any] = {"data_id": data_id, "data_uri": f"statspai://data/{data_id}"}
     out.update(describe_frame(frame))
-    out["provenance"] = prov
+    out["data_provenance"] = prov
     out["simulated"] = simulated
     if simulated:
         out["warning"] = (
@@ -2217,9 +2569,13 @@ def _tool_load_data(
         return frame
     prov = dict(arguments.get("_source_provenance") or {})
     source_id = arguments.get("_source_data_id")
-    if source_id:
+    from ._data_cache import DATA_CACHE
+
+    if source_id and frame is DATA_CACHE.get(source_id):
         # Re-registering a handle is a no-op alias: return the same id so
-        # an agent cannot accidentally duplicate a frame in the cache.
+        # an agent cannot accidentally duplicate a frame in the cache. A
+        # projection or sample of it (data_columns / data_sample_n) is a
+        # new frame and gets its own handle below.
         out: Dict[str, Any] = {"data_id": source_id, "aliased": True}
         out.update(describe_frame(frame))
         return out
@@ -2229,7 +2585,9 @@ def _tool_load_data(
     data_id = register_frame(frame, provenance=prov, tool="load_data")
     out = {"data_id": data_id, "data_uri": f"statspai://data/{data_id}"}
     out.update(describe_frame(frame))
-    out["provenance"] = prov
+    # One source record per reply, under the key every other tool uses
+    # (the server would otherwise add the same block as data_provenance).
+    out["data_provenance"] = prov
     out["next_step"] = (
         "Pass data_id to any estimator (instead of data_path), or "
         "transform_data(data_id=..., operations=[...]) for a derived handle."
@@ -2257,7 +2615,7 @@ def _tool_describe_data(
         out["lineage"] = lineage(source_id)
     prov = arguments.get("_source_provenance")
     if prov:
-        out["provenance"] = prov
+        out["data_provenance"] = prov
     return out
 
 
@@ -2288,6 +2646,30 @@ _TRANSFORM_OP_ALIASES = {
     "keep": "select",
     "mutate": "assign",
     "winsorize": "winsor",
+}
+
+
+#: Keys each op reads, besides ``op``. A key outside its op's list is
+#: refused: it used to be ignored, so a misspelt ``colums`` made ``dropna``
+#: drop rows over every column, and ``winsor`` ran with pooled cutoffs
+#: when ``by`` was given.
+_TRANSFORM_STEP_KEYS: Dict[str, frozenset] = {
+    "query": frozenset({"expr"}),
+    "select": frozenset({"columns"}),
+    "drop": frozenset({"columns"}),
+    "rename": frozenset({"mapping"}),
+    "dropna": frozenset({"columns"}),
+    "fillna": frozenset({"value", "mapping"}),
+    "assign": frozenset({"column", "expr"}),
+    "sort": frozenset({"by", "ascending"}),
+    "sample": frozenset({"n", "seed"}),
+    "winsor": frozenset(
+        {"columns", "cuts", "by", "trim", "method", "include_infinite"}
+    ),
+    "wide_to_long": frozenset({"stubnames", "i", "j", "sep", "suffix"}),
+    "long_to_wide": frozenset({"index", "columns", "values"}),
+    "mice": frozenset({"columns", "m", "seed"}),
+    "function": frozenset({"name", "arguments"}),
 }
 
 
@@ -2479,6 +2861,18 @@ def _apply_transform(df: pd.DataFrame, step: Dict[str, Any]) -> pd.DataFrame:
             diagnostics={"step": step},
         )
 
+    unknown_keys = sorted(
+        str(k) for k in step if k != "op" and k not in _TRANSFORM_STEP_KEYS[op]
+    )
+    if unknown_keys:
+        raise MethodIncompatibility(
+            f"op={op!r} does not take {unknown_keys}; the step was not run.",
+            recovery_hint=(
+                f"op={op!r} takes: {', '.join(sorted(_TRANSFORM_STEP_KEYS[op]))}."
+            ),
+            diagnostics={"step": step, "unknown_keys": unknown_keys},
+        )
+
     def _cols(key: str = "columns", required: bool = True) -> List[str]:
         cols = step.get(key)
         if cols is None:
@@ -2583,8 +2977,20 @@ def _apply_transform(df: pd.DataFrame, step: Dict[str, Any]) -> pd.DataFrame:
 
         cols = _cols(required=False) or None
         cuts = step.get("cuts", [1, 99])
+        by = _cols("by", required=False) or None
+        extra: Dict[str, Any] = {}
+        if "method" in step:
+            extra["method"] = str(step["method"])
+        if "include_infinite" in step:
+            extra["include_infinite"] = bool(step["include_infinite"])
         return winsor(
-            df, vars=cols, cuts=(float(cuts[0]), float(cuts[1])), replace=True
+            df,
+            vars=cols,
+            cuts=(float(cuts[0]), float(cuts[1])),
+            replace=True,
+            by=by,
+            trim=bool(step.get("trim", False)),
+            **extra,
         )
     if op == "wide_to_long":
         stub = step.get("stubnames")
@@ -2597,9 +3003,24 @@ def _apply_transform(df: pd.DataFrame, step: Dict[str, Any]) -> pd.DataFrame:
                     "'j': 'year', 'sep': '_'}"
                 ),
             )
-        return pd.wide_to_long(
-            df, stubnames=stub, i=i, j=j, sep=step.get("sep", "")
+        sep = step.get("sep", "")
+        suffix = step.get("suffix", r"\d+")
+        long = pd.wide_to_long(
+            df, stubnames=stub, i=i, j=j, sep=sep, suffix=suffix
         ).reset_index()
+        if len(df) and not len(long):
+            # pandas returns an empty frame when no column matches
+            # stub + sep + suffix (a text suffix under the default \d+).
+            raise MethodIncompatibility(
+                f"op='wide_to_long': no column matches stub(s) {stub!r} + "
+                f"sep {sep!r} + suffix {suffix!r}; the result would be empty.",
+                recovery_hint=(
+                    "For text suffixes pass suffix='\\w+' (a regex); check "
+                    "sep against the column names."
+                ),
+                diagnostics={"columns": list(map(str, df.columns))[:40]},
+            )
+        return long
     if op == "long_to_wide":
         index, columns, values = (
             step.get("index"),
@@ -2655,6 +3076,31 @@ def _apply_transform(df: pd.DataFrame, step: Dict[str, Any]) -> pd.DataFrame:
         )
     kwargs = dict(step.get("arguments") or {})
     kwargs.pop("data", None)
+    import inspect
+    from difflib import get_close_matches
+
+    params: Dict[str, Any] = {}
+    try:
+        params = dict(inspect.signature(fn).parameters)
+    except (TypeError, ValueError):
+        pass
+    takes_any = any(p.kind is p.VAR_KEYWORD for p in params.values())
+    unknown = [k for k in kwargs if k not in params]
+    if params and unknown and not takes_any:
+        # Named before the call: the bare TypeError ("unexpected keyword
+        # argument") gave neither the accepted names nor the near miss.
+        accepted = [k for k in params if k != "data"]
+        near = {k: get_close_matches(k, accepted, n=2, cutoff=0.7) for k in unknown}
+        raise MethodIncompatibility(
+            f"sp.{name} does not accept argument(s) {unknown}.",
+            recovery_hint=(
+                f"sp.{name} accepts: {', '.join(accepted)}."
+                + "".join(
+                    f" Did you mean {v[0]!r} for {k!r}?" for k, v in near.items() if v
+                )
+            ),
+            diagnostics={"unknown_arguments": unknown, "accepted_parameters": accepted},
+        )
     out = fn(data=df, **kwargs)
     if not isinstance(out, pd.DataFrame):
         raise MethodIncompatibility(
@@ -2765,6 +3211,11 @@ def _tool_transform_data(
             if isinstance(exc, StatsPAIError):
                 envelope["error_kind"] = exc.code
                 envelope["recovery_hint"] = getattr(exc, "recovery_hint", None)
+            else:
+                envelope.update(_transform_error_hint(exc, df))
+            # ``hint`` is the key every other tool failure uses.
+            if envelope.get("recovery_hint"):
+                envelope["hint"] = envelope["recovery_hint"]
             return envelope
         applied.append(
             {
@@ -2795,6 +3246,44 @@ def _tool_transform_data(
     }
     out.update(describe_frame(df))
     return out
+
+
+def _transform_error_hint(exc: BaseException, df: pd.DataFrame) -> Dict[str, Any]:
+    """``error_kind`` / ``recovery_hint`` for a pandas failure in a step.
+
+    A misspelt column in ``query`` / ``assign`` surfaces as pandas'
+    ``UndefinedVariableError`` (a ``NameError``) or a ``KeyError``, with no
+    list of the columns that do exist.
+    """
+    import re
+    from difflib import get_close_matches
+
+    missing: Optional[str] = None
+    if isinstance(exc, NameError):
+        m = re.search(r"name '([^']+)' is not defined", str(exc))
+        missing = m.group(1) if m else None
+    elif isinstance(exc, KeyError) and exc.args:
+        key = exc.args[0]
+        if isinstance(key, str):
+            m = re.search(r"\['?([^'\]]+)'?\]", key)
+            missing = m.group(1) if m and "not in" in key else key
+    if missing is None:
+        return {}
+    columns = [str(c) for c in df.columns]
+    if missing in columns:
+        return {}
+    near = get_close_matches(missing, columns, n=3, cutoff=0.5)
+    shown = ", ".join(columns[:40]) + (", ..." if len(columns) > 40 else "")
+    return {
+        "error_kind": "missing_column",
+        "missing_column": missing,
+        "did_you_mean": near,
+        "recovery_hint": (
+            f"No column {missing!r} at this step."
+            + (f" Did you mean {near[0]!r}?" if near else "")
+            + f" Columns: {shown}."
+        ),
+    }
 
 
 def _tool_route_estimator(arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -2989,17 +3478,34 @@ def _tool_bibtex(arguments: Dict[str, Any]) -> Dict[str, Any]:
     index = _load_bibtex_index()
     out_entries: Dict[str, Any] = {}
     suggestions: Dict[str, list] = {}
+    resolved: Dict[str, list] = {}
+    uncited: list = []
     for k in keys:
         k_str = str(k)
         if k_str in index:
             out_entries[k_str] = index[k_str]
-        else:
-            out_entries[k_str] = ""
-            close = get_close_matches(k_str, list(index.keys()), n=5, cutoff=0.55)
-            if close:
-                suggestions[k_str] = close
+            continue
+        # A fitted result's ``citation_key`` is the estimator's name
+        # ("callaway_santanna", "rdrobust"), not a bib key. Looked up as a
+        # bib key it was "unknown" and the nearest spelling in paper.bib
+        # (another paper by the same authors) was suggested. An estimator
+        # name resolves to the verified keys that estimator carries.
+        fn_keys = _function_bib_keys(k_str)
+        if fn_keys is not None:
+            found = [fk for fk in fn_keys if fk in index]
+            if found:
+                resolved[k_str] = found
+                for fk in found:
+                    out_entries[fk] = index[fk]
+            else:
+                uncited.append(k_str)
+            continue
+        out_entries[k_str] = ""
+        close = get_close_matches(k_str, list(index.keys()), n=5, cutoff=0.55)
+        if close:
+            suggestions[k_str] = close
 
-    return {
+    out: Dict[str, Any] = {
         "keys": list(out_entries.keys()),
         "bibtex": out_entries,
         "unknown_keys": [k for k, v in out_entries.items() if not v],
@@ -3010,6 +3516,37 @@ def _tool_bibtex(arguments: Dict[str, Any]) -> Dict[str, Any]:
             "Do NOT fabricate — see CLAUDE.md §10."
         ),
     }
+    if resolved:
+        out["resolved_from_function"] = resolved
+    if uncited:
+        out["no_verified_citation"] = uncited
+        out["note"] += (
+            " no_verified_citation lists estimator names that carry no "
+            "verified reference in paper.bib; cite none rather than guess."
+        )
+    return out
+
+
+#: ``citation_key`` values that are not the producing function's own name.
+_CITATION_KEY_FUNCTION = {"matching": "match", "did_2x2": "did"}
+
+
+def _function_bib_keys(name: str) -> Optional[list]:
+    """Verified bib keys of the estimator called ``name``; ``None`` if no
+    registered function (or result ``citation_key``) has that name."""
+    from ._enrichment import build_citations
+
+    fn = _CITATION_KEY_FUNCTION.get(name, name)
+    try:
+        from ..registry import _REGISTRY, _ensure_full_registry
+
+        _ensure_full_registry()
+        known = fn in _REGISTRY
+    except (AttributeError, ImportError, RuntimeError):
+        known = False
+    if not known:
+        return None
+    return list(build_citations(fn))
 
 
 __all__ = [

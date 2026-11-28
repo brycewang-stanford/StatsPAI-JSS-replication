@@ -43,14 +43,13 @@ Sun, L. and Abraham, S. (2021).
 
 from __future__ import annotations
 
-import warnings
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 import numpy as np
 import pandas as pd
 
 from .._aliases import accepts_aliases
-from .._input_validation import check_columns
+from .._input_validation import MissingPolicy, check_columns, checks_input
 from ..core._call_record import records_call
 from ..core._covariates import expands_categorical_covariates as _expands_categorical
 from ..core._vcov_spec import accepts_vce
@@ -60,11 +59,13 @@ from . import _crit
 from ._core import calendar_time_aware as _calendar_time_aware
 from ._core import drop_unusable_rows as _drop_unusable_rows
 from ._core import fe_dof_not_nested as _fe_dof_not_nested
+from ._core import independent_covariates as _independent_covariates
 from ._sa_sample import drop_unidentified_cohorts as _drop_unidentified_cohorts
 from ._sa_sample import resolve_reference_periods as _resolve_reference_periods
 from ._validate import duplicate_unit_period_rows as _duplicate_unit_period_rows
 from ._validate import require_constant_cohort as _require_constant_cohort
 from ._validate import warn_few_treated_clusters as _warn_few_treated_clusters
+from ._validate import warn_zero_cohort_is_a_period as _warn_zero_cohort_is_a_period
 
 # ======================================================================
 # Public API
@@ -300,6 +301,7 @@ def _resolve_control_cohort(
     controls="covariates",
 )
 @accepts_vce(default="cluster")
+@checks_input("sun_abraham", outcome=("y",), nan_ok=("g",), inf_ok=("g",))
 @_calendar_time_aware(time="t", cohort="g", numeric_gaps=True)
 @_expands_categorical("covariates")
 def sun_abraham(
@@ -324,6 +326,8 @@ def sun_abraham(
     ref_p: Optional[Any] = None,
     parity: Optional[Literal["r", "stata"]] = None,
     crit_dist: Optional[Literal["t", "normal"]] = None,
+    *,
+    missing: MissingPolicy = "drop",
 ) -> CausalResult:
     """
     Sun & Abraham (2021) interaction-weighted event-study estimator.
@@ -335,7 +339,8 @@ def sun_abraham(
     y : str
         Outcome variable.
     g : str
-        Cohort variable: first treatment period (0 or inf = never treated).
+        Cohort variable: first treatment period (0, NaN or inf = never
+        treated).
     t : str
         Time period variable.
     i : str, optional
@@ -414,19 +419,17 @@ def sun_abraham(
         Additional controls (time-varying; added linearly).
     cluster : str, optional
         Cluster variable for SEs. Default: clusters on ``i``.
-    aggregation : {'event_time', 'fixest_att'}, optional
-        Overall post-treatment summary convention. ``'event_time'`` is the
-        historical StatsPAI default: equal-weight the post-treatment
-        relative-time IW effects. ``'fixest_att'`` weights each post
-        cohort-time cell by its treated cohort size, matching
-        ``fixest::summary(..., agg='att')`` and Stata/R default ATT
-        parity on balanced staggered panels. ``None`` (the default) is
-        ``'event_time'`` in this release and emits a ``FutureWarning``:
-        a later minor release makes ``'fixest_att'`` the default headline.
-        Pass either value to silence it.
+    aggregation : {'fixest_att', 'event_time'}, optional
+        Overall post-treatment summary convention. ``'fixest_att'``
+        weights each post cohort-time cell by its treated cohort size,
+        matching ``fixest::summary(..., agg='att')`` and Stata/R default
+        ATT parity on balanced staggered panels. ``'event_time'``
+        equal-weights the post-treatment relative-time IW effects (the
+        default before 1.41). ``None`` (the default) is ``'fixest_att'``.
 
-        .. deprecated:: 1.40.0
-           The implicit ``'event_time'`` headline (see MIGRATION.md).
+        .. versionchanged:: 1.41
+           The default headline is ``'fixest_att'`` (was
+           ``'event_time'``; see MIGRATION.md).
     share_variance : bool, optional
         ``None`` (default) means ``True``, or ``False`` under
         ``parity='r'``. Whether Var(δ̂_ℓ) carries the cohort-share estimation term
@@ -447,8 +450,9 @@ def sun_abraham(
         (with the default ``cluster=i`` that is the time effects only).
     parity : {'stata', 'r'}, optional
         Inference conventions of a reference program. The coefficients do
-        not change. ``None`` (default): normal critical values and the
-        share term carried. ``'stata'`` (``eventstudyinteract``, which
+        not change. ``None`` (default): the critical values of
+        ``crit_dist`` (t since 1.41) and the share term carried.
+        ``'stata'`` (``eventstudyinteract``, which
         displays its IW table with t on ``e(df_r)``): Student t with
         ``G - 1`` degrees of freedom for cluster-robust SEs and ``N - K``
         for the HC1 SEs of ``i=None``, share term carried. ``'r'``
@@ -465,11 +469,10 @@ def sun_abraham(
         for the HC1 SEs of ``i=None`` (the critical values of
         ``parity='stata'`` / ``'r'``; with the default share term this is
         exactly ``parity='stata'``). ``'normal'``: the normal
-        distribution. ``None`` (default) is ``'normal'`` in this release
-        and warns (``FutureWarning``): the default becomes ``'t'`` in
-        1.41, as in Stata ``eventstudyinteract`` and fixest. Pass either
-        value to silence the warning. ``'normal'`` together with
-        ``parity=`` raises. See MIGRATION.md.
+        distribution, the default before 1.41. ``None`` (default) is
+        ``'t'``, as in Stata ``eventstudyinteract`` and fixest (since
+        1.41). ``'normal'`` together with ``parity=`` raises. See
+        MIGRATION.md.
     alpha : float, default 0.05
         Significance level.
     pretest : {'joint', 'none'}, default 'joint'
@@ -505,6 +508,16 @@ def sun_abraham(
         Counted over the leads that exist, not by literal event time:
         ℓ = −1 is the omitted reference, so on a panel whose leads are
         −4, −3, −2 the value ``2`` selects ``[-3, -2]``.
+    missing : {'drop', 'raise'} or dict, default 'drop'
+        Rows with a missing value in a column the call uses (outcome,
+        regressors, weights, cluster). ``'drop'`` deletes them listwise and
+        reports the count; ``'raise'`` refuses the data with a
+        ``DataInsufficient`` that names each column and its count. A
+        missing cohort ``g`` means never treated and is not counted.
+        A dict sets the rule per role, e.g. ``{'response': 'raise',
+        'predictors': 'drop'}``: ``'response'`` is the outcome,
+        ``'predictors'`` every other column the call uses (weights and
+        cluster included), and a role left out is ``'drop'``.
 
     Returns
     -------
@@ -513,24 +526,24 @@ def sun_abraham(
         with cluster-robust SE and 1−α CI).
 
         ``.estimate`` / ``.se`` depend on ``aggregation``. With the
-        default ``'event_time'`` they are the **equal-weight average of
-        the post-treatment event-time effects**, which is not the number
-        ``fixest`` reports as ``summary(m, agg = "att")``: that one weights
-        every post-treatment cohort x period cell by its size, so later
-        event times, observed for fewer cohorts, count less. Both are
-        always in ``model_info``: ``att_event_time`` / ``se_event_time``
-        and ``att_fixest_att`` / ``se_fixest_att`` (``se_fixest_att_share``
-        adds the cohort-share term, Stata ``eventstudyinteract``'s
-        ``e(V_iw)`` convention), and ``summary()`` prints the one that is
-        not the headline. Pass ``aggregation='fixest_att'`` to make the
-        cell-weighted ATT the headline.
+        default ``'fixest_att'`` they are the cell-weighted ATT that
+        ``fixest`` reports as ``summary(m, agg = "att")``: every
+        post-treatment cohort x period cell weighs by its size, so later
+        event times, observed for fewer cohorts, count less. With
+        ``'event_time'`` they are the **equal-weight average of the
+        post-treatment event-time effects** (the headline before 1.41).
+        Both are always in ``model_info``: ``att_event_time`` /
+        ``se_event_time`` and ``att_fixest_att`` / ``se_fixest_att``
+        (``se_fixest_att_share`` adds the cohort-share term, Stata
+        ``eventstudyinteract``'s ``e(V_iw)`` convention), and
+        ``summary()`` prints the one that is not the headline.
 
     Examples
     --------
     >>> import statspai as sp
     >>> df = sp.dgp_did(n_units=120, n_periods=8, staggered=True, seed=42)
     >>> result = sp.sun_abraham(df, y='y', g='first_treat', t='time', i='unit')
-    >>> result.estimate > 0  # post-treatment IW average (true effect 0.5)
+    >>> result.estimate > 0  # cell-weighted post-treatment ATT (true effect 0.5)
     True
     >>> list(result.detail.columns[:3])  # event-study table by relative time
     ['relative_time', 'att', 'se']
@@ -581,11 +594,13 @@ def sun_abraham(
         columns=[y, t, *([i] if i is not None else []), *(covariates or [])],
         function="sun_abraham",
     )
+    covariates = _independent_covariates(df, covariates, function="sun_abraham")
     # rows the fit can use (n_obs counted the dropped missing rows too)
     n_usable = len(df)
     if i is not None:
         _require_constant_cohort(df, unit=i, cohort=g, function="sun_abraham")
         _duplicate_unit_period_rows(df, unit=i, time=t, function="sun_abraham")
+    _warn_zero_cohort_is_a_period(df, time=t, cohort=g, unit=i, function="sun_abraham")
     ref_periods = _resolve_reference_periods(anticipation, ref_p)
     ref_set = set(ref_periods)
     if pretest not in ("joint", "none"):
@@ -604,19 +619,9 @@ def sun_abraham(
             f"got {control_group!r}"
         )
     if aggregation is None:
-        warnings.warn(
-            "sun_abraham: without aggregation=, .estimate is the equal-weight "
-            "average of the post-treatment event-time effects "
-            "(aggregation='event_time'). A later minor release makes the "
-            "cohort-by-period cell-weighted ATT that fixest's "
-            "summary(agg = 'att') reports (aggregation='fixest_att') the "
-            "default headline. Pass aggregation='event_time' to keep this "
-            "number or 'fixest_att' to adopt the new one now; both are in "
-            "model_info either way. See MIGRATION.md.",
-            FutureWarning,
-            stacklevel=2,
-        )
-        aggregation = "event_time"
+        # Since 1.41 the headline is fixest's summary(agg = 'att');
+        # aggregation='event_time' keeps the pre-1.41 equal-weight average.
+        aggregation = "fixest_att"
     aggregation_aliases = {
         "event_time": "event_time",
         "event_time_equal": "event_time",
@@ -900,27 +905,16 @@ def sun_abraham(
         .sum()
         .items()
     }
-    # Critical values: normal by default (t from 1.41); under
-    # parity='stata' / 'r' or crit_dist='t' the t(G - 1) (cluster) or
-    # t(N - K) (HC1, i=None) that eventstudyinteract and fixest display.
+    # Critical values: by default (since 1.41) the t(G - 1) (cluster) or
+    # t(N - K) (HC1, i=None) that eventstudyinteract and fixest display;
+    # crit_dist='normal' keeps the normal.
     crit_dist, crit_df = _crit.crit_spec(
         parity,
         clustered=cluster_col != "_sa_row",
         n_clusters=n_clust,
         df_resid=float(n - K),
-        crit_dist=crit_arg,
+        crit_dist=_crit.resolve_crit_dist(crit_arg),
     )
-    if parity is None and crit_arg is None:
-        _crit.warn_default_change(
-            "sp.sun_abraham",
-            old=(crit_dist, crit_df),
-            new=_crit.t_spec_or_none(
-                clustered=cluster_col != "_sa_row",
-                n_clusters=n_clust,
-                df_resid=float(n - K),
-            ),
-            legacy="normal",
-        )
     z_crit = _crit.crit_value(alpha, crit_dist, crit_df)
 
     # Observation counts per relative time over the *estimated* cohorts

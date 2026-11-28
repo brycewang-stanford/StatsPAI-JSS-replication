@@ -2,7 +2,5225 @@
 
 All notable changes to StatsPAI will be documented in this file.
 
-## [Unreleased]
+## [1.46.7] — 2026-11-28
+
+Coverage evidence for two defaults that had none. The short-stacking
+default of `sp.dml(model="plr")` (since 1.45) and the cell-weighted
+headline of `sp.sun_abraham` (since 1.41) each get a 1,000-draw coverage
+row, and `sp.validation_scope` reports them. No estimate changes.
+
+### Added
+
+- **Coverage rows for the current PLR and Sun-Abraham defaults.**
+  `tests/coverage_monte_carlo/run_b1000.py` runs the PLR design under
+  the default short stacking and covers 0.949 (bias 0.05 of a Monte
+  Carlo SD, mean SE 1.01 of that SD), against 0.883 for gradient
+  boosting, the default before 1.45, on the same draws. This is one
+  design. Short stacking covered as low as 0.72 under smooth additive
+  confounding in `tests/reliability/dml_learners.py`, and that figure
+  stays in `model_info["learner_note"]`. The Sun-Abraham design under
+  the default headline (cell-weighted ATT, Student-t intervals) covers
+  0.950, as the event-time headline with normal intervals does.
+- **`sp.validation_scope` on a default PLR fit** returns
+  `stochastic_only` with the new row attached, where it returned
+  `not_covered`. A default `sp.sun_abraham` fit now has a coverage row
+  next to its reference rows.
+- **A fit with `ml_g="gbm", ml_m="gbm"` is recognised as the earlier
+  default.** `sp.dml` records the string aliases it was given in
+  `model_info["learner_aliases"]`, and `sp.validation_scope` maps such a
+  fit to `learners="gbm"`, so the 0.883 row reaches the fit that
+  reproduces it. An estimator object of the same class still reads as
+  `"other"`, since its settings are not compared.
+
+### Fixed
+
+- **The gradient-boosting coverage row did not name its learner.**
+  `coverage_dml_plr` called `sp.dml` with no learners, so after the 1.45
+  default change a rerun of the script would have produced short-stacking
+  numbers under the stored row's name. The call now passes
+  `ml_g="gbm", ml_m="gbm"` and reproduces the stored row bit for bit.
+  `mechanisms/dml_plr_learners.py` is pinned the same way.
+
+## [1.46.6] — 2026-11-26
+
+One change from Ian Gow's reading of the Event studies chapter
+(iangow/era_statpai#38). `sp.abnormal_returns` counts the days the market
+was open instead of the rows of each security, and can keep an event
+whose window lacks a day. Results change only for a security with no row
+on a trading day of its windows.
+
+### Changed
+
+- **⚠️ `sp.abnormal_returns` counts the market's trading days, not the
+  security's own rows.** Relative days used to count the rows of each
+  security, so for a security with no row on a day the market was open
+  "day -1" was a different date than for the others. They now count the
+  distinct dates of `data` over all its securities (`calendar="market"`,
+  the new default), which is the convention of the literature and of
+  Stata's `estudy`. A sequence of dates, such as the date column of
+  CRSP's `dsi`, gives the trading days directly. `calendar="security"`
+  is the earlier behaviour. Results are unchanged when every event
+  security has a row on every trading day. Otherwise an event whose
+  window has a day without a row is now left out with a warning (see
+  `incomplete=`), and its estimation window holds fewer days. Raised by
+  Ian Gow in iangow/era_statpai#38.
+
+### Added
+
+- **`sp.abnormal_returns(incomplete=...)` and the day counts.**
+  `result.events` has `window_days` (trading days in the event window)
+  and `n_days` (those with a return). `incomplete="skip"`, the default,
+  leaves out an event with a day missing, as before. `"sum"` adds up the
+  days that have a return. `"zero"` counts a missing return as zero where
+  the benchmark of that day is known and the security has returns on
+  both sides, and leaves other days out. The variance of a CAR uses the
+  days in use.
+
+## [1.46.5] — 2026-11-25
+
+Two more reports from Ian Gow's StatsPAI edition of *Empirical Research
+in Accounting*. `sp.abnormal_returns` takes events of different lengths
+and reports raw returns next to abnormal ones (iangow/era_statpai#38).
+`sp.feols` fits two-column products and Boolean regressors on its own
+engine, and `sp.regtable` prints the "Cluster SE" row whichever engine
+ran the fit (iangow/era_statpai#37). No estimate changes.
+
+### Added
+
+- **`sp.abnormal_returns(event_end=...)`: events that run over several
+  days.** `event_end` names a column of `events` with the last date of
+  the event. The window then runs from `event_window[0]` days relative to
+  the event day to `event_window[1]` days after the end day, so events
+  differ in length, and each CAR's variance uses its own length. The end
+  day is the first trading day on or after the date, as day 0 is. A
+  missing end date is a one-day event. Without `event_end` nothing
+  changes.
+- **`sp.abnormal_returns` reports the returns themselves.**
+  `result.events` has a `raw` column, the sum of the returns over the
+  event window, next to `car`, and `result.returns` holds the daily
+  returns in the layout of `result.ar`. On the 69 Apple media events of
+  Gow and Ding's Event studies chapter, 19 of them multi-day, one call
+  with `inference=False` gives the chapter's raw and market-adjusted
+  sums to 1e-17 on a synthetic return file (iangow/era_statpai#38).
+
+### Changed
+
+- **`sp.feols`, `sp.fepois` and `sp.feglm` fit `a:b` and `a*b` products
+  and Boolean regressors on StatsPAI's own engine.** Under
+  `backend="auto"` a formula such as `y ~ treat*post | firm`, or any
+  formula with a Boolean regressor, went to pyfixest. The native engine
+  now builds the product column itself and reads a Boolean regressor as
+  its 0/1 indicator. Names and their order are the ones pyfixest
+  reports (`treat`, `post`, `treat:post`, main effects first).
+  Coefficients and standard errors equal those of the same model on a
+  precomputed product column to 1e-12, and pyfixest's to 1e-8. Products
+  of more than two columns, and products with a `C()` term on a Boolean
+  column, still go to pyfixest. A Boolean outcome also does.
+- **`sp.abnormal_returns` cuts a Polars return file in Polars.** Only the
+  columns the call reads and the securities named in `events` are
+  converted to pandas. Ten million rows with forty event securities took
+  about 2 s and several times the frame in memory, and now take 0.1 s.
+  The results are unchanged.
+
+### Fixed
+
+- **`sp.regtable` prints the "Cluster SE" row for a clustered fit that
+  pyfixest ran.** A fit from pyfixest recorded no clustering columns, so
+  its table had no such row, while the same call on the native engine had
+  one. A table with one column from each engine showed the row for one
+  column only. The pyfixest path now records the columns as the native
+  engine does (`model_info["clustervar"]`). No estimate changes.
+- **`sp.feols(backend="native")` no longer raises `IndexError` on a
+  formula it cannot parse.** Without a fixed-effects part, a Boolean
+  regressor or an interaction ended in `list index out of range`. Those
+  two cases are now fitted (see above). What the native engine still
+  cannot read raises `MethodIncompatibility` and names `backend="auto"`.
+
+## [1.46.4] — 2026-11-25
+
+Reports from Ian Gow's StatsPAI edition of *Empirical Research in
+Accounting*. A binomial `sp.glmnet` on correlated predictors converges
+instead of crawling to its iteration limit (iangow/era_statpai#20).
+`sp.winsor` can count infinite values in its cut-offs and can compute
+the percentile as R does (GitHub #57). `sp.abnormal_returns` can return
+market-adjusted returns from the event window alone (GitHub #58). One
+correctness fix: `sp.winsor` cut-offs at a few uncommon percentiles now
+equal Stata's.
+
+### Added
+
+- **`sp.abnormal_returns(inference=False)`: abnormal returns and CARs
+  with no standard errors or tests.** A market-adjusted return is the
+  return minus the market return, and nothing is estimated. The
+  estimation window was still required, because the variance of a CAR
+  comes from it, so an event with fewer than `min_obs` earlier returns
+  was left out and a short return file raised `DataInsufficient`. With
+  `inference=False` the result holds `ar`, `aar` and the `car` column of
+  `events`, `tests` is empty, and `se` and `pvalue` are NaN. For
+  `model='market_adjusted'` only the event window is read, so
+  `estimation_window` and `min_obs` are ignored. The other models still
+  fit on the estimation window. One usable event is enough. The returns
+  are those of the run with inference, to the last bit. Requested in
+  GitHub #58.
+
+- **`sp.winsor(include_infinite=True)`: count `-inf` and `+inf` in the
+  cut-offs.** Infinite values are then the smallest and largest values of
+  the variable. They enter the percentile ranks and are pulled in to the
+  cut-offs, or set to missing with `trim=True`, as `farr::winsorize()` and
+  `farr::truncate()` do in R. The default is unchanged: infinite values
+  are left out of the cut-offs and left as they are, with a warning. NaN
+  is missing either way. The option needs `method='stata'`. Equal to farr
+  1.0.9000 on eleven vectors, including a cut-off that is itself infinite
+  and a group of infinite values only
+  (`tests/reference_parity/test_winsor_pctile_parity.py`). The
+  `winsor` operation of the MCP `transform_data` tool takes the same key.
+  Requested in GitHub #57.
+- **`sp.winsor(method='r')`: the percentile as R computes it.** Stata's
+  `_pctile` and R's `quantile(type = 2)` share one definition and form
+  `n p / 100` differently, so they disagree on whether it is a whole
+  number at a few percentiles (13 of 12,257 on the grid of the fix
+  below). `method='stata'`, the default, follows `winsor2`.
+  `method='r'` follows R, so that `cuts=(lo, hi)` is
+  `farr::winsorize(v, p_low = lo / 100, p_high = hi / 100)` at every
+  percentile: equal to R 4.5.2 on the same grid. Both take
+  `include_infinite=True`. The usual 1, 2.5, 5, 10, 90, 95, 97.5 and 99
+  are the same under either.
+
+### Fixed
+
+- **`sp.regtable` reports a `keep=` or `drop=` entry that matches nothing
+  once, at the call.** The warning came from each renderer, so a table
+  shown in a notebook warned twice, a table printed again warned again,
+  and the warning pointed at the print and not at the call that built
+  the table. With several panels an entry now warns only when it matches
+  no coefficient in any of them. The tables are unchanged.
+- **`sp.abnormal_returns` reads only the securities that have an event.**
+  It copied, parsed and sorted every row of the return file first. The
+  results are unchanged.
+- **`sp.glmnet(family="binomial")` no longer crawls and reports
+  non-convergence on correlated predictors.** A ridge logit on 28
+  normalised financial-statement items took about 4 s and warned that it
+  had not converged on 8 of 12 samples (iangow/era_statpai#20). Two
+  things stopped the Newton steps from shrinking. Coordinate descent
+  stops on the change in one sweep, and on correlated columns a sweep
+  moved the coefficients by less than its threshold while the outer step
+  was still above its own. And an observation whose fitted probability
+  sits at glmnet's guard of 1e-5 entered and left the guard on alternate
+  steps, so the iteration cycled between two fits about 1e-4 apart in
+  the linear index. A fit without a lasso term now solves each step
+  directly, a stalled coordinate descent gets a tighter threshold, and a
+  guard that cycles is held at its current membership. On 67,174 rows
+  and 99 positives the ridge fit takes 0.04 s (4 to 6 s before) and
+  equals scikit-learn's `newton-cholesky` at `tol=1e-10` to 5e-12 in
+  probability where no fitted probability is below the guard. Lasso and
+  elastic-net fits that converged before are unchanged to the last bit.
+  Ridge fits that converged before move by about 1e-11 in the linear
+  index. A fitted probability below 1e-5 is still treated as 0, as in R
+  `glmnet`, so such a fit differs from an unguarded logit by up to about
+  1e-5 in probability.
+- **⚠️ correctness fix: `sp.winsor` cut-offs at a few uncommon
+  percentiles.** With `P = n p / 100`, Stata's `_pctile` averages two
+  order statistics when `P` is a whole number. `sp.winsor` passed the job
+  to `np.percentile(method="averaged_inverted_cdf")`, which forms
+  `n * (p / 100)`. For 100 values and `cuts=(7, 93)` that is
+  7.000000000000001, so the lower cut-off was the 8th value where
+  `winsor2` gives 7.5. The percentile is now computed as Stata does. On
+  the grid `n = 2..120` at every whole percentile and at 0.5, 2.5, 97.5
+  and 99.5, 18 of 12,257 cut-offs change and all 12,257 now equal Stata
+  18. The 1st, 5th, 10th, 90th, 95th and 99th percentiles are unaffected
+  for every `n` up to two million, so the usual `cuts=(1, 99)` and
+  `(5, 95)` give the numbers they gave before. R's `quantile(type = 2)`
+  rounds differently again; `method='r'` (above) reproduces it.
+
+## [1.46.3] — 2026-11-24
+
+Warnings in simulations, from the Extreme values chapter of Ian Gow's
+StatsPAI edition (iangow/era_statpai#25). The specification-search count
+is kept per dataset, so the planned models of a Monte Carlo loop are no
+longer counted once per draw, and `sp.silence(...)` withholds a named
+diagnostic's warning inside a block while keeping it on the result. No
+estimate, standard error or p-value changes.
+
+### Added
+
+- **`sp.silence(...)`: withhold a named diagnostic's warning inside a
+  block.** `with sp.silence("listwise_deletion"):` (or a list of names,
+  or as a decorator) skips the warning of `'listwise_deletion'`,
+  `'specification_search'`, `'treatment_cluster_level'` or
+  `'staggered_twfe'`. The diagnostic still runs and stays on the result
+  (`result.violations()`, `model_info`), so a silenced fit can be
+  audited. It replaces `warnings.filterwarnings` on the wording of a
+  message, which changes between releases. A name that is not a
+  diagnostic is refused. The listwise-deletion warning now carries its
+  name in `warning.diagnostics["test"]`, as the design warnings do.
+
+### Changed
+
+- **The specification-search count is per dataset, so a simulation is
+  not a search.** The count that `sp.regress` / `sp.feols` / `sp.fepois`
+  / `sp.hdfe_ols` / `sp.panel` report (`model_info["multiplicity"]`, the
+  `specification_search` warning from 20) treated every distinct number
+  of rows used as a new specification. In a Monte Carlo loop where each
+  draw has missing or truncated values that number changes from draw to
+  draw, so the planned models were counted once per draw: 29,906
+  warnings over the 6,000 draws of one appendix (iangow/era_statpai#25).
+  A fit now joins the count of the fits whose outcome values it shares
+  and starts its own count when it shares none. Fresh draws and the
+  disjoint groups of a by-group loop are separate datasets. A subsample
+  of data fitted earlier still adds to that data's count, down to about
+  2 percent of its rows, and so do subgroups fitted after the pooled
+  sample. An outcome with few distinct values (a 0/1 indicator) cannot
+  tell two datasets apart and is counted as before. No estimate,
+  standard error or p-value changes.
+
+## [1.46.2] — 2026-11-24
+
+Follow-ups from Ian Gow's StatsPAI edition of *Empirical Research in
+Accounting*. `sp.ttest` gains `reverse=` and its pooled test takes a group
+of one observation, `sp.regtable(fixef_sizes=True)` now works for
+`sp.feols` fits, and a column that splits the treated rows into kinds is
+no longer reported as the level of assignment. No existing number changes.
+
+### Added
+
+- **`sp.ttest(reverse=True)`: the second sample minus the first.** With
+  `by=` on a 0/1 column the default difference is control minus treated;
+  `reverse=True` reports treated minus control. The statistic changes
+  sign and the two one-sided p-values swap, and nothing else changes.
+  It is refused for a one-sample or paired test.
+- **The pooled two-sample `sp.ttest` takes a group of one observation**
+  next to a group of two or more, as R's `t.test(var.equal = TRUE)` does:
+  the single observation adds nothing to the pooled variance and the
+  degrees of freedom stay `n1 + n2 - 2`. It was refused before. Equal to
+  R 4.5.2 to 13 digits (`tests/test_ttest.py`). With unequal variances a
+  group of one is still refused. Both from the earnings-management
+  chapter of Ian Gow's StatsPAI edition (iangow/era_statpai#29), where
+  every firm has a single event year.
+
+### Fixed
+
+- **`sp.regtable(fixef_sizes=True)` did nothing for `sp.feols`,
+  `sp.fepois` and `sp.feglm` fits.** The rows were built from
+  `model_info['n_fe_levels']`, which only the count models record, so
+  the table came back without them and without a word. The number of
+  levels of each absorbed effect on the estimation sample is now read
+  from the fit (`# Id  40`). A model that absorbs fixed effects without
+  recording their sizes (interacted effects such as `a^b`) is named in
+  a warning. The default table is unchanged.
+
+- **A column of treatment kinds is no longer taken for the level of
+  assignment.** With a 0/1 treatment and a column that splits the
+  treated rows into kinds and puts every untreated row in one level
+  (`wbflag` against `wbtype` = none / tipster / nontipster in
+  `cmsw_2018`), `sp.regress` warned that the treatment "is assigned at
+  the 'wbtype' level (3 groups)" and advised clustering on it. The
+  treatment is constant within such a column by construction. The
+  cross-sectional check now skips a column in which all untreated rows
+  share one level. One treated group among many untreated ones is still
+  flagged. Estimates are not affected, only the warning.
+
+## [1.46.1] — 2026-11-23
+
+Two requests from Ian Gow's Polars / StatsPAI edition of *Empirical
+Research in Accounting*, and a speed and memory pass on `sp.winsor`.
+`sp.regress(collinear="pinv")` returns the minimum-norm coefficients on a
+rank-deficient design, and `sp.match(replace=False)` no longer builds the
+full distance matrix. No existing number changes.
+
+### Added
+
+- **The relative-magnitudes interval of Baker et al. (2026) is pinned**
+  (`tests/external_parity/test_did_paper_gallery.py`): [-11.1, 5.1] for
+  the 2014 effect, reproduced by `sp.honest_did` with the authors' inputs
+  (event study over e = -5..0, 100 grid points). The gap noted in 1.46.0
+  came from a different event-study window and a finer grid, not from the
+  implementation. No source change.
+- **`sp.regress(collinear="pinv")`: minimum-norm OLS on a rank-deficient
+  design** (GitHub #55). The opt-in keeps every column and returns
+  `pinv(X) @ y`, the convention of statsmodels `OLS.fit(method="pinv")`
+  (on the `sqrt(w)`-scaled design under weights), so a forecast from a
+  rolling window whose regressors happen to be collinear is the one that
+  code produced. The individual coefficients are a convention, not
+  identified estimates: standard errors, t statistics, p-values and
+  intervals are NaN, and `model_info` carries `inference="unavailable"`,
+  `rank_deficient=True`, `rank` and `aliased` (the columns the default
+  would have dropped). Fitted values, R-squared, residual degrees of
+  freedom (`n - rank`) and the F statistic belong to the column space and
+  are reported. A full-rank design is fitted as usual. Variance options
+  (`robust=`, `cluster=`, `vce=`, `design=` ...) are refused. The default
+  (`"omit"`) and `"raise"` are unchanged. Coefficients agree with
+  `numpy.linalg.pinv` to 1e-10 with and without weights and an intercept
+  (`tests/test_issue55_pinv_ols.py`).
+
+### Performance
+
+- **`sp.winsor` on a Polars frame: speed with many groups, and memory.**
+  Measured against the Polars expression of `era_pl` after a question
+  from Ian Gow (iangow/era_statpai#17), on 2 million rows, 25 columns and
+  five variables. The values of the two are identical. (1) With `by=` the
+  cut-offs were found with one row mask per group, so the cost grew with
+  groups times rows: 150 s for 20,000 groups. One stable sort on the
+  group code now does it in 3.5 s, with the same floats as before
+  (`tests/test_utils.py`). (2) A Polars frame was converted to pandas
+  whole. Only the columns the call reads (`vars` and `by`) are converted
+  now, and the others stay in the caller's frame: the extra memory at
+  peak fell from about 1.0 GB to 0.43 GB on a 0.35 GB frame, against
+  0.33 GB for the expression. `vars=None` and a `subset=` query string
+  can read any column and still convert the frame. Without `by=` and by
+  fiscal year `sp.winsor` takes 0.2 s and 0.8 s, the expression 0.3 s
+  and 0.6 s; with 20,000 groups the expression (0.4 s) is still faster,
+  and it is the one that stays lazy.
+
+## [1.46.0] — 2026-11-23
+
+A staggered treatment on a multi-level panel (units within places, many
+years, region-by-year shocks), worked through against a county-by-species
+study of a local infrastructure roll-out, and `sp.did_workflow` read
+against the eight-step checklist of Baker et al. (2026). The workflow
+takes fixed effects beyond unit and period, no longer stalls on a long
+panel, and gains effects by subgroup, the covariate balance table and the
+overlap count. ⚠️ `sp.assign_placebo_dates` with a cohort coded 0, and
+`sp.pretrends_power`, which now returns the same number on every call
+under SciPy 1.16 or later.
+
+### Added
+
+- **`sp.did_workflow(absorb=[...])`: fixed effects beyond unit and
+  period.** `absorb=["state#year", "species#year"]` (or a column of cell
+  labels) states parallel trends within those cells, so a shock common to
+  a state in a year is not a violation. The imputation estimator is the
+  one of the three that takes them: it becomes the default and `'cs'` /
+  `'sa'` are refused. Step 1 declares the cells, and step 8 reports the
+  same estimator with unit and period effects only, in place of the
+  alternative estimators, which cannot absorb them. The numbers are those
+  of `sp.did_imputation(fe=[...])`, bit for bit. On noiseless data with
+  region-by-year shocks the absorbed fit returns the true effect and the
+  two-way fit does not (`tests/test_did_workflow_absorb_long_panel.py`).
+- **`wf.heterogeneity(by)`: effects by subgroup in `sp.did_workflow`.**
+  The heterogeneity analysis of Baker et al. (2026, section 4.5): the
+  units are split into the cells of a characteristic and the declared
+  analysis is run inside each, so every cell has its own comparison units
+  and its own parallel-trends assumption. Each row equals the workflow on
+  that cell's rows, bit for bit; the table carries each cell's share of
+  the treated units and the share-weighted average. A test that the cell
+  effects are equal is reported only when no cluster spans two cells. A
+  characteristic that changes within a unit is refused.
+- **`sp.did_workflow` carries the covariate balance table** (step 2,
+  `wf.step("design").evidence["balance"]`) when covariates are declared:
+  baseline levels and changes across the treatment date, weighted and
+  unweighted, the table Baker et al. (2026, section 4.1) ask for. It is
+  the output of `sp.did_balance` for the largest cohort. Reported, not
+  graded.
+- **Step 4 of `sp.did_workflow` reports overlap** when covariates are
+  declared: the number of comparison unit-cells whose estimated
+  propensity score reached the trimming bound, as the fit recorded it
+  (`wf.step("estimate").evidence["overlap"]`).
+- **The workflow report names the source of uncertainty** (new checklist
+  item) and **states the assumption the imputation estimator imposes**:
+  parallel trends between all groups in every period, pre-treatment
+  periods included, in place of the wording for a comparison with the
+  not-yet-treated. The guide `docs/guides/did_workflow.md` maps the eight
+  steps of Baker et al. to the workflow.
+- **Three more published numbers of Baker et al. (2026) are pinned**
+  (`tests/external_parity/test_did_paper_gallery.py`): the event-study
+  averages of Figures 3, 8 and 9 (-0.70, 0.09, -2.25), reproduced at the
+  printed precision by `sp.callaway_santanna` + `sp.aggte`.
+- **Guide: "A staggered treatment on a multi-level panel"**
+  (`docs/guides/did_multilevel_panel.md`). The usual tables of such a
+  paper (two-way regression, event study, group heterogeneity, spillovers
+  by distance, an instrument, counts against logs) and the call that
+  replaces each.
+
+### Changed
+
+- **`sp.did_workflow` without `event_window` reports at most five event
+  times on each side of treatment.** On a 22-period panel the workflow
+  used every lead and lag: the power calculation of step 6 integrates a
+  normal over one dimension per lead and the sets of step 7 enumerate
+  vertices, and neither finished (no result after ten minutes with
+  seventeen leads; 15 seconds now). Step 2 states the range the panel
+  offers and the one reported. A panel with five or fewer event times a
+  side is reported in full as before, and an explicit `event_window` is
+  never changed.
+- **`sp.pretrends_power` / `sp.pretrends_slope_for_power` with more than
+  five pre-periods** integrate the rejection probability to 1e-5, SciPy's
+  default, in place of 1e-7. The tighter setting costs 3 seconds a call
+  at eight pre-periods and 15 at seventeen, and the slope search makes
+  dozens of calls. With five or fewer pre-periods nothing changes.
+
+- ⚠️ **`sp.pretrends_power` and `sp.pretrends_slope_for_power` return the
+  same number on every call under SciPy 1.16 or later.** Those versions
+  integrate the
+  rejection probability with a randomised lattice and draw a new shift per
+  call, so two calls on the same inputs differed in the seventh digit and
+  the slope solved from the power moved with them. The integral is now
+  given a fixed generator. Results move by at most 1.4e-7 relative from
+  those of an earlier release on the same data (Track A module 76, whose
+  Python results were regenerated; the gap to R is unchanged at 3.6e-4,
+  the reference's own integration). Earlier SciPy integrates with a
+  routine that keeps its own generator state and cannot be seeded: there
+  two calls still differ around the eighth digit, as before.
+- **`sp.event_study(intensity=)` says why a dose has no leads.** With an
+  intensity that is zero until treatment starts, every lead regressor is
+  identically zero. The leads were dropped under a message about the
+  window. The warning now names the cause and the remedy: the intensity
+  is the unit's exposure to the event and has to be fixed within the unit
+  (pass the dose at adoption), and a dose that moves over time belongs to
+  `sp.did_multiplegt_dyn` or `sp.continuous_did`. Estimates are
+  unchanged.
+
+### Fixed
+
+- ⚠️ **`sp.assign_placebo_dates` read a cohort of 0 as an event in period
+  0.** The staggered estimators code a never-treated unit as 0 or as an
+  infinite value as often as missing. Such units got no placebo date, and
+  the value 0 entered the distribution the placebo dates were drawn from.
+  0 and infinite values are now never treated, unless the period column
+  itself contains 0. Missing-coded input is unchanged.
+- **The staggered-adoption warning of `sp.feols` / `sp.fepois` with a
+  group-by-period fixed effect.** With `| county + state_year` the check
+  took the state-by-year cell for the calendar and reported "switches on
+  at 33 different dates" for a treatment with 12 adoption years, with a
+  weight share computed on that axis. With the interaction written in the
+  formula (`state:year`, `state^year`) it did not run at all. It now
+  finds the time-named column that the absorbed effect nests and counts
+  on it; the share equals `sp.bacon_decomposition` on the same panel.
+- **`sp.etwfe` no longer emits pandas `PerformanceWarning`** ("DataFrame
+  is highly fragmented") on panels with many cohort-by-period cells. The
+  design columns are attached in one concatenation. Estimates are
+  unchanged.
+- **`sp.did_workflow(estimator="bjs", estimator_options={"fe": [...]})`**
+  raised, because the lead regression of the default pre-trend method is
+  pinned for the unit-and-period model only. With another Y(0) model the
+  workflow now asks for the in-sample leads.
+
+## [1.45.1] — 2026-11-22
+
+⚠️ The smoothness FLCI of `sp.honest_did` and `sp.breakdown_m` no longer
+depends on the installed SciPy version.
+
+### Fixed
+
+- ⚠️ **`sp.honest_did(method="smoothness")` and `sp.breakdown_m`: the
+  fixed-length interval no longer depends on the SciPy version.** The
+  half-length is minimised over a family of affine estimators and is flat
+  near its minimum. The family was indexed by the standard deviation, with
+  the worst-case bias from an SLSQP solve accurate to about 1e-7, and that
+  error moved the minimiser. On the unilateral-divorce event study at
+  `M = 1` the bounds were (-8.35544, 6.74971) under SciPy 1.15 and
+  (-8.35139, 6.75379) under SciPy 1.17, against (-8.35540, 6.74974) from
+  Stata `honestdid`. The family is now indexed by the bias bound and the
+  smallest standard deviation at that bound is a strictly convex quadratic
+  program. Both SciPy versions give (-8.35540, 6.74974), and they agree
+  with each other to 2e-8. Intervals move by up to 6e-4 of a bound where
+  the minimum is flat and by less than 1e-9 on well-conditioned cases
+  (Track A modules 10 and 21 move by at most 1.8e-10). The length of the
+  interval changes by parts in a million; its centre is what moves.
+  `tests/reference_parity/test_honest_flci_frontier.py`.
+
+## [1.45.0] — 2026-11-22
+
+A difference-in-differences study as a protocol. `sp.did_workflow` runs
+the nine steps a DiD paper is now expected to go through and grades each
+one; ⚠️ `sp.did_analysis` reported its pre-trend test and sensitivity
+analysis for a different estimator than the one it reported, and read
+the wrong key of the Bacon decomposition. ⚠️ The five defaults that
+1.44.0 and 1.44.1 announced for 1.45 take effect ("Changed" below); the
+`FutureWarning`s that announced them are gone.
+
+### Changed (defaults announced for 1.45)
+
+Calls that named the argument are unaffected. See MIGRATION.md, "1.44 →
+1.45: announced defaults take effect".
+
+- ⚠️ **`sp.dml(model="plr")` with `ml_g` or `ml_m` unset fits that
+  nuisance by short stacking** over Lasso, Ridge, random forest and
+  gradient boosting, the estimator of `sp.dml_model_averaging` (owner
+  decision 2026-11-17). It was gradient boosting alone. The estimate and
+  its standard error change, and a default fit takes six to seven times
+  as long. `ml_g="gbm", ml_m="gbm"` builds the earlier learners exactly.
+  `sp.DoubleML(model="plr")` follows. IRM, PLIV and IIVM defaults did
+  not change. `model_info["learner_note"]` and `sp.validation_scope`
+  describe the new default (`learners="stack"`; the coverage row of the
+  earlier default is now `learners="gbm"`).
+- ⚠️ **`sp.stacked_did(family="gaussian")` refers p-values and intervals
+  to t(G-1)**, G the clusters of the stacked regression, as Stata
+  `reghdfe` and R `fixest` report and as `sp.event_study` and
+  `sp.sun_abraham` have done since 1.41 (owner decision 2026-11-13).
+  Estimates and standard errors do not change. `crit_dist="normal"`
+  restores the earlier p-values and intervals. `family="poisson"` keeps
+  the normal distribution. `sp.did_summary` and
+  `sp.did_calibrated_simulation` no longer pin the normal rule, so the
+  stacked row of `sp.did_summary` reports the t interval too.
+- ⚠️ **`sp.rkd` reports the bias-corrected estimate with the robust
+  standard error and interval**, the headline of `sp.rdrobust(deriv=1)`
+  (owner decision 2026-11-13). `estimate`, `se`, `pvalue` and `ci`
+  change; `headline="conventional"` restores them. Both sets of numbers
+  stay in `model_info["conventional"]` and `model_info["robust"]`.
+- ⚠️ **`sp.mr_mode` defaults to `stderror="delta"`**, the `TwoSampleMR`
+  convention (owner decision 2026-11-13): the ratio standard errors
+  include the sampling error of the exposure associations. The standard
+  error, interval and p-value change, and the weighted-mode estimate can
+  move because its weights use the same standard errors.
+  `stderror="simple"` restores the earlier numbers, which are
+  `mr_mbe`'s default. `sp.mr("mode", ...)` follows.
+- ⚠️ **`sp.iv_mediate` defaults to `equations="joint"`** (owner decision
+  2026-11-13): the variance of the indirect effect keeps the covariance
+  between the three equations. Only the standard error, interval and
+  p-value of the indirect effect change. `equations="independent"`
+  restores Stata `ivmediate`'s numbers; `sp.from_stata` passes it when
+  it translates `ivmediate`.
+
+### Added
+- **`sp.did_workflow`: a DiD study in nine graded steps.** Declare the
+  target, the comparison group and the clustering level; audit the
+  design; diagnose two-way fixed effects; estimate with a
+  heterogeneity-robust estimator; report the event-study path with
+  simultaneous bands; test pre-trends and report the trend that test
+  would miss; bound violations of parallel trends; vary the estimator,
+  the comparison group, the covariates, the standard error and the
+  outcome scale; write the reporting statement. Every step returns a
+  status (`pass` / `caution` / `fail` / `info` / `skipped`), a finding
+  with its numbers and an action.
+
+  ```python
+  wf = sp.did_workflow(df, y="lemp", id="countyreal", time="year",
+                       cohort="first_treat", target="overall",
+                       control_group="nevertreated", cluster="countyreal")
+  wf.summary(); wf.steps; wf.step("pretrends").evidence
+  wf.estimate, wf.ci, wf.event_study, wf.robustness, wf.report()
+  ```
+
+  It adds no estimator. Each number is the output of the public
+  function that step names (`sp.aggte`, `sp.uniform_bands`,
+  `sp.pretrends_test`, `sp.breakdown_m`, `sp.bacon_decomposition`,
+  `sp.did_summary`, `sp.cs_jackknife`, `sp.functional_form_test`), and
+  the tests assert that equality. The path, the pre-trend test and the
+  sensitivity analysis come from the estimator that produced the
+  headline (`estimator='cs'`, `'sa'` or `'bjs'`).
+  - Treatment timing as `cohort=` (first treated period) or `treat=` (a
+    0/1 path). With `treat=` a path that switches back off fails the
+    design step, and nothing is estimated.
+  - A design that cannot identify the declared target stops at step 2
+    with the way out (no never-treated units, repeated unit-period rows,
+    no comparison group).
+  - `through=None` returns the plan; `wf.advance()` runs the next step
+    and `wf.run("design")` runs up to one. `skip=` leaves out the
+    optional steps.
+  - The statuses use benchmarks the cited papers state: the sensitivity
+    step passes when the sign survives `Mbar = 1`
+    [@rambachan2023more]; the pre-trend step cautions when a linear
+    trend the test detects with 80% power would account for the whole
+    estimate [@roth2022pretest]; the design step flags fewer than ten
+    treated or comparison clusters.
+  - A supporting check that cannot be computed is left out, recorded in
+    `wf.degradations` and announced with a `WorkflowDegradedWarning`.
+  - Exports: `to_markdown`, `to_latex`, `to_excel` (one sheet per
+    table), `to_word`, `to_dict(detail=)`, `plot`, `cite`.
+  Guide: `docs/guides/did_workflow.md`. Order of the steps after Baker
+  et al. (2026) [@baker2026difference] and Roth et al. (2023)
+  [@roth2023whats].
+- **`sp.did_protocol()`** returns the nine steps as a table (question,
+  functions, `paper.bib` keys) without touching data.
+- MCP prompt `did_step_by_step` walks an agent through
+  `did_workflow`; `sp.search_functions` finds it from Chinese queries
+  (规范流程, 标准流程, 分析流程, 操作步骤, 检查清单).
+
+### Fixed
+- ⚠️ **correctness fix: `sp.did_analysis` diagnostics now describe the
+  estimate it reports.**
+  - The event study, the pre-trend p-value and the honest-DiD table
+    were always computed from a TWFE event study (`sp.event_study`),
+    whatever the main estimator was. With `method='cs'` (the default
+    for staggered data) they now come from
+    `sp.aggte(fit, type="dynamic")`, and with `method='sa'` from the
+    Sun-Abraham fit itself. `event_study_result`, `sensitivity` and
+    `diagnostics["pretrend_pvalue"]` change accordingly; `main_result`
+    does not. On the simulated `mpdta` panel the pre-trend p-value
+    moves from 0.494 to 0.574.
+  - The Bacon step read `negative_weight_share`, which is zero by
+    construction in a Goodman-Bacon decomposition, and printed "TWFE
+    likely reliable". It now reports the weight on comparisons that use
+    already-treated units as controls (26.7% on `mpdta`) and no longer
+    calls TWFE reliable.
+  - `cluster=` was not passed to Callaway-Sant'Anna, so the reported
+    standard error ignored it. It is now `clustervars=`.
+  - `method='bjs'` with the default window asked for four leads and
+    raised on panels whose longest pre-treatment history is four
+    periods or fewer. The default now asks for at most (longest
+    history - 1) leads.
+  - A sub-step that fails is recorded in `result.degradations` and
+    warned about (`WorkflowDegradedWarning`); it used to be a line in
+    the step log only.
+
+
+## [1.44.6] — 2026-11-22
+
+Review of Ian Gow's StatsPAI edition of *Empirical Research in
+Accounting* (every chapter read against 1.44.5, each suggestion run):
+⚠️ the fuzzy RD first-stage F, ⚠️ event studies with repeated events of
+one security, `sp.winsor` on polars frames, and normal-reference
+inference for regression results.
+
+### Added
+- **`sp.winsor` gives a polars frame back to a polars caller.** A polars
+  `DataFrame` or `LazyFrame` used to come back as pandas, with `Date`
+  columns turned into datetimes, so the call could not sit in a polars
+  chain. The columns it does not touch are now returned exactly as
+  passed and missing values are null:
+  `df.pipe(sp.winsor, vars=["x"], cuts=(1, 99), replace=True)`. The
+  values equal the pandas route bit for bit (and `era_pl`'s
+  `.era.winsorize()` on the book's data, also with `by=`). pandas input
+  still returns pandas. The mechanism is
+  `_frame_input.returns_input_frame`, for functions that hand the data
+  back with columns changed.
+- **`result.normal_reference()`** on regression results: a copy of the
+  fit whose p-values, intervals, `sp.test` and `sp.regtable` stars use
+  the standard normal in place of Student's t (statsmodels
+  `use_t=False`, Stata `ivreg2` without `small`). Estimates and standard
+  errors are the same; the original fit is left alone. Equal to
+  statsmodels' robust default to 1e-10.
+- `sp.anderson_rubin_ci` and `sp.conditional_lr_ci` accept the frame
+  first, `sp.anderson_rubin_ci(df, y=..., endog=..., instruments=[...])`,
+  as `sp.anderson_rubin_test` does. That spelling raised
+  `TypeError: got multiple values for argument 'y'`. The array form and
+  `data=` are unchanged.
+
+### Fixed
+- ⚠️ **`sp.rdrobust(fuzzy=)` `model_info["first_stage_F"]` is now on
+  the reported variance.** It was computed with a legacy heteroskedastic
+  variance that ignored `vce=`, `cluster=` and the nearest-neighbour
+  default, so it disagreed with the sharp RD of the treatment on the
+  same bandwidths (8.24 against 7.11 on one sample). It now equals
+  `(tau_T / se_T)^2` of R `rdrobust` 4.0.0 to 2e-13 and the sharp fit
+  exactly. The fuzzy estimate, its standard errors and the bandwidths do
+  not move. The weak-first-stage warning (F < 10) is issued on the
+  corrected value.
+- ⚠️ **`sp.abnormal_returns(correlation="calendar")` no longer pairs a
+  security with itself.** Two events of one security share their
+  estimation days, where the two residual series are the same returns
+  fitted twice. Those pairs entered the mean cross-correlation as
+  correlations of one. With one security and several events the mean
+  was 1.0, `kp` was exactly 0 with p = 1 and `adj_patell` a third of
+  `patell`, with no warning. Pairs of the same security are now left
+  out; with a single security the adjustment does not apply, `kp` and
+  `adj_patell` equal `bmp` and `patell`, and a warning says so. Samples
+  with one event per security, and `correlation="event"`, are unchanged.
+- `sp.regress(coef_only=True)` and `sp.feols(coef_only=True)` no longer
+  count toward the specification-search warning. A loop fitting one
+  formula on 626 securities emitted 626 warnings that "its p-value and
+  confidence interval treat it as the only test", for fits that report
+  neither. Fits with inference are counted as before.
+- `sp.regtable(diagnostics=True)` labelled the over-identification row
+  "Hansen J p-value" for a conventional `sp.ivreg` fit, whose value is
+  Sargan's. The row is now named after the test in it ("Sargan
+  p-value", "Hansen J p-value", or "Overid. test p-value" when the
+  columns mix the two).
+- `summary()` of a `coef_only=True` fit (`sp.regress`, `sp.feols`) prints
+  the coefficient column alone. It printed NaN standard-error, statistic,
+  p-value and interval columns under a "z-statistic" label.
+- `sp.feols` with several reference levels (`i(t, ref=[-1, -5])`) now
+  honours `backend=`. The argument was dropped on that route, so
+  `backend="pyfixest"` ran the native engine and an invalid value was
+  accepted. Estimates are unchanged.
+
+## [1.44.5] — 2026-11-21
+
+Seven reports from Ian Gow (#48 to #54): coefficient-only regression
+tables, `predict()` on polars frames, coefficients of a fit with zero
+residual degrees of freedom, ⚠️ one response scale for `sp.glm`
+predictions, a separation warning that needs evidence, and
+`sp.glmnet` at a single small penalty.
+
+### Added
+- `callaway_santanna`, `sun_abraham` and `did_imputation` warn
+  (`AssumptionWarning`) when a cohort of 0 is also an observed period.
+  0 is still read as never treated (R `did` / Stata `csdid`), so no
+  estimate changes; the warning says that units first treated in period 0
+  would be used as controls and that NaN has only one reading.
+- `tests/test_mcp_schema_contract.py`: every argument a curated or
+  auto-registered MCP tool advertises must bind to its function.
+- **`sp.regtable(se_type="none")` prints a coefficient-only table**
+  (#51). The statistic line under each coefficient and the "Standard
+  errors in parentheses" footer go; stars, `stats=` rows and `notes=`
+  stay. `statistic=""` does the same (it left a blank line under every
+  coefficient). Every output (text, HTML, LaTeX, Markdown, Word, Excel,
+  DataFrame, transposed) follows it, and `sp.modelsummary(se_type="none")`
+  now maps to it instead of warning. `se_type` is now checked: a value
+  outside `se` / `t` / `p` / `ci` / `none` raises `MethodIncompatibility`,
+  where it printed standard errors (case is ignored).
+- **`result.predict()` takes polars and Arrow frames** (#49). The
+  `predict` methods of result objects (`sp.regress`, `sp.logit`,
+  `sp.probit`, `sp.glm`, `sp.poisson`, `sp.nbreg`, `sp.ivreg`, `sp.feols`,
+  `sp.gam`, the forests, mixed models and the rest) convert a polars
+  `DataFrame` / `LazyFrame` or Arrow table to pandas first, through the
+  same `_frame_input` layer as the `sp.*` functions. Predictions equal
+  those for `new.to_pandas()`, in input row order; pandas arguments pass
+  by identity.
+- **`sp.regress(coef_only=True)` / `sp.feols(coef_only=True)` return the
+  coefficients of a full-rank fit with zero residual degrees of freedom**
+  (#50): as many complete observations as parameters, fixed effects
+  counted. Standard errors, t statistics, p-values, intervals, F and
+  adjusted R² are NaN, `df_resid` is 0 and `model_info['inference']` is
+  `'unavailable'`; `sp.regtable` leaves the statistic cell empty. The
+  default still raises `DataInsufficient`, and its recovery hint now
+  names the option. `sp.feols` on the native engine raised a bare
+  `ZeroDivisionError` for such a design with absorbed fixed effects; it
+  now raises `DataInsufficient`.
+
+### Fixed
+- `sp.preflight(method="iv")` and the MCP `preflight` tool now run the
+  first-stage strength check when the model is named by its columns
+  (`treatment=` / `instrument=` / `instruments=` / `covariates=`), not only
+  for a formula. Before, a call by named columns skipped the check, so a
+  dead instrument passed. The MCP tool also advertises `formula=` and
+  `instruments=`. Same first-stage regression and F statistic as the
+  formula path.
+- **⚠️ correctness fix: `sp.glm` reports one response scale** (#53).
+  `fitted_values()` and `predict()` floored binomial probabilities at
+  1e-15 (and clamped other families' means to [1e-15, 1e15]) while
+  `predict(data)` on the same rows returned the exact inverse link. All
+  three now return the inverse link of the fitted linear predictor.
+  Coefficients, standard errors, deviance and log-likelihood are
+  unchanged. See MIGRATION.md.
+- **The separation warning claims separation only with evidence** (#53;
+  `sp.glm`, `sp.logit`, `sp.probit`, propensity fits, `sp.bma`). "The
+  maximum-likelihood estimates do not exist" is reported only when a
+  linear-programming check finds a separating direction or the fitted
+  index classifies every observation. Fitted probabilities at 0 or 1 on
+  data that are not separated raise a `StatsPAIWarning` describing a
+  finite optimum. Quasi-complete separation is also detected when the
+  iterations stop before the probabilities reach machine precision.
+- **`sp.glmnet(family="binomial")` with a single small `lambda_`** (#54)
+  could overflow from the cold start and return probabilities of 0. A
+  penalty that fails is refitted along a decreasing warm-started path,
+  and the `ConvergenceWarning` names any penalty that still fails. Fits
+  that already converged are unchanged.
+- **The `sp.regtable` sample-size warning names the switch that silences
+  it** (#48). It said to add `notes=[...]`, which documents the
+  difference but leaves the warning. It now says to explain the
+  difference in `notes=` and pass `consistency_check=False`, and that
+  this switch governs only the sample-size check.
+- **Infinite-value hint covers category labels** (#52). A column read
+  only as labels (`C()`, `i()`, `factor()`, a fixed effect after `|`)
+  could already hold `-inf` since 1.44.3, which keeps never-treated units
+  in an event study such as `sp.feols("y ~ i(t, ref=-1) | unit + year")`.
+  A test now pins the issue's two-way FE example against the fit with
+  `-inf` recoded to a finite reference level. The `DataInsufficient` hint
+  raised for numeric uses now says so, where it only offered recoding to
+  NaN (which drops those rows).
+
+## [1.44.4] — 2026-11-21
+
+`result.report()`: the estimate and interval to report, given the fit's own
+diagnostics (weak IV, pre-trends, RD density, few clusters, overlap), in
+`summary()`, every MCP estimator reply and `sp.audit`'s new `verdict`.
+Also: data-hygiene warnings, `sp.did(method="cs")` on a 0/1 treatment, ⚠️
+seven more column-list estimators refuse a text regressor, and spatial ML
+standard errors that no longer depend on the platform.
+
+### Added
+- **`result.report()`: the estimate and interval to report, given the fit's
+  own diagnostics.** A fit holds the conventional interval and, next to it,
+  the diagnostics that say when that interval cannot be trusted. `report()`
+  reads the two together and returns `status` (`conventional`, `adjusted`,
+  `caution` or `refuse`), `estimate`, `ci`, `ci_method`, the `basis` in
+  sentences, the fit's own numbers under `conventional`, and every robust
+  quantity it computed under `alternatives`. The fit's `estimate`, `se` and
+  `ci` are unchanged. Rules:
+  - IV, one instrument, first-stage F below 104.7 [@lee2022valid]: the
+    Anderson-Rubin set (the tF interval when the arrays are not available:
+    weights, clustering); a refusal when that set is unbounded.
+  - IV, several instruments, effective F below the Montiel Olea-Pflueger
+    10% critical value [@olea2013robust]: LIML with the Anderson-Rubin set.
+  - Event-study DiD, pre-trend test rejected or with less than 80% power
+    against the linear trend that would move the truth out of the
+    conventional interval [@roth2022pretest]: the smoothness interval with
+    M = 0 [@rambachan2023more]; the relative-magnitude interval at
+    Mbar = 1 alongside.
+  - RD: flagged when the density test rejects at 5%, refused at 1%
+    [@mccrary2008manipulation; @cattaneo2020simple].
+  - Clustered regression with fewer than 30 clusters: the inverted wild
+    cluster restricted bootstrap interval [@cameron2008bootstrap].
+  - AIPW / IPW / DML with more than 5% of propensities at the overlap
+    bound: a caution, with the same call refitted on propensities in
+    [0.1, 0.9] as a labelled alternative estimand [@crump2009dealing].
+
+  `summary()` prints the report at its foot when it differs from the fit;
+  `to_dict(detail="agent")`, every MCP estimator reply and the
+  `pipeline_did` / `pipeline_iv` / `pipeline_rd` replies carry it right
+  after the headline; `sp.audit` repeats it as `verdict`. The MCP server
+  instructions tell a client to report it.
+- **Data-hygiene warnings.** `sp.preflight` and every MCP estimator reply
+  that used a data frame carry `data_warnings` for missing-value codes left
+  as numbers (-99, 999, ...; flagged only when the value repeats and sits
+  more than three interquartile ranges from the rest of the column) and
+  for exact duplicate records in data with a continuous column.
+- `sp.honest_did` accepts `M`, `Mbar`, `m_bar` and `Mvec` for the grid, and
+  a single number as a one-point grid.
+
+### Changed
+- `sp.audit`: an existence-only check (`honest_did`) that is marked passed
+  carries a note that it records only that the analysis was run. Having
+  run a sensitivity analysis is not a finding that the estimate is robust;
+  the new `verdict` says what to report.
+- `sp.did(method="cs")` and `method="sun_abraham"` read a 0/1 treatment
+  indicator that switches on within unit as `method="auto"` already did
+  (the cohort is the first treated period), instead of refusing the column
+  as a malformed cohort.
+- MCP: a data-source argument sent as a placeholder (`"None"`, `""`, `[]`,
+  an unknown handle next to a real path) is treated as absent instead of
+  raising "exactly one data source". `sp.preflight(method="iv")` checks
+  `y` / `treatment` / `instrument` / `covariates` when no formula is given.
+
+### Fixed
+- `sp.sdem`, `sp.gns`, `sp.sac`: the ML standard errors invert the
+  analytic observed information instead of a finite-difference Hessian.
+  The step-based Hessian lost about 1e-6 relative to rounding, and that
+  part differed between machines: the GNS intercept SE was 1.2e-6 from
+  Stata `spregress, ml` on Linux and 2e-7 on macOS. SEs move by at most a
+  few parts in 1e7 and no longer depend on the platform; all eight Stata
+  cells (SDEM / GNS / SAC) are within 3.1e-7.
+- `sp.rddensity`: the result no longer carries a `se_positive` violation.
+  Its headline is a test statistic, which has no standard error by
+  construction.
+- **⚠️ correctness fix: seven more column-list estimators refuse a text
+  regressor.** A sweep of the 430 registered functions that take columns
+  as a list (`x=`, `covariates=` ...) found `sp.xtabond`, `sp.xtdpdsys`,
+  `sp.ardl`, `sp.xtpcse`, `sp.xtregar`, `sp.mmqreg` and `sp.ridge` (`y=` /
+  `x=` entry) fitting a column of digit labels as one number, with
+  estimates identical to the float-coded column. (`sp.shrinkage` keeps its
+  documented rule: numbers stored as text are read as numbers, labels
+  raise.) They now
+  raise `MethodIncompatibility`, as the other column-list entries did
+  since 1.44.3. `sp.ridge("y ~ x + g", data=...)` expands such a column.
+  See MIGRATION.md.
+- **⚠️ correctness fix: covariate lists of fourteen causal estimators
+  expand a text or `category` column.** The rest of the sweep found
+  `sp.match` (and so `sp.psm`), `sp.didregress`, `sp.twowayfeweights`,
+  `sp.westfall_young`, `sp.qte(controls=)`, `sp.multi_treatment`,
+  `sp.fect`, `sp.dml_did`, `sp.dml_panel`, `sp.dynamic_dml`,
+  `sp.dml_model_averaging`, `sp.conformal_cate` (and `sp.conformal_ite`),
+  `sp.bcf` and `sp.bcf_ordinal` casting such a column to its numeric
+  values. They now take the library's covariate-list rule
+  (`core/_covariates.py`, used by IPW, AIPW, TMLE, matching and the
+  staggered DiD estimators): each level other than the first
+  becomes a `g[T.level]` indicator. Results equal the call with those
+  indicators passed explicitly. A second sweep, with the extra arguments
+  the first one skipped (treated unit, mediator, cohort ...), added
+  `sp.mediate`, `sp.mediate_interventional`, `sp.stteffects`, `sp.akm`,
+  `sp.mc_synth`, `sp.did_timevarying_covariates`,
+  `sp.ddd_heterogeneous(x=)` (base-period covariates), the three
+  negative-control estimators and `sp.bcf_longitudinal`.
+- **⚠️ correctness fix: thirteen more regressor lists refuse a text
+  column.** `sp.glmnet`, `sp.ivqreg` (`exog=`, `instruments=`),
+  `sp.rlasso_iv`, `sp.interactive_fe`, `sp.etregress`, `sp.truncreg`,
+  `sp.panel_fgls`, `sp.frontier`, `sp.xtfrontier`, `sp.zisf`, `sp.lcsf`,
+  `sp.arima(exog=)`, `sp.noisy_covariates`, `sp.xtintreg`, `sp.finegray`
+  and `sp.orthogonal_to_bias(features=)` raise `MethodIncompatibility`
+  where they fitted the codes.
+- **`sp.panel(method="fd")` omits a regressor the differences remove.** A
+  regressor constant within units raised a bare `LinAlgError`; it is now
+  omitted with a warning, as `method="fe"` does (Stata omits it too), and
+  the fit equals the one without it. `method="be"` with `cluster=` raises
+  `MethodIncompatibility` (Stata's `xtreg, be` has conventional SEs only)
+  instead of linearmodels' `ValueError`.
+- **Spatial ML estimates no longer depend on the machine.** `sp.sar`,
+  `sp.sem`, `sp.sac`, `sp.sdem` and `sp.gns` stopped their Nelder-Mead
+  search wherever the simplex shrank below tolerance. On the flat
+  rho-lambda ridge of a GNS likelihood that point moved with the
+  platform's rounding, and one coefficient differed by 1e-6 between two CI
+  runners (Parity guards on 1568a530e failed against Stata `spregress` by
+  1.05e-6 relative). Newton steps on the analytic gradient of the
+  concentrated likelihood now finish at the stationary point: the result
+  is the same to 1e-14 however loosely the simplex stops. Estimates move
+  in about the seventh significant digit; log-likelihoods are unchanged
+  to 1e-12.
+- **`sp.bcf_longitudinal(n_bootstrap=)` below 20** ran every draw and then
+  failed with "Only 5/5 bootstrap draws succeeded". It now says that the
+  standard errors need at least 20 draws.
+- **`sp.panel(method="re")` with a text regressor.** It raised a bare
+  `TypeError` (unit means of a text column) where the other methods
+  expand the column into linearmodels' indicators (`g.10`). The default
+  `ssc=` covariance also rebuilt the design by casting the labels. Both
+  now use the indicators; coefficients and standard errors equal the fit
+  on explicit dummies for every method.
+
+## [1.44.3] — 2026-11-19
+
+Fixes from running the Python Polars edition of *Empirical Research in
+Accounting* through StatsPAI. ⚠️ A text column of digit labels used as a
+regressor was fitted as one number in nine estimators; it is now expanded
+into indicators, or refused where the estimator has no factor expansion.
+Also: `inf` as a factor level, regression-table `keep=` / `drop=`
+patterns, `sp.rdplot(masspoints=)`, and `sp.rd2d` numbers that no longer
+depend on the platform.
+
+### Changed
+- **`sp.winsor` warns where it departs from `farr::winsorize`.** With
+  `by="year"` it equals the book's `group_by(year) |> mutate(across(x,
+  winsorize))` to the last digit, now pinned by a golden test. Two inputs
+  are handled differently and now raise a `StatsPAIWarning` with the count
+  in `diagnostics`. Infinite values stay out of the cut-offs (farr counts
+  them, which moves the cut-offs, and pulls them in). Rows with a missing
+  `by=` key are left alone, as in Stata's `winsor2, by()` (dplyr
+  winsorizes them as a group of their own). No number changes.
+
+### Fixed
+Found by running the Python Polars edition of Gow and Lubberink,
+*Empirical Research in Accounting*, chapter by chapter against StatsPAI.
+The review is in `docs/dev/2026-11-19-era-pl-book-review.md`.
+
+- **⚠️ correctness fix: a text regressor in `sp.poisson`, `sp.nbreg`,
+  `sp.ologit`, `sp.oprobit`, `sp.mlogit`, `sp.qreg`, `sp.ivreg`, `sp.iv`
+  and `sp.cox` is now expanded into indicators.** A column of digit
+  labels (Fama-French industry `"1"` to `"12"`, a SIC code kept as text)
+  was cast to float and fitted as one numeric regressor, with no warning.
+  Letter labels raised `ValueError`. Such a column now goes through the
+  formula path, as `C(name)` would, and the coefficients equal
+  statsmodels' and pyfixest's (`g[T.10]`, `g[T.2]` ...). Estimators with
+  no factor expansion now raise `MethodIncompatibility` instead of fitting
+  the codes: `sp.zinb`, `sp.zip_model`, `sp.hurdle`, `sp.clogit`,
+  `sp.xtnbreg`, `sp.hdfe_ols` (write `i.g`), `sp.rifreg`, `sp.heckman`,
+  `sp.fracreg`, `sp.betareg`, `sp.liml`, `sp.jive`, `sp.lasso_iv`,
+  `sp.survreg`, `sp.mixed`, `sp.meglm` / `sp.melogit` and the `y=` / `x=`
+  column-list entries of the count, logit / probit, tobit, quantile and
+  ordered models. A text outcome or endogenous regressor of `sp.ivreg` is
+  refused. Numeric and boolean columns are not affected. See
+  MIGRATION.md.
+- **A column read only as category labels may hold `inf`.** The book
+  codes a never-treated firm's event time as `-inf` inside `C(t,
+  Treatment(reference=-1))`. `sp.regress` and `sp.feols` refused the
+  whole call. A column that appears only as the first argument of `C()`,
+  `i()` or `factor()`, or as a fixed effect after `|`, is now exempt from
+  the infinite-value refusal, as in statsmodels, pyfixest and fixest.
+  Infinite values in a numeric use (a regressor, the outcome, weights)
+  are still refused.
+- **`sp.regress` rejects unknown keywords on every variance path.** With
+  `cluster=[a, b]`, `vce="cr2"`, `"cr3"`, `"conley"`, `"jackknife"` or
+  `dfadjust=True` the call returned before the check, so
+  `cluster=["firm", "year"], ssc=...` returned default two-way standard
+  errors without a word. It now raises `TypeError`, as the one-way path
+  did.
+- **`sp.regtable` / `sp.esttab` `keep=` and `drop=` take patterns.** An
+  entry that is not a coefficient name is read as a glob (`*`, `?`, as in
+  Stata's `esttab`) or a regular expression searched in the name (as in
+  fixest, pyfixest and maketables `etable`), so `drop=["fyear"]` hides
+  every `C(fyear)` term and its interactions. Such an entry used to
+  select nothing without a word; an entry that matches nothing now warns.
+  Exact names select exactly as before.
+- **`sp.rdplot(masspoints=)`.** R's `rdplot` option (`"adjust"`, the
+  default and the behaviour so far, `"check"` or `"off"`) is passed to the
+  bin selection; the book's RD chapter uses `masspoints="off"`.
+- **`sp.rd2d` gives the same numbers on every platform.** Distances to the
+  boundary points were computed with `np.hypot`, whose last bit depends on
+  the platform's maths library. On a lattice of mass points, distances
+  that are equal in exact arithmetic then tied on one machine and not on
+  another, and the `cqt` quantile cut moved a group of observations: with
+  numpy 2.2 on some Linux runners, one boundary point of
+  `approach="distance", masspoints="adjust"` had a 0.16% smaller
+  bandwidth and an estimate 1e-3 away from R `rd2d`. Distances are now
+  `sqrt(d1^2 + d2^2)` from basic operations, as in R. On macOS the numbers
+  are unchanged to the last digit or two.
+
+## [1.44.2] — 2026-11-18
+
+`sp.dml(model="plr")` fits the announced 1.45 default today, with
+`ml_g="stack", ml_m="stack"`, on every PLR option. No number changes
+and the default learner is still gradient boosting.
+
+### `sp.dml(model="plr")` short-stacks a roster of learners
+
+#### Added
+- **`ml_g=` / `ml_m=` take a roster.** `"stack"` is Lasso, Ridge, random
+  forest and gradient boosting, the roster of `sp.dml_model_averaging`
+  and the announced 1.45 default; a list gives the candidates
+  (estimators, aliases, or `(label, estimator)` pairs). Each candidate is
+  cross-fitted on the partition of the fit, and the out-of-fold
+  predictions are combined by the constrained least squares of Ahrens,
+  Hansen, Schaffer and Wiemann (2025), one set of weights per nuisance.
+  The stacked prediction takes the place of a single learner's, so the
+  scores and variances of the PLR class apply as they are.
+  `model_info["stacking"]` holds the weights and each candidate's risk.
+- This closes the list 1.44.1 left for the switch of the default. With a
+  roster, `sp.dml` now runs `score="IV-type"` (the third nuisance is
+  stacked too, with its own weights), two-way `cluster=`, `design=`,
+  `sample_weight=`, `n_rep=`, several treatments and the benchmark refit
+  of `sp.dml_sensitivity`. `store_oof=` and `external_predictions=` are
+  IRM features that a PLR fit refuses whatever its learners are, so they
+  need nothing.
+- Evidence (`tests/test_dml_short_stack.py`): a roster in `sp.dml` equals
+  `sp.dml_model_averaging` with the same candidates to rounding (rel
+  1e-12) plain, weighted, clustered, repeated and all three together; a
+  roster of one learner equals that learner on the IV-type score, two-way
+  clusters, a stratified clustered design and their combinations; the
+  stacked nuisance never has a larger risk than a candidate; the three
+  new paths cover a known coefficient.
+- No existing number changes. A call without a roster runs the code it
+  ran before, and the default learner is still gradient boosting. The
+  `FutureWarning` now also names `ml_g="stack", ml_m="stack"` as the way
+  to fit the 1.45 default today.
+- Other models (`irm`, `pliv`, `iivm`) and `ml_r=` refuse a roster.
+
+## [1.44.1] — 2026-11-17
+
+The warning of `sp.dml(model="plr")` names its replacement, and
+`sp.dml_model_averaging` gains the two options of `sp.dml` that the
+replacement needs. No number changes.
+
+### `sp.dml_model_averaging(cluster=, n_rep=)`
+
+#### Added
+- **`cluster=`**: one-way cluster-robust short stacking and model
+  averaging. Folds are formed over whole clusters, the estimate is the
+  cluster-weighted solution of the score and the standard error comes from
+  within-cluster score sums (Chiang, Kato, Ma and Sasaki 2022), the
+  computation of `sp.dml(cluster=)`. For the per-candidate rules
+  (`equal`, `inverse_risk`, `single_best`) the covariance between
+  candidates is the cluster one. `fold_indices` that split a cluster are
+  refused; two-way clustering stays in `sp.dml`.
+- **`n_rep=`**: repeated cross-fitting with seeds `seed, seed + 1, ...`,
+  aggregated as `sp.dml(n_rep=)` does: the median estimate and
+  `se**2 = median(se_r**2 + (theta_r - theta)**2)`. `model_info` holds
+  `theta_reps` / `se_reps`, and the reported weights are means over
+  repetitions.
+- Evidence: with one candidate the function and `sp.dml` cross-fit the same
+  learner on the same folds, and they agree to rounding (rel 1e-12) under
+  `cluster=`, `n_rep=3`, both, and `cluster=` with `sample_weight=`; two
+  copies of one candidate under equal weights reproduce that candidate's
+  cluster standard error (`tests/test_dml_model_averaging.py`).
+- These are the paths `sp.dml(model="plr")` has to keep when short
+  stacking becomes its default (1.45 at the earliest). Still to do at the
+  switch: route `sp.dml`'s default PLR fit through the stacked nuisances
+  for `score="IV-type"`, two-way `cluster=`, `design=`, `store_oof=` and
+  `external_predictions=`, or keep gradient boosting on those paths and
+  say so.
+
+### `sp.dml` PLR default learner: the replacement is named
+
+- **From 1.45 (no earlier) the default of `sp.dml(model="plr")` is short
+  stacking over Lasso, Ridge, random forest and gradient boosting**, the
+  estimator `sp.dml_model_averaging` fits today. 1.44.0 announced the
+  change without naming a replacement; the `FutureWarning`, the
+  coverage note that `summary()` prints and the docstring now name it.
+  Nothing changes numerically in this release, and `ml_g="gbm",
+  ml_m="gbm"` still keeps today's estimates.
+- The choice rests on three simulation studies. Pooled over the fifteen
+  design cells where some learner covers (the JSS manuscript's
+  six-design table, `tests/reliability/dml_learners.py`, and the new
+  study below without its two interaction cells), short stacking covers
+  better than gradient boosting on eleven, and its lowest coverage is
+  0.720 against 0.540. It covers less on the four with smooth additive
+  confounding in ten covariates (0.720 to 0.870 against 0.863 to 0.900)
+  and is six to seven times slower to fit.
+- New study `tests/reliability/dml_default_candidates.py` (300
+  replications per cell, seven designs) compared the default with
+  boosting and histogram boosting with early stopping, Lasso on a spline
+  basis, a stack of Lasso and boosting, and short stacking. Its decision
+  rule, fixed before the first run, did not separate the candidates:
+  with two interacting confounders every learner covered under 0.04.
+  Short stacking was left out of the first run by oversight and added
+  after it; the study file says so.
+- The coverage note for the default learners now gives the range from
+  the package's simulations (0.54 to 0.94) instead of the single Track B
+  number.
+
+## [1.44.0] — 2026-11-17
+
+The 2026-11-13 wave (owner decisions, four probes, two SE calibration
+screens, reference parity for six more families, features a referee asks
+for by name) plus the fixes that turned the nightly green:
+
+- 31 ⚠️ correctness fixes, each listed below with the old and new number:
+  among them `sp.dose_response` (the headline is the interquartile
+  contrast its label names), bounds p-values and the `sp.ml_bounds` band,
+  `sp.sbw` and CEM standard errors, `sp.var` p-values, `sp.cox(strata=)`
+  concordance, `sp.lingam` / `sp.pcmci` / `sp.notears` following their
+  papers, and `sp.feols` IV diagnostics.
+- New functions and options: meta-regression and trim-and-fill,
+  `sp.srm_test`, exact Cox ties, GLM g-computation, `sp.icp`,
+  `iv_mediate(equations='joint')`, `stacked_did(crit_dist=)`,
+  `rkd(headline=)`, Oaxaca stochastic SEs, and more (see Added below).
+- One default changes now, as 1.43 announced: `sp.event_study_vcov`
+  raises on a fit with no joint covariance unless `allow_diagonal=True`.
+- Five defaults are announced with a `FutureWarning`, to change no earlier
+  than 1.45: `sp.mr_mode(stderror=)`, `sp.stacked_did(crit_dist=)`,
+  `sp.rkd(headline=)`, `sp.iv_mediate(equations=)` and the PLR default
+  learner of `sp.dml`. Numbers do not change in 1.44; each warning names
+  the argument that keeps them.
+- `sp.feols(backend="native")` no longer switches engines when pyfixest
+  is installed.
+
+### `sp.dml` PLR default learner announced (2026-11-17)
+
+- **`sp.dml(model="plr")` default learner, to be replaced no earlier than
+  1.45.** A PLR call (`sp.dml` or `sp.DoubleML(...).fit()`) that leaves `ml_g` or
+  `ml_m` unset now raises a `FutureWarning` naming the unset learner;
+  a fit from `external_predictions=` is silent.
+  Its gradient-boosting nuisances cover 0.87 to 0.94 instead of 0.95 in the
+  package's Monte Carlo checks. Nothing changes numerically. Pass
+  `ml_g="gbm", ml_m="gbm"` to keep the current estimates; that pin builds
+  the same learners and silences the warning. The replacement is not chosen
+  yet: short-stacking (`sp.dml_model_averaging`) fixes the Track B design
+  but covers 0.73 on the nonlinear n = 500 cell of
+  `tests/reliability/dml_learners_results.json`. IRM, PLIV and IIVM
+  defaults are not part of the change.
+
+### Nightly repairs before the release (2026-11-17)
+
+#### Changed
+- **`sp.event_study_vcov` defaults to `allow_diagonal=False`**, as 1.43
+  announced. A fit with no joint event-study covariance raises
+  `MethodIncompatibility` instead of returning `diag(se**2)` with a
+  `FutureWarning`; pass `allow_diagonal=True` to keep the diagonal.
+
+#### Fixed
+- **`sp.feols(..., backend="native")` no longer switches engines when
+  pyfixest is installed.** When the native engine refused absorbed or
+  collinear regressors, `feols` (unlike `fepois` / `feglm`) fell through to
+  the varying-slope engine whenever pyfixest was importable. That engine
+  could not parse `i(year, ref=2000)` (a bare `ValueError`) and fitted
+  `C(sid)` dummies absorbed by `| sid` without a word. `backend="native"`
+  now raises the native `NumericalInstability`, naming the absorbed or
+  collinear terms, whether or not pyfixest is installed, as it already did
+  without it. `backend="auto"` still hands such fits to pyfixest. Found by
+  the nightly matrix (every cell with pyfixest).
+- The type stub declares `sp.srm_test`, `sp.meta_regression`,
+  `sp.trim_and_fill` and their result classes.
+- The ai-agents-mcp task page prints its top search hits sorted, so a
+  reordering inside the top three no longer breaks the page.
+
+### Owner decisions of 2026-11-13
+
+The eight work lines of 2026-11-13 each ended with questions about defaults
+and labels. They were decided the same day; the record, with the items kept
+as they are and the reasons, is `docs/dev/2026-11-13-owner-decisions.md`.
+The rule is the one of the 2026-10-20 wave: no number changes now except
+the one item marked ⚠️, and a default that should change is announced with
+a `FutureWarning` first. Evidence is in
+`tests/test_owner_decisions_2026_11_13.py` and
+`tests/test_owner_decisions_2026_11_13_traced.py`.
+
+#### Fixed
+- **⚠️ correctness fix: the headline of `sp.dose_response` is the
+  interquartile contrast it was described as.** `estimate` (labelled
+  `E[Y(t75)] - E[Y(t25)]`, `model_info['effect_25_to_75']`, called "the
+  25th-75th percentile effect" in the docstring and in the function's own
+  warning through 1.43.1) was read at grid points `int(0.25 k)` and
+  `int(0.75 k)` of the `k = n_dose_points` equally spaced doses, which are
+  not the quartiles of the treatment and move with `k`. It is now the curve
+  at the 75th percentile of the observed treatment minus the curve at the
+  25th, for `method='gps'` and `method='dr'`; `model_info['dose_25']` /
+  `['dose_75']` hold the two doses and `summary()` prints them. NHEFS,
+  weight change on smoking intensity (quartiles 10 and 30 cigarettes),
+  Hirano-Imbens quadratic models: 1.0974 (SE 0.5279, doses 11.2 and 31.8)
+  with `n_dose_points=10` and 0.9702 (SE 0.5243, doses 12.7 and 32.2) with
+  20 before; 1.2752 (SE 0.5291) for both after. `method='dr'`,
+  `n_dose_points=10`: 4.2639 (SE 3.8279) before, 3.6071 (SE 3.1820) after.
+  The curve in `detail`, its bands and `avg_marginal_effect` are unchanged
+  bit for bit. In the SE calibration screen the interval of the old
+  headline covered the population interquartile effect in 0.25% of draws;
+  the new one covers it in 84% (93.5% for the contrast between the two
+  sample quartiles, which is what the interval is built for). The three
+  `dose_response` rows of the screen were rerun.
+- **`sp.dml(model='pliv')` labels its estimand `theta`, not `LATE`.** The
+  coefficient of the partially linear IV model (DoubleML's target
+  parameter) is a local average treatment effect only under the conditions
+  of the interactive IV model, which is `model='iivm'` and keeps the label.
+  The number is unchanged.
+- **`sp.regress` docstring: `robust='hac'` uses t(N - K) critical values.**
+  It said "normal critical values"; the p-values and intervals have always
+  been those of Stata `newey`. Only the sentence changed.
+- **`sp.match(...).summary()` labels its balance table and prints the
+  matched one.** The table under "Detailed Estimates" was the balance
+  before matching, unlabelled. It is now headed "Covariate Balance, before
+  matching", followed by "Covariate Balance, after matching" when the fit
+  holds a matched sample, each with a line naming the SMD denominator.
+  `detail` is still the before-matching table.
+
+#### Added
+- **Announced default changes** (`FutureWarning` when the option is not
+  given; either value passed explicitly is silent; numbers unchanged; the
+  switch comes no earlier than 1.45, see MIGRATION.md):
+  - `sp.mr_mode(stderror=)`: `'simple'` today, `'delta'` later (the
+    `TwoSampleMR` convention; on that package's example data the `'simple'`
+    standard error is 2.7 times smaller).
+  - `sp.stacked_did(crit_dist=)`, a new option with the name and values
+    `sp.event_study` and `sp.sun_abraham` use: `'normal'` today, `'t'`
+    (t(G - 1), as Stata `reghdfe` and R `fixest` report for the stacked
+    regression) later. `'t'` reproduces the p-values and intervals of
+    `fixest` on the Track A module 75 stack to 1e-6. `family='poisson'`
+    keeps the normal distribution.
+  - `sp.rkd(headline=)`, a new option: `'conventional'` today, `'robust'`
+    (the bias-corrected estimate with the robust standard error and
+    interval, the headline of `sp.rdrobust`) later. Both sets of numbers
+    stay in `model_info`.
+  - `sp.iv_mediate(equations=)`: `'independent'` (the `ivmediate`
+    variance) today, `'joint'` later.
+- `sp.sdid(method='sc', se_method='jackknife')` warns
+  (`AssumptionWarning`, with an entry in
+  `model_info['diagnostics']['sc_jackknife_se']`): the fixed-weight
+  jackknife is not a valid standard error for the synthetic-control
+  weights. It was 4.2 times the sampling standard deviation in the SE
+  calibration screen, and R `synthdid` returns the same number. The number
+  is unchanged.
+- `sp.tmle` with its default Super Learner library reports learners that
+  did not converge once, as an `AssumptionWarning` naming the learner, the
+  nuisance and the remedy (rescale the covariates or pass a library), and
+  records it in `model_info['diagnostics']['super_learner_convergence']`,
+  in place of one sklearn `ConvergenceWarning` per internal fit. Estimates
+  are unchanged; warnings from a library the caller passes are not touched.
+- `sp.ips` / `sp.snips` and `sp.ope.ips` / `sp.ope.snips` each state their
+  argument order and point at the other API, and raise
+  `MethodIncompatibility` when the two policy arrays arrive in the other
+  API's order in a way the shapes show (a per-row vector where a matrix
+  belongs). Values are never used to guess.
+- Every balance function names the denominator of its standardized mean
+  differences: `sp.match` tables carry `attrs['smd_denominator']` (pooled
+  SD of the raw sample, before and after matching), `sp.ps_balance` tables
+  likewise (`sp.love_plot` uses the pooled SD of the weighted sample), and
+  the `sp.bal_tab` and `sp.love_plot` docstrings say how the three differ.
+  No number changed; the table of conventions is in
+  `docs/dev/modules/treatment_effects.md`.
+
+### Features a referee asks for by name: survival and epidemiology (2026-11-13)
+
+The epidemiology probe ended with a list of things an analysis plan asks
+for by name. Each is now an option of the function that should have it.
+Defaults and the numbers of existing calls are unchanged. References are
+run on the same bytes (`tests/reference_parity/test_gaps_epi_parity.py`, 64
+tests: R survival 3.8.3, marginaleffects 0.32.0, WeightIt 1.7.0, geepack
+1.3.13, PSweight 2.1.2; Stata 18 `stcox`, `streg`, `teffects ra`, `mixed`,
+`melogit`).
+
+#### Added
+- **`sp.cox(ties="exact")`.** The exact partial likelihood for tied failure
+  times, with strata and delayed entry. Equal to R `coxph(ties = "exact")`
+  and Stata `stcox, exactp` to 1e-11 (coefficients, standard errors,
+  log-likelihood, score and Wald tests). Each event time costs the size of
+  the risk set times the number of ties, not the number of subsets. Weights,
+  robust and clustered variances and `ph_test()` are refused, as in R and
+  Stata. The baseline hazard is R `basehaz`'s.
+- **`sp.aft(robust=, cluster=)`.** Sandwich variances of the AFT model, with
+  Stata's `N/(N-1)` and `G/(G-1)` (`streg, vce(robust | cluster)`); R
+  `survreg(robust = TRUE)` is the same matrix without the factor. Standard
+  errors agree to 7e-7; coefficients to 1e-13.
+- **`sp.g_computation(outcome_model="logit" | "poisson", contrast=)`.**
+  Standardisation with a logistic or Poisson outcome model, and the risk
+  difference, risk (rate) ratio and marginal odds ratio. With `by_arm=True`
+  and `se_method="analytic"` it is Stata `teffects ra (y x, logit)` to 1e-14
+  (ATE, ATET, potential-outcome means; the ratios equal `nlcom` to 1e-10,
+  with log-scale intervals). Without `by_arm` it equals
+  `marginaleffects::avg_comparisons` of the `glm` to 1e-14.
+- **`sp.ipw(truncate=(0.01, 0.99))`.** Percentile truncation of the weights,
+  R `WeightIt::trim(at = 0.99, lower = TRUE)` (order-statistic percentiles,
+  focal arm untouched for ATT / ATC), to 1e-14. With
+  `se_method="sandwich"` the standard error holds the truncated weights
+  fixed and equals the HC0 error of the weighted regression.
+- **`sp.gee`: QIC.** `diagnostics["QIC"]`, `["QICu"]`,
+  `["Quasi-likelihood"]` and `["CIC"]`, the numbers of `geepack::QIC`
+  (1e-12 under independence; 1e-6 for exchangeable and AR(1) fits at the
+  same working correlation).
+- **Variance-component standard errors.** `sp.mixed` and `sp.meglm` results
+  carry `variance_components_se` and print it in `summary()`: the delta
+  method on the inverse observed information, as Stata `mixed` and
+  `melogit` report. Random intercept: 3e-7 from Stata; Laplace `melogit`:
+  4e-9; a balanced one-way layout reproduces the ANOVA formulas.
+- **`sp.overlap_weights(se_method="sandwich")`.** The M-estimation standard
+  error that carries the estimated propensity score, equal to
+  `PSweight::PSweight` to 1e-12 for the overlap, IPW, treated and entropy
+  weights.
+- **`sp.mr("all", ...)` takes the summary statistics as arrays**, like every
+  single method of the family. It used to stop with `data must be
+  provided`.
+
+### Features a referee asks for by name: meta-analysis, experiments, ML (2026-11-13)
+
+Same round as the econometrics block below, for the epidemiology and
+ML-causal probes. Everything is additive: defaults and the numbers of
+existing calls are unchanged.
+
+#### Added
+- **`sp.meta_regression(effects, se, moderators)`** (new). Mixed-effects
+  meta-regression of study effects on study-level moderators, R
+  `metafor::rma(mods=)` and Stata `meta regress`. `method` is `"REML"`
+  (default), `"DL"`, `"ML"`, `"PM"` or `"fixed"`; `hksj=True` gives
+  Knapp-Hartung t and F tests. Reports the coefficient table, `tau2`, `i2`,
+  `h2`, `r2`, the residual-heterogeneity test `qe`, the omnibus moderator
+  test `qm`, and `.predict()`. Equal to `metafor` 5.0.1 and Stata 18 at 1e-8
+  with their tolerances tightened (observed 1e-12). Also
+  `result.meta_regression(moderators)` on a `sp.meta_analysis` result.
+  Without an intercept the residual heterogeneity is the weighted residual
+  sum of squares, as in Stata; `metafor` centres the effects first and gets
+  another number in that case only (shown in the test).
+- **`sp.trim_and_fill(effects, se)`** (new), also
+  `result.trim_and_fill()`. Duval-Tweedie adjustment with the `L0`, `R0`
+  and `Q0` estimators, side chosen from the asymmetry regression or given.
+  Number of imputed studies, side and imputed studies equal
+  `metafor::trimfill` exactly in 80 configurations; the pooled effect equals
+  it to 1e-10 for `"DL"` and `"fixed"`, and equals `rma` on the augmented
+  studies to 1e-8 for the iterative estimators (`trimfill` itself always
+  stops at `metafor`'s default tolerance, about 1e-4).
+- **`sp.meta_analysis(method="PM" | "ML")`.** Paule-Mandel and
+  maximum-likelihood estimates of the between-study variance (`metafor` to
+  1e-8, with and without `hksj=True`).
+- **`sp.srm_test(data, treat, expected=None)`** (new). Sample-ratio-mismatch
+  check: chi-square goodness-of-fit test of the arm counts against the
+  designed allocation, any number of arms, from row-level data or a mapping
+  of counts. Equal to R `chisq.test(x, p=)` at 1e-12 (statistic, expected
+  counts, residuals, standardised residuals) and 1e-10 (p-value). Typed
+  errors for one arm, no units, fractional counts, an arm with units and a
+  designed share of zero. `sp.search_functions("sample ratio mismatch")`
+  finds it.
+- **`sp.dml_sensitivity(rho=, level=)`.** Degree of adversity and coverage
+  of the interval, as `doubleml`'s `sensitivity_analysis(rho=, level=)`.
+  Bounds and their standard errors equal `doubleml` 0.11.4 at 1e-10 for PLR
+  and IRM (standard errors crosswise, the documented exchange); robustness
+  values within its root finder's tolerance. Defaults `rho=1.0` and the
+  level of the fit reproduce the previous output bit for bit.
+
+#### Changed (no numbers)
+- **Search.** `sp.search_functions` now returns `msprt` /
+  `group_sequential` for "sequential test", `ips` / `snips` /
+  `policy_value` for "off-policy evaluation", `gate_test` / `blp_test` for
+  "GATES BLP CLAN", `cate_gain_curve` for "uplift qini auuc",
+  `meta_regression` for "meta-regression" and `trim_and_fill` for "trim and
+  fill" (`tests/test_gaps_ml_usability.py`).
+- **`sp.metalearner`** no longer stores or prints `n_bootstrap`, an
+  argument that has been ignored since 1.11.4.
+- **Docstrings.** `sp.rate` names `sp.get_scores` and `sp.rate_split`
+  instead of two functions that are not exported; the `sp.ope` estimators
+  state what `reward_model(X, a)` must accept and return.
+
+### Features a referee asks for by name: econometrics (2026-11-13)
+
+The applied-economics probe ended with a list of things an economist
+expected and did not find. Each is now an option of the function that
+should have it. Defaults and the numbers of existing calls are unchanged.
+References are run on the same bytes
+(`tests/reference_parity/test_gaps_econ_parity.py`: Stata 18 `oaxaca`
+4.1.1, `ivreg2` 4.1.12, `weakivtest`; R fixest 0.14.0, marginaleffects
+0.32.0); messages are tested in `tests/test_gaps_econ_usability.py`.
+
+#### Added
+- **`sp.oaxaca(means="stochastic")`.** Standard errors that count the
+  sampling variance of the covariate means, the default of Stata `oaxaca`
+  (`vce(robust)` without `fixed`). Card (1995) black-white wage gap,
+  explained part: 0.0080 with fixed means, 0.0115 with stochastic means.
+  Twofold (group 0, group 1, Reimers, Cotton), threefold and variable-level
+  SEs equal Stata to 1e-9. For the pooled reference the added term equals
+  Stata's; the fixed-means part keeps the documented `suest` scaling
+  difference. `overall["gap_se"]` is new under both rules. The default stays
+  `"fixed"`.
+- **`sp.regtable(stats=["rmse", "aic", "bic"])` for `sp.feols` / `sp.fepois`
+  columns.** The native fits now record `AIC`, `BIC` (fixed effects counted
+  as parameters, as fixest's `nparams`), `Log-likelihood` for the linear
+  model and `RMSE` for Poisson, equal to `fitstat(~ rmse + ll + aic + bic)`
+  (1e-9 for OLS, 1e-7 behind the Poisson IRLS). A weighted `sp.feols` fit
+  reports RMSE and no AIC / BIC: fixest's log-likelihood there ignores the
+  weights, and `lm` and Stata each use another weighted likelihood.
+- **`sp.ivreg` attaches the weak-identification statistics of `sp.iv`.**
+  `diagnostics["KP rk LM"]`, `["KP rk Wald F"]` and, with one endogenous
+  regressor, `["Olea-Pflueger effective F"]`, following the variance of the
+  fit. Card (1995), i.i.d. / robust / clustered: equal to `ivreg2`'s
+  `idstat`, `idp`, `cdf` / `rkf` and to `weakivtest`'s `F_eff` (1e-9).
+  `augmented_diagnostics=False` skips them. Coefficients and standard
+  errors are the same either way.
+- **`sp.avg_predictions(variables=, data=)` and `sp.predictions(...)`.**
+  `variables={"d": [0, 1]}` predicts every row under each value and
+  averages (the standardised means of g-computation), as
+  `marginaleffects::avg_predictions(variables = list(d = c(0, 1)))`; an
+  explicit `by=` replaces the grouping, as in R. `data=` is accepted as
+  another name for `newdata=` (the spelling of `sp.margins`). Estimates
+  equal marginaleffects to 1e-8 and standard errors to 1e-7 against its
+  Richardson derivatives (its default forward difference is 2e-6 from the
+  analytic delta method).
+- **`sp.spec_curve(collinear="omit")`.** A specification with a control
+  that is constant in its subsample is estimated without that control, as
+  Stata `regress` and fixest do (`results_df["omitted_controls"]` names
+  it; equal to fixest to 1e-9). The default `"drop"` still leaves the
+  specification off the curve.
+
+#### Changed (messages only)
+- **`sp.spec_curve` gives a reason for every specification it leaves
+  out.** Subsets with fewer than 10 rows, or with too few complete rows,
+  used to vanish without a word. They are now in
+  `model_info["dropped_specs"]` next to the collinear ones, the warning
+  counts them, and `summary()` prints a "Left out" block.
+- **`sp.callaway_santanna` warns about fitted propensities numerically 0
+  or 1.** R `did` passes on `glm`'s warning when a small cohort is
+  separated by the covariates; StatsPAI was silent when the logit still
+  converged. One `AssumptionWarning` per call now names the cells, which
+  are listed in `model_info["pscore_boundary_cells"]`. Castle doctrine
+  with four covariates: 23 of 50 cells. Estimates are unchanged.
+- **`sp.event_study(window=)` says that the end points are binned.**
+  `summary()` prints how many observations beyond the window each end
+  coefficient pools, and `model_info["binned_endpoints"]` holds the counts.
+- **Regression-format summaries print the z column** when the result has
+  one (`sp.xtabond`, `sp.xtdpdsys`).
+- **Native `sp.feols` / `sp.fepois` / `sp.feglm` collinearity errors name
+  the user's terms.** `C(sid)` next to `| sid` was reported as
+  `['__i0__', '__i1__', ...]`; the message, hint and diagnostics now say
+  `C(sid)[T.2]`, `year::2001`.
+
+### Agent probe, open items closed (2026-11-13)
+
+The probe of the same day left seventeen agent-layer defects open
+(`docs/dev/2026-11-13-agent-probe.md`, items 32 to 48). Eleven are closed
+here. No estimate, standard error or interval of any estimator changes.
+Evidence: `tests/test_agent_followup_nov13.py`,
+`tests/test_next_steps_families.py`, `tests/test_to_dict_no_private_keys.py`,
+`tests/reference_parity/test_native_factor_terms_stata.py`.
+
+#### Fixed
+- **⚠️ `next_steps()` offered steps from a neighbouring family.** A
+  `sp.cox` fit was told to run `sp.regress('time ~ x + z', robust='hc1')`,
+  Oster bounds and marginal effects (every regression result got the
+  linear-model toolkit; the label "Cox Proportional Hazards" was also read
+  as an RD design, because "hazards" contains "rd"). `sp.bunching` got the
+  RD checklist ("Kink Design"). A fuzzy RD was offered the sharp reduced
+  form (`rd_honest`, and bandwidth / placebo tables without `fuzzy=`). A
+  kink design was offered the level-jump tools. A 2x2 `sp.did` passed its
+  before / after indicator as the calendar time of `sp.callaway_santanna`.
+  "Difference in means" results were read as DiD. Logit / probit / Poisson
+  / negative binomial fits are refitted by their own estimator, a
+  `sp.panel` fit by `sp.panel(..., cluster=<unit>)` (the `sp.regress` refit
+  dropped the unit effects), a Cox fit gets `result.ph_test()`. The test
+  runs every executable step of 21 fitted results verbatim.
+- **Card-derived `next_steps()` listed every registered failure mode.**
+  Results outside the two core result trees take their steps from the
+  producing function's card. A failure mode is now a step only when the
+  result reports the matching violation; the catalogue stays in
+  `sp.describe_function`. `FEOLSResult` (`sp.hdfe_ols`) reports
+  `few_clusters` (its cluster count was not read).
+- **MCP `plot_from_result` ignored `kind=`.** It echoed the kind over a
+  coefficient plot. `rdplot` is `sp.rdplot` on the fit's own outcome,
+  running variable and cutoff; a synthetic-control fit draws `synth`,
+  `synth_gap`, `synth_path`, `synth_weights`. A kind the result cannot
+  draw is refused (`error_kind: "method_incompatibility"`) with
+  `valid_kinds`; every reply lists `valid_kinds`.
+- **⚠️ `sp.audit` judged the variance by the wrong key.** A clustered
+  `sp.regress` or `sp.panel` fit was `failed` on `robust_se`
+  (`robust='nonrobust'` sits beside `cluster=`), a clustered or robust
+  `sp.feols` / `sp.hdfe_ols` fit `missing`. The check reads what the fit
+  recorded; an iid `sp.feols` fit is now `failed` (was `missing`).
+- **`sp.audit` on `sp.sdid`: pre-fit and placebo evidence were `missing`.**
+  The fit stores `pre_treatment_rmse_adjusted` (the pre-period gap of the
+  intercept-shifted path), `pretreatment_rmse_ratio` and the resampling
+  behind its standard error (`placebo_inference`, or
+  `resampling_inference` for the bootstrap / jackknife).
+- **MCP `synth_sensitivity` answered with 48 KB.** At the default
+  `detail='agent'` a table nested in a dict result keeps 20 rows once its
+  JSON passes 4 KB; the cut is listed under `arrays_capped` and readable in
+  full through `statspai://result/<id>/arrays/<path>`. The reply is 16 KB;
+  `detail='standard'` keeps every row.
+- **`to_dict()` exported `_`-prefixed internals.** Seven dataclass results
+  did (`MixedResult` its data blocks, `MEGLMResult` its full covariance,
+  `CTreeResult`, `FMMResult`, `ETSResult`, `SimpleForecastResult`,
+  `DecompositionResult`), and `CausalResult` diagnostics carried
+  `_cluster_ids`, `_pscore` and the repr of an internal object. No key
+  starting with `_` is exported at the top level or inside `diagnostics` /
+  `model_info`, at any `detail`.
+- **MCP `seed_injected` on calls that draw nothing.** The note is reported
+  only when the call seeded a generator with the filled value. A 2x2
+  `sp.did`, an analytic `sp.callaway_santanna` and `sp.rdrobust` no longer
+  carry it, nor a `seed=42` in the replay line; where it is reported the
+  result card states the same seed (`seed_source: "tool_layer"`).
+- **MCP `load_data` / `describe_data` carried the source record twice.**
+  It is under `data_provenance`, as in every other tool; the duplicate
+  `provenance` key is gone.
+- **A regression with several regressors answered `estimate: null` with
+  no explanation.** The envelope keeps `estimate: null` and
+  `focal_term: null` (no term is invented) and adds `headline_note`.
+  `FEOLSResult` gets the same envelope and a `coefficients` table.
+  `sp.liml` names its single endogenous regressor, as `sp.ivreg` does.
+  `sp.brief` showed the coefficient with the smallest p-value under
+  "best:"; it shows the designated term, or the leading coefficients in
+  model order with "(no focal term)". The MCP narrative quotes them.
+- **`sp.stata` with several estimation commands.** It still returns the
+  output of the last command. The result carries `stata_run`
+  (`n_estimation_commands`, `returned_command`,
+  `earlier_commands_not_returned`, a hint), and the MCP reply of
+  `call_function(stata)` the same fields.
+- **One balance threshold.** `violations()` warned above |SMD| 0.25 while
+  `sp.audit` failed the same matched sample at 0.10. Both read 0.10; the
+  `balance` violation has `level: "moderate"` up to 0.25 and `"severe"`
+  above.
+
+- **`sp.aft` takes `vce=`** as the house spelling of its new `robust=`
+  option (the signature ratchet in CI counted the missing alias as a
+  regression on main).
+
+#### Added
+- **`sp.feols` fits `C(factor, Treatment(ref))`, `C(factor):x` and
+  `x:C(factor)` on its own engine.** `sp.from_stata` writes `ib2005.year`,
+  `i.year#c.x` and `c.x##i.year` this way; those lines needed the optional
+  pyfixest. Columns, names and order are formulaic's. Stata 18 `xtreg, fe`
+  and `reghdfe` on the castle-doctrine panel agree to 1e-8 on every
+  coefficient and standard error (seven models).
+
+### Agent probe (2026-11-13)
+
+An agent with no knowledge of the source ran sixteen analyses through the
+MCP server over stdio (2x2 and staggered DiD, event study, IV, sharp and
+fuzzy RD, synthetic control, SDID, matching, DML, panel FE, a Stata do-file,
+R calls, a data-cleaning chain, three broken designs and seven wrong tool
+choices) and twenty-nine functions through `sp.search_functions`,
+`sp.describe_function` and `sp.function_schema`. Every headline number over
+MCP equalled the direct Python call. The defects were in what surrounds the
+numbers. Evidence is in `tests/test_agent_probe_nov13.py` and
+`tests/test_mcp_stdio_followups.py`; the record is
+`docs/dev/2026-11-13-agent-probe.md`.
+
+#### Fixed
+- **⚠️ correctness fix: `result.violations()` after `sp.match` quoted the
+  pre-matching imbalance as residual imbalance.** The check read
+  `model_info["balance"]`, which is the raw-sample table. A fit that brought
+  the largest standardised mean difference from 0.499 to 0.037 carried the
+  warning "Max standardized mean difference after matching = 0.499". It now
+  reads the matched sample (`max_abs_smd_after` / `balance_after`), so a
+  balanced match has no warning and an unbalanced one reports the matched
+  value. Estimates and standard errors are unchanged.
+- **⚠️ correctness fix: `sp.audit` read the wrong evidence.** An OLS
+  `sp.feols` fit was audited against the IV checklist (the method label
+  "OLS (StatsPAI native)" contains the letters "iv"). A Sun-Abraham fit was
+  audited as a generic observational design. A `sp.synth` fit that ran its
+  in-space placebos and a `sp.match` fit with a stored balance table were
+  told both checks were missing. A two-period `sp.did` was told to run
+  `sp.pretrends_test` and `sp.honest_did`, which fail without a pre-period.
+  Each now gets its own family; the synth and matching checks read what the
+  fit holds; on a two-period design the parallel-trends and honest-DiD
+  checks stay `missing` (they are untested) with a `reason` and no function
+  to call, and the Bacon decomposition is `not_applicable`. New `evidence=`
+  argument: checks
+  run after the fit (honest DiD, Bacon decomposition, bandwidth sensitivity,
+  placebo cutoffs, Anderson-Rubin, Oster, E-value) can be passed by name.
+- **⚠️ `sp.recommend` cards that could not run.** A treated-group indicator
+  with two periods was routed to a unit fixed-effects regression of the
+  outcome on the indicator, which the within estimator cannot identify; it
+  is now the 2x2 `sp.did` card. A continuous regressor in a panel was routed
+  to `sp.did_multiplegt` as a treatment that reverts in every unit (291
+  seconds, no estimate, on 1,600 rows); it is now a panel regression. A
+  treatment constant within units over more than two periods no longer gets
+  the fixed-effects card and the reason is stated. The LIML card dropped the
+  covariates the 2SLS card carried. The Anderson-Rubin card wrote `d=` /
+  `z=`, which `sp.anderson_rubin_ci` refuses. The synthetic-control card
+  printed `treatment_time=np.int64(2000)`.
+- **`sp.preflight` passed designs it had not checked.** A method without a
+  check table returned `PASS` on the strength of "the data is a non-empty
+  DataFrame"; the verdict is now `WARN` with a check that says so. `dml`,
+  `synth`, `sdid`, `feols`, `hdfe_ols` and `panel` have check tables. The
+  matching tables test common support: data where the treatment is a
+  function of a covariate returned `PASS` and now return `FAIL`.
+- **MCP `next_calls` that were marked ready and failed, or answered about
+  another model.** `honest_did_from_result` is offered only when the fit has
+  a pre-period event-study coefficient. IV follow-ups are filled from the
+  fit's formula, exogenous controls included (a caller who filled the listed
+  arguments got a first stage without the controls). A fuzzy RD fit is
+  followed by `rdbwsensitivity` and `rdplacebo` with `fuzzy=`; it was
+  followed by `rdsensitivity`, which tabulated the sharp reduced form.
+  Synthetic-control follow-ups reuse the fit's unit and date. `sdid`,
+  `match`, `feols`, `panel`, `ivreg`, `iv`, `rdrobust`, `regress`, `synth`
+  and `ebalance` fits now lead to `audit_result`. A recommendation whose
+  argument was a numpy scalar lost it and was still marked ready.
+- **MCP `audit_result` did not change after the suggested checks ran.** A
+  successful `honest_did_from_result`, `bacon_decomposition`,
+  `rdbwsensitivity`, `rdplacebo`, `anderson_rubin_test` / `_ci`,
+  `oster_delta`, `sensemakr` or `sensitivity_from_result` is recorded on the
+  fit it belongs to (the `result_id` given, or fits on the same dataset and
+  outcome) and the next audit reports it.
+- **MCP plotting functions returned the text "Figure(1000x700)".**
+  `rdplot`, `overlap_plot`, `balanceplot` and any registered function that
+  returns a matplotlib figure now return a PNG image block.
+- **`sp.anderson_rubin_ci` over MCP returned only its method name.**
+  `WeakIVConfidenceSet.to_dict()` reports the endpoints, the intervals of a
+  disconnected set and the three shape flags.
+- **MCP `bibtex` did not resolve a result's `citation_key`.** The key is an
+  estimator name (`callaway_santanna`); the tool reported it unknown and
+  suggested another paper by the same authors. Estimator names resolve to
+  the verified keys the estimator carries, and one with no verified
+  reference is listed under `no_verified_citation`. `robust_synth` was
+  attributed to the augmented synthetic control paper in the follow-up text
+  and the citation map; it now cites the keys on its own card.
+- **Cards that said something untrue.** `sp.wild_cluster_bootstrap` listed
+  `weight_type='normal'`, which it refuses. `sp.cic` listed no default seed
+  (it is 42). `result_schema` listed constructor parameters the result does
+  not keep (`PowerResult.power_val`, `KMResult.tables`); 80 result classes
+  are corrected. `KitagawaResult.next_steps()` returned the failure modes of
+  the IV test of the same name.
+- **`sp.search_functions`.** A hyphenated compound matches a function name
+  and a description as a compound ("Kaplan-Meier" now ranks
+  `sp.kaplan_meier` first, "zero-inflated count model" finds `sp.zinb` and
+  `sp.zip_model`). A query that contains every word of a function name
+  ranks it first however long the query ("Rosenbaum bounds matched pairs
+  sensitivity").
+- **Errors.** `sp.match` on a continuous treatment listed every distinct
+  value; over MCP the error was 105 KB. It names five. Every string of an
+  MCP error is capped at 1,500 characters. `remediation.fix` is the
+  exception's own hint; the category text that used to be appended in
+  brackets is under `category_fix`. `transform_data` names a misspelt
+  column and its nearest spelling, and a `function` step with a wrong
+  argument lists the accepted ones. `sp.stata` given a `use` or
+  `import delimited` line says to remove it and pass the data.
+  `sp.rosenbaum_bounds(data=)` without `pair_id` and an unknown wild
+  bootstrap weight raise `MethodIncompatibility` with a recovery hint.
+  `from_r` failures carry `error_kind` and `hint`.
+- `sp.from_r('matchit(..., distance = "glm")')` returned `distance='glm'`,
+  which `sp.match` refuses; MatchIt's distances are mapped
+  (`glm` to `propensity`, `link = "probit"` to `ps_model='probit'`) and one
+  without a counterpart is reported as untranslated.
+- `sp.result_card` reported `reference_distribution: normal` for a 2x2
+  `sp.did` whose interval uses t(n - 4).
+- The HDFE result's `fitted_within` array is capped in tool payloads like
+  the other per-observation arrays (a two-command do-file returned 76 KB).
+
+#### Added
+- `scripts/agent_card_audit.py` covers 93 functions (70 before): the 23
+  functions the probe reached by search and called, each with every schema
+  enum value tried. `--only NAME ...` re-audits some functions and keeps the
+  committed entries of the others.
+
+### SE calibration screen: regression, panel, IV, survival, time series, spatial, RD, DiD, multilevel (2026-11-13)
+
+Added:
+
+- **SE calibration screen** (`tests/reliability/se_screen/`). One script per
+  family (regression, panel, IV, survival, time series, spatial and
+  nonparametric, RD, DiD and synthetic control, multilevel) simulates, for
+  each estimator call, the coverage of the reported 95% interval and the
+  ratio of the reported standard error to the sampling spread of the
+  estimate, on data that satisfy the call's assumptions. Stored results and
+  the mechanism of every flagged row are in `<family>_results.json`;
+  `tests/test_reliability_se_screen.py` keeps them in band or explained;
+  the tables are in `tests/reliability/README.md`.
+- **`sp.xtlsdvc(plug_in="consistent")`.** The bias expression needs the
+  deterministic part of the lagged outcome. Stata's `xtlsdvc`, and
+  `sp.xtlsdvc` by default, build it from within-demeaned residuals, which
+  keeps each unit's mean error in it and makes the correction too small by
+  a share that does not shrink with the number of units: with seven usable
+  periods and an autoregressive coefficient of 0.5 the exact inconsistency
+  of LSDV is -0.2353 and the first-order correction converges to -0.2195,
+  so the corrected estimate keeps a bias of -0.016 at any N (-0.55 standard
+  deviations at 500 units, eight standard errors at 2,000).
+  `plug_in="consistent"` subtracts the expected contribution of the mean
+  error; the same designs then give a bias of +0.002 (Monte Carlo SE
+  0.002). The default is unchanged and still reproduces Stata.
+  `model_info` gains `plug_in` and `initial_rho`.
+- `sp.mmqreg` notes now state the bias of order 1/T away from the median
+  with absorbed unit effects, with the measured sizes.
+- `sp.stteffects` records `model_info["censoring_weights"]` (smallest
+  fitted probability of remaining uncensored among the failures, the
+  largest weight, the effective number of failures) when a censoring model
+  is used, and its notes say when the censoring-weighted estimators have a
+  heavy-tailed sampling distribution.
+
+Fixed:
+
+- **⚠️ correctness fix: `sp.iv.many_weak_ar` reported a truncated
+  confidence set.** The default searched 101 values within 0.5 of the OLS
+  estimate and returned the smallest and largest accepted one, and the
+  constant was not partialled out. OLS is biased towards the error
+  correlation, so the true value was often outside the grid: with 30
+  instruments and a concentration parameter of 60 the reported 95% set
+  covered 70.5% of the time (1,000 draws). The set is now the exact
+  solution of the Anderson-Rubin inequality with its `F(K, n - K - p)`
+  reference, a constant is always partialled out, and an unbounded or
+  disjoint set is reported as `(-inf, inf)` with `detail["shape"]` instead
+  of a short interval. Coverage on the same seeds is 95.0%. `estimate` is
+  the LIML estimate (it was the grid minimiser). The result is labelled
+  "Anderson-Rubin confidence set": it is the classical statistic, not the
+  jackknife AR of Mikusheva and Sun, which the old label named and which
+  is not implemented. `beta_grid=` still inverts on a grid and now says in
+  `detail["touches_grid_end"]` when the set reaches an end of it.
+
+### SE calibration screen: treatment effects, matching, weighting, ML, forests, conformal, mediation, bounds (2026-11-13)
+
+Added:
+
+- **SE calibration screen for the causal families**
+  (`tests/reliability/se_screen/causal/`). 181 estimator calls across
+  IPW / AIPW / TMLE, matching, weighting and balancing, meta-learners and
+  DML, forests, conformal intervals, mediation, partial identification,
+  quantile and dose-response effects. Each is simulated 400 times (200
+  where a fit is slow) on a design with a known truth; the record is the
+  coverage of the reported interval, the reported SE over the sampling SD
+  and the bias. 25 rows are outside their band and each carries its
+  mechanism; `tests/test_reliability_se_screen_causal.py` keeps it so.
+  Tables are in `tests/reliability/README.md`.
+- **`sp.iv_mediate(equations="joint")`.** `ivmediate`, and `sp.iv_mediate`
+  by default, treat the three IV equations as independent when forming
+  the variance of the indirect effect. That is wrong whenever the errors
+  of the mediator and outcome equations are correlated, which is the case
+  the estimator exists for: over 1,000 draws the default standard error
+  was 1.25 times the sampling standard deviation when that correlation
+  was positive and 0.87 times when it was negative (95% intervals
+  covering 92.2%). `equations="joint"` keeps the cross-equation
+  covariances (1.06 and 1.01 times). It is the sandwich of the three
+  equations stacked as one GMM system, equal to Stata's `gmm` + `nlcom`
+  to 2e-12 under `robust` and `cluster`. The default stays
+  `"independent"` so that the numbers still equal `ivmediate`.
+- **`sp.match(se_method='bootstrap')` reports a robust scale and warns on
+  heavy tails.** `model_info['bootstrap_se_iqr']` is the interquartile
+  range of the bootstrap distribution over 1.349. When the reported
+  standard deviation is more than twice that, a few replications dominate
+  it and a warning says so. This happens with `method='llr'` at a narrow
+  bandwidth, where local linear weights are unbounded (mean reported SE 5
+  times the sampling SD in the screen). The standard error itself is
+  unchanged.
+- **`sp.dose_response(method='dr')` warns when a density weight exceeds
+  100.** The conditional variance of the dose is a linear regression of
+  squared residuals and can fall towards zero for some covariate values;
+  the density weight of those units then explodes and the curve near
+  their dose rests on them. On a homoskedastic design the sampling SD of
+  a contrast between two doses was 5.0 with this variance model and 0.15
+  with a constant variance. Estimates are unchanged.
+
+Fixed:
+
+- **⚠️ correctness fix: `sp.lee_bounds` and `sp.manski_bounds` reported a
+  p-value that tested nothing.** `pvalue` was a two-sided test of the
+  midpoint of the bounds against zero. The midpoint is not the effect, so
+  a result could print `p < 0.001` and three stars next to a 95% interval
+  that contained zero (Lee bounds [0.049, 0.767], interval [-0.075,
+  0.896], old p-value 1.2e-07). `pvalue` is now the one the reported
+  interval implies: 1 when zero lies between the estimated bounds, and
+  below `alpha` exactly when the `1 - alpha` interval excludes zero
+  (0.257 on that result). Bounds, standard errors and intervals are
+  unchanged.
+- **⚠️ correctness fix: the `sp.ml_bounds` band was too narrow.** Its
+  bootstrap resampled the cross-fitted pointwise bounds with the nuisance
+  fits held fixed. Those are predictions and carry none of the sampling
+  noise in the outcome and the treatment, so with a covariate that does
+  not matter the band covered an endpoint of the identified set in 68.5%
+  of 200 simulated samples (nominal 97.5%). The bootstrap now resamples
+  each unit's own contribution to the bound and the band brackets the
+  plain-means Manski bounds (coverage 95.0% on the same seeds). The
+  plug-in bounds (`adaptive_lower`, `adaptive_upper`) are unchanged;
+  `lower`, `upper`, `lower_ci` and `upper_ci` change.
+- **⚠️ correctness fix: `sp.sbw` standard errors were about 1.5 times too
+  large.** The variance took the weights as fixed and measured each arm
+  around its weighted mean, which counts outcome variation that balancing
+  has already removed. With two covariates explaining half of the outcome
+  variance the standard error averaged 1.47 (ATT) to 1.50 (ATE, ATC)
+  times its sampling standard deviation. The default is now the
+  linearized variance of a calibration estimator (`vce='linearized'`):
+  residuals of a weighted regression of the outcome on the balanced
+  covariates in the reweighted arm, plus the spread of the target arm's
+  contributions (0.95 to 1.01 times in the same design, 1,000 draws). `vce='naive'`
+  returns the old number. Weights and point estimates are unchanged. The
+  correct standard error exposes what the old one hid: at the default
+  `delta=0.02` the remaining imbalance biases the estimate by 0.15 to
+  0.40 standard errors at n = 1,000 and 95% intervals cover about 94%;
+  the `delta` documentation now says so, and `delta=0.001` removes it.
+- **⚠️ correctness fix: the standard error of the CEM ATT counted
+  variation between cells.** `sp.match(method='cem')` built the ATT's
+  standard error from each arm's variance around its overall mean over
+  the matched sample. Exact matching on the coarsened cells removes the
+  outcome variation between cells from the estimate, so that variance was
+  too large whenever the cells predict the outcome (1.42 times the
+  sampling standard deviation in the screen, 0.99 after). It is now the
+  within-cell variance the documentation described, with each arm's
+  variance pooled over the cells. The ATE branch already used a
+  within-cell variance and is unchanged, as are all point estimates.
+- **`sp.match` documentation: which standard errors are sized.** The
+  docstring said the `'auto'` choice was "measured to be correctly sized"
+  for every scheme. For kernel and radius matching `'auto'` is the Stata
+  `psmatch2` formula, which ran 1.5 times the sampling SD in the screen,
+  and every analytic option takes the estimated propensity score as
+  given, which makes it conservative for score-based matching,
+  stratification and full matching (1.2 to 1.5 times; in band when the
+  true score is supplied). The docstring and the matching guide now say
+  so and name the options that account for the estimated score.
+
+### ML-causal probe (2026-11-13)
+
+A blind replication probe ran twenty ML-causal tasks (double machine
+learning, meta-learners, causal forests, policy learning, off-policy
+evaluation, conformal intervals, uplift curves, A/B-testing tools, bandits,
+dose response) in StatsPAI and again in DoubleML, econml, causalml, grf and
+policytree on the same bytes, and compared every printed number. With shared
+folds and deterministic learners the DML models, the S / T / X learners, the
+forest operators, the policy tree, IPS / SNIPS / DR and CUPED agreed with the
+references to rounding. The defects are below. Evidence for each item is in
+`tests/reference_parity/test_ml_probe_nov2026.py`.
+
+#### Fixed
+- **⚠️ correctness fix: `sp.dml_sensitivity(benchmark_covariates=)` reported
+  benchmarks that were zero by construction.** The benchmark strength of a
+  covariate was its squared correlation with the cross-fitted residuals, and
+  the covariate is one of the regressors behind those residuals. On the
+  401(k) data income had `cf_y_bench = cf_d_bench = 0.0000` and a bias bound
+  of 0.0011 on an estimate of 5,894. The benchmark now leaves the covariate
+  out, refits the same model on the same rows and splits, and reports the
+  gain statistics of DoubleML's `sensitivity_benchmark`: `cf_y = 0.0951`,
+  `cf_d = 0.0302`, `delta_theta = 6637.3` for income, bias bound 6,782
+  (DoubleML 0.11.4 to 1e-13). The table gains `rho` and `delta_theta`
+  columns, and an entry may be a list of covariates left out together. A
+  name that is not a covariate of the fit now raises
+  `MethodIncompatibility` (it was skipped), and so does a fit that cannot
+  be refitted (sample weights, survey design, two-way clustering, supplied
+  predictions). Robustness values and scenario bounds are unchanged.
+- **⚠️ correctness fix: `sp.dose_response(method="dr")` could select a
+  bandwidth whose leave-one-out risk was NaN.** With an isolated dose the
+  leave-one-out residual of that point is 0/0 at small bandwidths, and
+  `argmin` over a grid that holds a NaN returns the NaN. NHEFS, smoking
+  intensity: the selected bandwidth was 2.80 (risk NaN) where the smallest
+  risk is at 17.66; the headline contrast moves from 0.466 (SE 1.425) to
+  4.264 (SE 3.828), and `bandwidth_at_grid_edge` is now set. Bandwidths at
+  which some point is fitted by itself alone count as infinite risk. Data
+  without an isolated dose are unchanged.
+- **⚠️ correctness fix: `sp.dml(model="iivm")` under one-sided
+  non-compliance.** The first-stage probabilities were clipped to
+  [1e-4, 1 - 1e-4] although they never enter a denominator. When nobody
+  takes the treatment without the instrument the probability is exactly
+  zero, and the clip moved the estimate (401(k), participation instrumented
+  by eligibility: 2560.151 → 2560.162, SE 5508.833 → 5508.857, now equal to
+  `DoubleMLIIVM(subgroups={'always_takers': False})`). Fits whose
+  first-stage probabilities stay inside (1e-4, 1 - 1e-4) are unchanged.
+- **`sp.dml(model="irm", score="ATTE")` labelled its estimate `ATE`** in
+  `summary()`, `tidy()` and `result.estimand`. It is `ATT`. The numbers are
+  unchanged.
+- **`sp.dml` options.** `ml_g`, `ml_m`, `ml_r`, `alpha` and `random_state`
+  were missing from `sp.help("dml")` and the schema, so the instrument
+  learner and the seed could only be found in the source. `seed=` is
+  accepted as an alias of `random_state=`. An unknown option still raises
+  `TypeError`, now naming the closest valid option and listing all of them
+  (`model_z` → "did you mean 'ml_r'?").
+- **Conformal summaries with unbounded intervals.**
+  `sp.conformal_counterfactual` and `sp.conformal_ite_interval` printed
+  `mean width: inf` as soon as one test point had an unbounded interval.
+  The summary now gives the mean over the bounded intervals and the count
+  of unbounded ones (Lalonde: 213 of 614 for Y(1)). The intervals are
+  unchanged.
+- **`sp.ips` / `sp.snips` / `sp.doubly_robust` with an `(n, K)`
+  `pi_behavior`** raised "must have length n; got nK". The error now says
+  that one propensity per row is expected and how to select it.
+
+#### Changed
+- The weighted conformal quantile behind `sp.conformal_counterfactual`,
+  `sp.conformal_ite_interval` and `sp.weighted_conformal_prediction` does
+  one cumulative sum and a binary search per distinct test weight where it
+  made a full pass per test point. Results are bit-identical; n = 1e5 took
+  34 s and now takes under a second.
+
+#### Documentation
+- `sp.dose_response`: the headline contrast is between two grid doses, a
+  quarter and three quarters of the way through the dose grid, not between
+  the 25th and 75th percentiles of the treatment; the docstring says so.
+- `sp.cate_by_group`: the `se` column describes the spread of the
+  predictions inside a group, not the sampling error of the group's
+  average effect; the docstring points to `sp.gate_test`.
+- `sp.cate_eval`: the example used argument names that do not exist.
+- `docs/guides/sp_dml_vs_doubleml.md`: sensitivity benchmarks and
+  one-sided non-compliance.
+
+### Applied-economics probe (2026-11-13)
+
+A blind replication probe ran twenty applied-microeconomics tasks in
+StatsPAI and again in Stata 18 and R on the same bytes, and compared every
+printed number. Coefficients and standard errors agreed throughout. The
+defects were in what is printed around them. Evidence for each item is in
+`tests/reference_parity/test_probe_econ_parity.py`.
+
+#### Fixed
+- **⚠️ correctness fix: after `vce="wild"` the printed intervals were not
+  bootstrap intervals.** `sp.regress`, `sp.feols`, `sp.ivreg` and `sp.panel`
+  replace the p-values by wild cluster bootstrap p-values, but `summary()`,
+  `conf_int()` and `tidy()` printed estimate plus or minus a critical value
+  times the CRV1 standard error. On the Card data with 8 clusters `educ` had
+  p = 0.0625 beside the interval [0.0059, 0.0612]. These surfaces now report
+  the bootstrap confidence set, [-0.0001, 0.0666] in that example. For
+  `sp.regress` and least-squares `sp.feols` it is the set of null values the
+  test does not reject, which is what Stata `boottest` prints (p-values are
+  equal to `boottest`'s exactly; end points agree within its grid
+  interpolation). `conf_int(alpha)` at another level than the fit's raises
+  `MethodIncompatibility`, since a bootstrap set cannot be rescaled. The
+  point estimates, standard errors and p-values are unchanged.
+- **⚠️ correctness fix: `sp.fepois` reported a log-likelihood without its
+  constant.** `diagnostics["Log-likelihood"]` left out the `- log y!` term
+  (1798.63 where fixest and `ppmlhdfe` report -930.93 on the castle-doctrine
+  counts). It now matches fixest's `logLik`, weighted fits included.
+  `Pseudo R-squared` (fixest's `pr2`) and `Log-likelihood (null)` are new.
+  Coefficients and standard errors are unchanged.
+- **⚠️ correctness fix: `sp.oaxaca` overstated the standard error of the
+  unexplained part for `reference="pooled"`, `"cotton"` and `"reimers"`.**
+  The formula summed two variances and ignored that both halves share
+  coefficients. Card data, black-white gap: Reimers 0.02112 → 0.01798 and
+  Cotton 0.01971 → 0.01723 (Stata `oaxaca, weight() vce(robust) fixed` to
+  1e-12), pooled 0.01929 → 0.01448 (Stata `omega`: 0.01443, which scales by
+  N/(N-1) where StatsPAI uses HC1). Point estimates, the explained SE and
+  `reference=0` / `1` are unchanged.
+- **⚠️ correctness fix: `sp.feols` IV diagnostics.** The first-stage F
+  p-value used the chi-square distribution and now uses F(k, df), as fixest's
+  `ivwald1` (6.80e-05 → 7.01e-05 in the test case). Under clustering the
+  Wu-Hausman statistic left the fixed effects nested in the clusters out of
+  its denominator degrees of freedom (3.2521 → 3.2445, fixest's value under
+  every variance). An IV fit with absorbed effects now reports R-squared,
+  within R-squared and RMSE on the structural residuals. They were NaN.
+- **⚠️ correctness fix: `sp.panel(method="mundlak" | "chamberlain")` printed
+  another quantity as `R-squared (between)`.** It showed linearmodels'
+  1 - SSR/SST (0.14295) where `method="re"` shows Stata `xtreg`'s squared
+  correlation. A correlated random effects fit is `xtreg y x xbar, re`, and
+  it now reports xtreg's within, between (0.14304) and overall R-squared.
+  The linearmodels values move to `model_info["r2_linearmodels"]`.
+- **⚠️ correctness fix: `sp.balance_table(test="ranksum")` did not correct
+  the rank-sum variance for ties.** On a 0/1 covariate every observation is
+  tied. Lalonde data, `hispanic`: p = 0.104 → 0.003 (Stata `ranksum` and
+  `sp.ranksum`: 0.0035). Continuous covariates without ties are unchanged.
+- **`sp.feols` raised `ValueError: Buffer has wrong number of dimensions`
+  when the cluster variable was also a regressor** (clustering on years of
+  schooling, or on a discrete running variable).
+- **`sp.feols` fits `C(factor)` terms on its own engine.** `sp.stata`
+  translates `xtreg y x i.year, fe vce(cluster id)` to such a formula.
+  Without the optional pyfixest that command, and the rest of the do-file,
+  stopped with `MissingDependencyError`.
+- **A wild bootstrap (WRE) confidence set whose end was found only
+  millions of standard errors away is reported as unbounded** (`inf`), not
+  as a number such as 4.5e9.
+
+#### Changed
+- `summary()` of a regression states the number of observations, and after
+  `sp.feols` / `sp.fepois` names the cluster variables and their count where
+  it printed `CRV`. Rows of undefined statistics (the R-squared of a Poisson
+  fit) are no longer printed as `nan`.
+- `sp.event_study(...).summary()` labels its pre-trend statistic `F(q, G-1)`.
+  It printed `chi2(q)` beside an F statistic and its F p-value.
+- A result's detail table is headed by what indexes it. Event-study tables
+  of `sp.sun_abraham`, `sp.event_study`, `sp.stacked_did` and others were
+  headed "Group-Time ATT Estimates" and printed without their relative-time
+  column.
+- `sp.did_2stage(event_study=True)` returns the event-study coefficients as
+  `result.detail` (relative time, estimate, SE, interval, p-value), and
+  `summary()` prints them. `model_info["event_study"]` is unchanged.
+- `sp.oaxaca(...).summary()` prints the threefold decomposition (endowments,
+  coefficients, interaction, with SEs) under that heading. The block used to
+  hold the twofold explained part and the two halves of the unexplained
+  part. The summary also states the SE convention.
+- `sp.regtable(se_type="ci")` notes "95% CI in brackets". The cells were
+  always bracketed.
+
+### Time-series probe (2026-11-13)
+
+Twenty macro and finance analyses were run blind in StatsPAI and repeated in
+R and Stata 18 on the same CSV bytes, comparing every number a result
+prints. Unit-root tests, ARIMA estimates and forecasts, VAR estimates, lag
+selection, Granger tests, impulse responses and variance decompositions with
+their standard errors, structural VARs, Johansen tests and VEC estimates,
+local projections, GARCH models, break tests, HAC regressions, long-run
+variances, state-space fits, Markov switching, forecast accuracy, the
+market-model event study, Fama-MacBeth and panel unit-root tests agreed with
+the references. The items below did not, or were missing. Evidence is in
+`tests/reference_parity/test_probe_ts_parity.py` and
+`tests/test_probe_ts_usability.py`.
+
+#### Fixed
+- **⚠️ correctness fix: residuals of a differenced `sp.arima` model.**
+  `fit.residuals` and `fit.fitted_values` held filter artefacts at the first
+  `d + s D` observations: a fitted value of zero (or the seasonal lag) and
+  the level of the series as the "residual". On the airline model for log
+  `AirPassengers` the first residual was 4.7185 against an innovation
+  standard deviation of 0.037. Those entries are now missing, as in Stata's
+  `predict, resid`. `sp.ljungbox(fit, lags=24)` changes from 26.618 to
+  23.620, the value of Stata's `wntestq`. Coefficients, likelihood and
+  forecasts are unchanged.
+- **⚠️ correctness fix: p-values of `sp.var`.** The default fit
+  (`se_df='stata'`) uses Stata's standard errors but `summary()` referred
+  them to `t(T - m)`. Stata's `var` uses the normal distribution. On
+  `vars::Canada` with two lags the p-value of `L1.prod` in the `e` equation
+  was 0.0049 and is now 0.0037 (Stata prints 0.004). `se_df='r'` keeps
+  `t(T - m)`, which is what R's `vars` and Stata's `var, small` report. The
+  summary names the reference distribution.
+- **⚠️ correctness fix: `VARResult.forecast` ignored `se_df`.** The interval
+  used the residual covariance over `T` whatever the fit. With `se_df='r'`
+  it now uses `T - m`, as impulse responses already did, and equals
+  `vars::predict` (one-step standard error of `e` on Canada: 0.3423 before,
+  0.3628 now). The default fit is unchanged.
+- **`sp.var` coefficients to full precision.** The normal equations were
+  solved by inverting `X'X`. On series in levels the estimates agreed with
+  R's QR fit to eight digits only (largest relative gap 8.7e-8 on Canada),
+  and an eight-step forecast of that persistent system was off by 1e-6.
+  The fit now uses QR; the gap to R is below 1e-9.
+- **⚠️ correctness fix: BIC of `sp.structural_break(method='bai-perron')`.**
+  The sequential path reported `n log(RSS/n) + q(m+1) log n` while
+  `method='global'` reported the Gaussian BIC of `strucchange`, so one
+  partition had two values under the same name (Nile, break after 1898:
+  977.09 and 1270.08). Both paths now report the second. Break dates and
+  test statistics are unchanged.
+- **⚠️ correctness fix: `sp.its` with a date or a non-integer time column.**
+  A datetime `time` column was fitted as nanoseconds since 1970 and every
+  coefficient came back near 1e-28 with a p-value attached. A numeric column
+  that does not advance by one per row (monthly data dated `1949.0,
+  1949.083, ...`) put the Fourier terms on a twelve-year cycle and measured
+  the trend per year but the slope change per row: on log `AirPassengers`
+  with a break at row 96 the level change was -0.0182 (SE 0.0822); it is
+  -0.0283 (SE 0.0255), the value with a row index and of `lm` with
+  `sandwich::NeweyWest` in R. Dates, periods and labels now only order the
+  rows, a numeric column is the clock of both slopes, and
+  `seasonality_period` counts observations. A time column with missing
+  values is refused. Integer time columns give the numbers they gave.
+- `VECResult.irf` said its orthogonalised responses were Stata's. Stata's
+  `irf create` and `fcast compute` after `vec` use the residual covariance
+  over `T - d`. The default is unchanged and documented as the
+  maximum-likelihood scaling; `sigma_df='unbiased'` reproduces Stata.
+- `sp.forecast_accuracy` left out the interval scores for the table of
+  `ARIMAResult.forecast(h)` (columns `lower` / `upper`). It now reads the
+  coverage from the table.
+- `ARIMAResult.to_dict()` no longer includes private fields. The fit
+  exported its backend object as a string with a memory address.
+- `sp.its` prints the time label of the intervention, not only its row.
+
+#### Added
+- `sp.arima(vce=)`: `'opg'` (default, Stata's default), `'oim'` (observed
+  information, what R's `arima` and Stata's `vce(oim)` report) and
+  `'robust'`. The summary names the one in use. On the Nile ARIMA(0,1,1) the
+  two standard errors of the MA coefficient are 0.0745 and 0.1143.
+- `sp.dm_test`: Diebold-Mariano test of equal predictive accuracy with the
+  Harvey-Leybourne-Newbold correction, equal to `forecast::dm.test`.
+- `VARResult.forecast(param_uncertainty=True)`: adds the variance of the
+  estimated coefficients, as Stata's `fcast compute`. `sigma_df=` overrides
+  the divisor.
+- `VARResult.normality_test()`: Jarque-Bera, skewness and kurtosis tests by
+  equation and for the system (Stata `varnorm`).
+- `VARResult.params`, `std_errors`, `pvalues` and `tidy()`.
+- `VECResult.irf(sigma_df=)` and `VECResult.forecast(sigma_df=)`.
+- `log_likelihood` on the results of `sp.dlm`, `sp.statespace`,
+  `sp.kalman_filter`, `sp.mswitch` and `sp.tvp_var`, next to `loglik`.
+- Johansen and VEC summaries state the deterministic case; the panel
+  unit-root summary states the lag order.
+
+
+### Epidemiology probe (2026-11-13)
+
+Twenty epidemiology and biostatistics analyses were run blind in StatsPAI
+and repeated in R and Stata 18 on the same CSV bytes, comparing every number
+a result prints. Survival curves, Cox fits (ties, strata, counting process,
+`tvc`), AFT models, competing risks, matching, IPTW, entropy balancing,
+g-computation, MSMs, TMLE, mediation, MR, mixed models, GEE, E-values,
+Rosenbaum bounds, survey estimators, p-value adjustment and power agreed
+with the references. The items below did not, or were missing. Evidence is
+in `tests/reference_parity/test_probe_epi_parity.py` and
+`tests/test_probe_epi_usability.py`.
+
+#### Fixed
+- **⚠️ correctness fix: `sp.cox(strata=)` reported the wrong concordance.**
+  An unweighted stratified fit computed Harrell's C over all pairs of
+  subjects. Only pairs within a stratum are comparable, which is what R
+  `concordance` and Stata `estat concordance` count. On `survival::lung`
+  stratified by sex the value was 0.6097 and is now 0.6058, the number both
+  programs print. Coefficients and standard errors are unchanged, and so is
+  the concordance of weighted or counting-process fits, which already used
+  the stratified count.
+- **⚠️ correctness fix: `CoxResult.baseline_hazard()` after an Efron fit.**
+  The default `ties='efron'` fit reported the Breslow estimator evaluated
+  at the Efron coefficients. R `basehaz` and Stata `predict, basechazard`
+  report the Efron estimator, in which tied deaths leave the risk set one
+  at a time. On `survival::lung` the cumulative baseline hazard at day 11
+  (three deaths) was 0.0063684 and is now 0.0063979. Weighted, stratified
+  and delayed-entry fits follow the same rule. Fits with `ties='breslow'`
+  and data without tied deaths are unchanged. A stratified fit now labels
+  its curves with a `strata` column.
+- **⚠️ correctness fix: default `tau` of `sp.rmst`.** The docstring promised
+  the default of `survRM2::rmst2` but took the smaller of the groups'
+  largest times. `rmst2` lets `tau` run past a group whose last observation
+  is an event, because that curve has reached zero. On `survival::veteran`
+  the default was 553 and is now 999, with the `rmst2` contrasts. An
+  explicit `tau` in that range used to be refused and is now accepted. The
+  default changes only when some group ends in an event.
+- **⚠️ correctness fix: `effective_sample_size` of `sp.overlap_weights`.**
+  It held the Kish effective sample size of the tilting function `h(e)`,
+  which is `n` for `estimand='ATE'` whatever the weights. It is now the sum
+  of the per-arm effective sample sizes of the weights, also reported as
+  `ess_treated` and `ess_control` (the "Weighted" row of WeightIt). The old
+  number stays as `tilt_ess`. The balance table in `detail` carries the
+  covariate names as a column, so `summary()` prints them.
+- **`sp.target_trial_emulate` no longer labels a crude contrast with the
+  analysis plan.** Without `weights=` it returns the unadjusted difference
+  in means, yet `method` repeated the protocol's plan (by default "IPW +
+  pooled logistic regression") and the docstring said weights were
+  computed. `method` now reads "unadjusted difference in means (no weights
+  supplied)", and an observational protocol gets an `AssumptionWarning`
+  that names the remedy. The estimate itself is unchanged. The count
+  `n_excluded_immortal` is the number of subjects not eligible at time
+  zero; the summary and every report now say so, and `n_excluded` is an
+  alias. A treatment not coded 0/1, a missing outcome among the eligible,
+  or weights of the wrong length raise a typed error instead of returning
+  `nan` or a misaligned estimate. The guide passes IPTW weights.
+- **⚠️ correctness fix: `sp.svyglm` printed `DEFF = 1.0` for every
+  coefficient.** The column was a placeholder. It is now the design effect
+  of each coefficient, the design variance over the model-based variance
+  of the same weighted fit, equal to R `svyglm(deff = TRUE)` to 1e-8 for
+  the Gaussian, binomial and Poisson families (on `survey::apiclus1` the
+  intercept's is 4.19, not 1). A domain fit (`subpop=`) and a
+  replicate-weight design report no design effect, and the summary then
+  leaves the column out.
+- **`sp.cox(hazard_ratio=True)` did nothing.** The summary now prints the
+  hazard ratios with their confidence limits, and the numbers of
+  observations, events and strata.
+- **`sp.mr(method, ...)` accepts the four summary-statistic arrays for
+  every method.** Passing `se_exposure` to `'pleiotropy_egger'`,
+  `'leave_one_out'` or `'radial'`, or the outcome arrays to
+  `'f_statistic'`, raised `TypeError`. A method that has no use for an
+  array is now called without it.
+- `sp.bal_tab` with weights that sum to zero in a group raises
+  `MethodIncompatibility` naming the group, not `ZeroDivisionError`.
+- `sp.mr_presso` prints a simulated p-value of zero as `< 1/n_boot`.
+  `sp.mr_f_statistic` no longer prints `R^2 = nan` without `n_samples`.
+- `FineGrayResult.std_errors` exists (alias of `bse`).
+- `sp.cox` and `sp.survreg` read the event from the formula, as `sp.aft`
+  and `sp.cox_frailty` do: `'time + event ~ x'`, `'Surv(time, event) ~ x'`
+  and, for `sp.cox`, `'Surv(start, stop, event) ~ x'`. A formula without an
+  event used to raise a bare `ValueError`; the error now says what to
+  write.
+- `sp.help('match')` and its schema list `distance`, `estimand`,
+  `n_matches`, `caliper`, `replace`, `bias_correction`, `common_support`
+  and `alpha`, which were accepted but undocumented there.
+- `sp.search_functions` finds `meta_analysis` for "publication bias",
+  "funnel plot" and "forest plot", and `aft` for "weibull".
+
+#### Added
+- **`KMResult.quantiles(probs)`**: median and other quantiles of the
+  survival time with confidence limits (where the confidence bands of
+  `S(t)` cross `1 - p`; R `quantile(survfit)`). `summary()` prints the
+  median interval, the censored count and the interval scale.
+- **`sp.logrank_test(rho=, strata=)`**: the Harrington-Fleming `G-rho`
+  family (`rho=1` is Peto-Peto) and the stratified log-rank test, equal to
+  R `survdiff` to 1e-10.
+- **`sp.meta_analysis(method='REML', hksj=True)`**: REML between-study
+  variance and the Knapp-Hartung adjustment, equal to `metafor::rma` to
+  1e-9. The summary states the distribution of the prediction interval.
+- **`sp.mr_mode(stderror='delta')`**: ratio standard errors that include
+  the sampling error of the exposure associations
+  (`mr_mbe(stderror = "delta")`). The default `'simple'` assumes NOME and
+  can be several times too small with imprecise instruments (0.37 against
+  1.00 on the LDL-C / CHD example).
+
+### Reference parity for the graph, discovery, TMLE, IV, nonparametric and meta-learner families (2026-11-13)
+
+#### Added
+- `sp.icp(test="normal")`: the invariance test of R
+  `InvariantCausalPrediction::ICP` (each environment against the rest, a
+  t test and an F test on the residuals of the pooled fit). With it the
+  accepted sets and the intervals of the parents equal the R function's
+  on 32 reference fits. The default, `test="anova"`, is unchanged.
+
+#### Fixed
+- **⚠️ correctness fix: `sp.lingam` searched the causal order with a score
+  that is not DirectLiNGAM's.** The order is now found with the pairwise
+  likelihood-ratio measure of Hyvarinen and Smith (2013) that Shimizu et
+  al. (2011) prescribe, and it equals the order the `lingam` package
+  returns on 40 of 40 reference data sets (17 of 40 before). On 300
+  simulated linear non-Gaussian models with 3 to 7 variables, 98.3% of
+  the orders respect the true graph, against 87.3% before (96.2% against
+  74.3% at n = 300). The coefficient matrix is still the least-squares
+  fit on the predecessors, so it changes only where the order does. A
+  constant column or an exactly collinear one now raises
+  `DataInsufficient`.
+- **⚠️ correctness fix: `sp.pcmci` did not run the PC1 and MCI stages of
+  Runge et al. (2019).** The first stage tested each candidate parent
+  given all the other candidates at once; the published algorithm
+  conditions on the `p` strongest others for `p = 0, 1, ...`. The second
+  stage dropped the parents of the lagged variable that lie beyond
+  `tau_max`, which is the conditioning that removes autocorrelation, and
+  the two stages used different samples. Both stages now follow the
+  paper on the `T - 2 * tau_max` time points that have every lag
+  available. With a t-reference partial correlation test the p-values and
+  partial correlations equal `tigramite`'s to 1e-15 on 24 simulated
+  series; before, p-values differed by up to 0.93 and 86 of 1,188 link
+  decisions were different. `n_effective` is `T - 2 * tau_max`. A series
+  with no more than `2 * tau_max + 2` time points raises
+  `DataInsufficient`.
+
+- **⚠️ correctness fix: `sp.notears` did not follow the dual-update
+  schedule of Zheng et al. (2018).** Algorithm 1 raises the penalty and
+  solves again until the acyclicity constraint has fallen to a quarter of
+  its last accepted value, and only then updates the multiplier. Every
+  inner solution used to be accepted and the multiplier updated with the
+  raised penalty. The loop now follows the paper and carries the split
+  variables from one solve to the next, as the authors' code does. On 12
+  simulated designs the thresholded graph equals the reference
+  implementation's in all 12 (8 before), and the fit is about fifty times
+  faster. Weights change in the third decimal on the same graph: the
+  three-variable chain in the test suite gives 0.6295 / 0.3847 (the
+  reference's numbers) where it gave 0.6310 / 0.3866.
+- **⚠️ correctness fix: `sp.zero_first_stage` reported a standard error
+  for the uncorrected IV estimate that left out the reduced form.**
+  `beta_iv_se` was `|beta_iv| * se(pi) / |pi|`, the first-stage part of
+  the delta method only. It is now the standard error of the 2SLS fit on
+  the main sample, under the same variance estimator as the component
+  regressions, and equals `ivregress 2sls` / `ivreghdfe` to 1e-14. Over
+  300 simulated samples the old number averaged 0.029 where the estimate
+  had a standard deviation of 0.064; the new one averages 0.062. The
+  point estimates, the component regressions and the corrected estimate
+  with its bootstrap interval are unchanged.
+
+#### Evidence
+- Same-data reference comparisons for the six families the scorecard
+  listed with the fewest matched estimators. New fixtures: R `dagitty` on
+  120 random graphs (`sp.dag` queries and the three do-calculus rules),
+  `pcalg::gaussCItest` (`sp.partial_corr_pvalue`), the `lingam` package
+  (`sp.lingam`), `tigramite` (`sp.pcmci`), the authors' NOTEARS code (`sp.notears`,
+  graph exact, weights to the optimiser's reproducibility). Comparisons that were already
+  in `tests/reference_parity` but not in the parity index are now
+  credited: `sp.ges`, `sp.ida`, `sp.lprobust_at_point`, the five
+  `sp.lpbwselect_*` selectors, `sp.recentered_iv`, `sp.ltmle_msm`,
+  `sp.lmtp`. Further fixtures: R `SuperLearner` on supplied folds
+  (`sp.super_learner`), `ltmle` with a survival outcome
+  (`sp.ltmle_survival`), `ivmodel` and Stata `ivregress` / `ivreg2` /
+  `jive` (`sp.iv_compare`), and the component fits of
+  `sp.zero_first_stage` in Stata.
+
+## [1.43.1] — 2026-11-13
+
+Follow-up to 1.43.0 from the same rOpenSci standards round, plus the
+fixes from the first agent smoke run:
+
+- A missing weight, offset or exposure now drops its row under the default
+  `missing="drop"`, as the guide always said. Seven estimators used to
+  refuse the data and three dropped the row. No call that ran before
+  returns a different number.
+- `missing=` takes a rule per role, `{"response": ..., "predictors": ...}`.
+- 13 more `statspai.mcmc` samplers take `inits=`, `continue_from=`,
+  `verbose=` and `keep_burnin=`.
+- Method references are filled for 43 more functions, with 42 new `paper.bib`
+  entries, each checked against two independent records. Three wrong
+  docstring citations are corrected.
+- `sp.feols` / `sp.fepois` / `sp.feglm` work with pyfixest 0.70, which pip
+  installs on Python 3.11 and later. On 1.43.0 its pyfixest backend lost
+  the IV diagnostics and broke `sp.ssc()` there.
+- ⚠️ Weighted `sp.feols` reports the RMSE fixest reports.
+- ⚠️ `sp.rddensity` keeps the T test as its headline; `.se` and `.ci` are
+  NaN and the density difference has its own fields.
+
+### Fixed
+- **`statspai mcp doctor` misread console scripts installed under a long or
+  spaced path.** pip and uv write those with a `#!/bin/sh` header and an
+  `exec` line naming the real interpreter. `doctor` took `/bin/sh` for the
+  Python, so it reported every such client entry, and the `statspai-mcp`
+  script itself, as unable to import StatsPAI. It now reads the interpreter
+  from the `exec` line. Only the diagnosis changes; the server never did.
+- **`sp.feols` / `sp.fepois` / `sp.feglm` work with pyfixest 0.70.** pyfixest
+  0.70.0 (2026-11-08; pip installs it on Python 3.11 and later) removed the
+  private fit attributes StatsPAI read. Fits on the pyfixest backend then
+  lost their IV first-stage F, Sargan and Wu-Hausman statistics without a
+  word, counted the residual df without the absorbed fixed effects, and
+  dropped the within design the SE menu uses. A two-way clustered fit whose
+  covariance needed the PSD repair raised `AttributeError`, every
+  `sp.ssc()` preset raised `TypeError`, and an unknown `vcov` string gave
+  pyfixest's bare `ValueError`. All of these now behave as they do with
+  pyfixest 0.60, which stays supported; the numbers agree with 0.60 to
+  pyfixest's demeaning tolerance. One thing 0.70 refuses outright is a
+  fixed-effect column whose name is not a Python identifier, such as
+  `g id`. That now raises `MethodIncompatibility` with the rename to make.
+- **⚠️ correctness fix: weighted `sp.feols` reported an RMSE on the scale
+  of the weights.** The native backend divided the weighted sum of squared
+  residuals by N, so the RMSE grew with the weights (255.6 instead of
+  0.1061 for `l_homicide ~ post | sid + year` on `castle_doctrine` with
+  population weights) and changed when they were rescaled. It now divides
+  by the weight total, as R fixest 0.14 does (0.106147430320781 on that
+  call, matched to 1e-12). Unweighted fits, coefficients, standard errors
+  and R-squared are unchanged. Found by a blind agent run of the docs smoke
+  tasks.
+- **`sp.rddensity`: the headline is the T test alone.** `estimate` and
+  `pvalue` are the Cattaneo-Jansson-Ma T statistic and its p-value, as
+  before and as R / Stata print. `se` and `ci` used to hold the standard
+  error and interval of a different quantity, the density difference
+  f(c+) - f(c-), so `estimate +/- z * se` mixed two scales (on the Lee
+  senate data: T = -0.875 next to SE 0.0041 and an interval that did not
+  contain it). `se` and `ci` are now NaN. The density difference, its SE
+  and interval are `model_info['density_diff']`, `['density_diff_se']`,
+  `['density_diff_ci_lower']` / `['density_diff_ci_upper']`, and appear in
+  `to_dict(detail='minimal')`. T, p and the density estimates are unchanged;
+  see MIGRATION.
+  `CausalResult.summary()` no longer prints empty SE / CI lines when both
+  are missing.
+- **`sp.ivreg` is not deprecated.** Its docstring carried a
+  `.. deprecated::` note from 0.4.0 that never had a warning or a
+  MIGRATION entry. `sp.ivreg` stays supported and returns the same fit as
+  `sp.iv(..., method='2sls')`; the docstring now says so.
+- **Never-treated coding in the DiD docs.** The `g` / `first_treat`
+  descriptions of `sp.callaway_santanna`, `sp.sun_abraham`,
+  `sp.wooldridge_did`, `sp.cs_jackknife`, `sp.did_cluster_diagnostics`
+  and `sp.compare_event_study_conventions` said only "0 = never treated".
+  They have always read 0, NaN and inf alike, so `castle_doctrine`'s
+  `effyear` (NaN for never-treated states) works without recoding. The
+  docs now say so.
+- **`sp.regtable(...).to_markdown()` printed the star legend as
+  `**** p<0.01, ** p<0.05, * p<0.10`.** The legend sits inside an italic
+  wrapper, and its unescaped `***` opened bold-italic, so rendered Markdown
+  ate the stars. The asterisks are now escaped and the line renders as
+  `*** p<0.01, ** p<0.05, * p<0.10`. Table cells and every other format are
+  unchanged.
+- **A missing weight, offset or exposure drops its row under the default
+  `missing="drop"`.** The guide counts those columns as used, so their
+  missing values should be deleted listwise like the others. Seven
+  estimators (`sp.regress`, `sp.iv` / `sp.ivreg`, `sp.logit`, `sp.glm`,
+  `sp.poisson`, `sp.panel`, `sp.callaway_santanna`) refused the data
+  instead, while `sp.feols`, `sp.qreg` and `sp.tobit` dropped the row. The
+  shared input layer now drops it for all of them, with an
+  `AssumptionWarning` naming the column, and the fit equals the fit
+  without those rows. `missing="raise"` still refuses; `inf` and
+  non-positive weights still raise. No call that ran before returns a
+  different number.
+
+### Added
+- Method references for 43 more certified / validated functions in
+  `sp.describe_function` and the agent cards (rOpenSci gap #14). 42 new
+  `paper.bib` entries, each checked against two independent records
+  (Crossref with doi.org or PubMed for articles; arXiv with DataCite, plus
+  the proceedings page where one exists, for preprints and conference
+  papers); the sources are in each entry's `annote`. 130 validated functions still have no
+  reference, listed with reasons in the audit doc.
+- **`missing=` takes a rule per role** (rOpenSci RE2.2). The 25 estimators
+  with the shared `missing=` option also accept a dict such as
+  `missing={"response": "raise", "predictors": "drop"}`. `"response"` is
+  the outcome; `"predictors"` is every other used column, weights and
+  cluster included. A role left out is `"drop"`. A refusal names the role
+  in `diagnostics["missing_by_role"]`, and a fit records the dropped
+  role's missing values in `result.diagnostics["missing_by_role"]`.
+  Unknown roles or values raise `MethodIncompatibility`. The string forms
+  and the default are unchanged. The schema exports the parameter as a
+  string or a dict of strings per role. See `docs/guides/missing_values.md`.
+- **Chain controls for every `statspai.mcmc` sampler** (rOpenSci gap #11,
+  BS1.3a, BS2.7, BS2.8, BS2.12, BS5.0, BS6.2). `inits=`, `continue_from=`,
+  `verbose=` and `keep_burnin=`, added to `sp.bayes_regress` in 1.43, now
+  work on `bayes_sur`, `bayes_ivreg`, `bayes_mvprobit`, `bayes_mnprobit`,
+  `stochvol`, `bayes_arima`, `bayes_mixed`, `bayes_shrink`,
+  `bayes_mixture`, `semiparametric_bayes`, `bart`, `bart_causal` and
+  `abc(method='synthetic')`, through one shared path
+  (`statspai.mcmc._chains.ChainRun`). For the samplers that draw their
+  random numbers iteration by iteration a fit of `m` draws continued by
+  `m'` equals one fit of `m + m'` draws with the same seed, draw for draw,
+  and every summary follows (volatility paths, allocations and density,
+  random effects, inclusion probabilities, CATEs). `bayes_arima` draws a
+  run's proposals in one block and the tree samplers draw from numba's
+  generator, so their continuation is reproducible but not the longer
+  run's draws; `model_info['continued']['exact']` says which. `inits=` is
+  refused where the state is not a parameter vector (`bayes_mixture`,
+  `bart`, `bart_causal`), and the three chain arguments are refused by the
+  samplers without a chain (`bayes_bootstrap`, `abc(method='rejection')`).
+  Calls without the new arguments give the same draws as before. See
+  "Starting, continuing and watching a chain" in
+  `docs/guides/bayesian_econometrics.md`.
+
+### Fixed
+- Wrong citations in docstrings. `sp.vcnet` named five authors and the
+  R-learner key `nie2021quasi`; the paper is Nie, Ye, Liu and Nicolae
+  (ICLR 2021), now `nie2021vcnet`. `sp.rd_interference` credited
+  "Cabrelli-Marconi 2024"; its module implements Dal Torrione, Arduini and
+  Forastiere (2024). `sp.breakdown_frontier` and its `.cite()` named
+  Masten and Poirier (2021, "Salvaging Falsified Instrumental Variable
+  Models"); the breakdown frontier is from their 2020 Quantitative
+  Economics paper, now `masten2020inference`. No number changes.
+
+## [1.43.0] — 2026-11-06
+
+A correctness and evidence release. It does four things:
+
+- Every registered estimator now carries numerical evidence. 576 of the
+  1,009 estimators (57.1%) match an R / Stata / author implementation on
+  the same data; at 1.42.1 the figures were 985 and 508.
+- An audit against the rOpenSci statistical software standards
+  (`docs/dev/2026-11-05-ropensci-standards-audit.md`) drove a shared input
+  layer: one `missing=` option, refusal of `inf`, unordered ordinal
+  outcomes, missing treated outcomes in synthetic control and single
+  clusters, and an edge-case contract over the core estimators.
+- The removals and the `power_two_proportions` default announced for 1.43
+  take effect.
+- `docs/scorecard.md` reports correctness, calibration, speed and the
+  remaining gaps from committed artifacts.
+
+The ⚠️ entries change numbers. See MIGRATION.md, the "1.42 → 1.43"
+sections.
+
+### Deprecated (default announced for 1.44)
+
+- **`sp.event_study_vcov(allow_diagonal=)` will default to `False`.** When
+  a fit carries per-horizon SEs but no joint covariance, the default
+  returned `diag(se**2)` (flagged `joint=False`, with a `UserWarning`). A
+  diagonal matrix drops the cross-horizon covariances, so a joint (Wald)
+  pre-trend test or a HonestDiD `sigma` built from it is wrong; StatsPAI's
+  own `honest_did` and `pretrends_test` already refuse it
+  (`allow_diagonal=False`). The default is now `None`: it behaves as
+  before and adds a `FutureWarning`; from 1.44 it raises
+  `MethodIncompatibility`. Pass `allow_diagonal=True` to keep the
+  diagonal. `sp.uniform_bands` passes `True` itself (a sup-t band from a
+  diagonal matrix is conservative, Sidak) and does not warn. Fits with a
+  joint covariance are unaffected. No number changes.
+
+### Changed (default announced for 1.43)
+
+- **`sp.power_two_proportions` defaults to `test="chi2"`**, the Pearson
+  chi-squared test with the pooled proportion under the null: Stata
+  `power twoproportions` and R `power.prop.test(strict = TRUE)`, and the
+  default of `sp.power_case_control` (announced in 1.42). Default power is
+  lower and default sample sizes are larger than under the unpooled Wald
+  test. At `n=400, p1=0.5, p2=0.65` power is 0.8615 (Stata
+  0.861470522956074) instead of 0.8665, and `power_target=0.8` needs 339
+  instead of 334. `test="wald"` restores the 1.42 numbers. See
+  MIGRATION.md, "1.42 → 1.43".
+
+### Removed (announced for 1.43)
+
+Deprecated in 1.42 with 1.43 as the stated removal version.
+
+- `sp.optimal_design(baseline_mean=)`, `sp.attrition_bounds(alpha=)` and
+  `sp.balance_check(alpha=)`. None of them had an effect. Passing one now
+  raises `TypeError` (unexpected keyword argument). The arguments after
+  them (`n`, `trimming`, `equal_var`) move up one place.
+- `sp.bayes_dml(mode='full')`. It was never available. `mode` is now
+  `Literal["conjugate"]`, and any other value raises
+  `MethodIncompatibility` before fitting, without the `DeprecationWarning`.
+  An unknown mode used to raise a plain `ValueError`;
+  `MethodIncompatibility` is still a `ValueError`.
+- `sp.interference("parmigiani")`. It raises `MethodIncompatibility` whose
+  `recovery_hint` names `"network_hte"`, the same estimator. It is no
+  longer listed by `sp.interference_available_designs()`.
+
+### Added
+
+- **`sp.xtivreg` gains Stata's `fd`, `small`, `first` and `regress`.**
+  `method='fd'` (with the new `time=`) is 2SLS in first differences
+  (Anderson-Hsiao), differencing consecutive periods only.
+  `small=True` reports t statistics and an F model test with Stata's
+  residual degrees of freedom. `first=True` stores each endogenous
+  regressor's first stage in `model_info['first_stage']`, in the
+  estimator's own transformation. `regress=True` treats the endogenous
+  regressors as exogenous. Every fit also reports the Wald test of the
+  slopes (`chi2` or `F`, `df_m`). Graded against Stata 18 on 20 new fits
+  and 8 first stages: coefficients and standard errors agree to 1.6e-13.
+  Stata conventions not followed are listed in
+  `tests/reference_parity/REFERENCES.md`. Existing calls return the same
+  numbers.
+- **`sp.iv_wild_bootstrap` finds every piece of the WRE confidence set.**
+  Under weak instruments `{beta0 : p(beta0) > alpha}` can be a union of
+  disjoint intervals. The new `ci_set` lists all pieces (with
+  `ci_disjoint`), found by a grid scan over `ci_range` standard errors
+  around the estimate (default 10, step `ci_step` = 0.25) with each edge
+  refined by bisection. `ci_boot` is still the piece that contains the
+  estimate, with the same numbers. `sp.ivreg(vce='wild')` warns when the
+  set is disjoint and stores it in `model_info['wild_ci_set']`. On the
+  boottest 4.5.3 weak-IV case, boottest's own p-value crosses alpha
+  within 1e-6 of each of our four edges. Its default grid cuts the second
+  piece at 1.664, where its p-value is still 0.063.
+
+### Added (results and MCMC, rOpenSci standards audit)
+
+- **Fitted values and residuals on the rows they belong to** (audit gap
+  9). `residuals(as_series=True)` and `fitted_values(as_series=True)`
+  return a `pd.Series` indexed by the labels of the rows the fit used
+  (dates for a date-indexed frame), so they line up with the data after
+  listwise deletion. The new `result.sample_index` holds those labels.
+  This covers `sp.regress`, `sp.ivreg`, `sp.logit`, `sp.probit`,
+  `sp.poisson`, `sp.nbreg`, `sp.glm`, `sp.feols` / `sp.fepois` /
+  `sp.feglm` (native engine), `sp.qreg`, `sp.tobit` and `sp.panel`
+  (fe, re, pooled, twoway, fd). Without the flag both still return the
+  stored array, since package code and user code index it by position.
+  `sp.qreg` and `sp.tobit` now store fitted values (`x'b`) and residuals
+  at all; native `sp.feols` IV fits now store fitted values.
+- **Formula and convergence on every regression result** (audit gap 9).
+  `model_info['formula']` now holds the formula as written for
+  `sp.regress`, `sp.ivreg`, `sp.qreg`, `sp.tobit` and `sp.panel`.
+  `model_info['converged']` and `model_info['n_iter']` are set by
+  `sp.logit` / `sp.probit` (which had only `n_iter`), `sp.gee`,
+  `sp.panel_fgls` and `sp.xtregar`; `n_iter` joins the older
+  `iterations` key of `sp.poisson`, `sp.nbreg`, `sp.ologit`,
+  `sp.oprobit`, `sp.mlogit` and the native `sp.fepois` / `sp.feglm`, and
+  `sp.tobit` gains it. `sp.panel_fgls(igls=True)` that stops at `maxiter`
+  now raises a `ConvergenceWarning` (it said nothing before).
+- **`regress(...).plot(type="fitted")`** (audit gap 17) draws the
+  observed values with the fitted values and a pointwise confidence
+  (`interval='confidence'`) or prediction (`'prediction'`) band from
+  `predict`. Observations are ordered by fitted value, or by date. The
+  coefficient plot stays the default.
+- **`sp.bayes_regress(inits=, continue_from=, verbose=, keep_burnin=)`**
+  (audit gap 11). `inits` sets each chain's starting values and
+  `result.inits` records the starting state. `continue_from=<result>`
+  extends the chains from their last state and generator with no new
+  burn-in. For the Gibbs samplers (normal, t, probit, tobit, quantile,
+  oprobit) 500 draws continued by 500 equal one run of 1,000 with the
+  same seed, draw for draw. The Metropolis samplers (logit, poisson,
+  negbin, ologit, mlogit) draw a run's proposals in one block, so their
+  continuation is reproducible and keeps the earlier draws but is not
+  the longer run's draws. `verbose=True` prints a line per chain;
+  warnings are unaffected. `keep_burnin=True` keeps the burn-in in
+  `result.burnin_draws`, and the trace plot shades it. Fits without
+  these arguments give the same draws as before.
+- **A scaling test for `sp.bayes_regress`** (audit gap 19, BS7.3): the CPU
+  time of a fit grows no faster than `n ** 1.3` from n = 2,000 to
+  32,000 (`tests/test_bayes_regress_scaling.py`, marked slow).
+
+### Fixed (results and MCMC)
+
+- `sp.bayes_sur` and `sp.bayes_mvprobit` dropped rows with a missing
+  value in one of their equations without the listwise-deletion
+  `AssumptionWarning` the other samplers give. The note did not read the
+  variables of a list of formulas. It does now, for every estimator that
+  takes one. Numbers are unchanged.
+- Every `statspai.mcmc` sampler docstring states its missing-value rule
+  (audit gap 6): listwise deletion with a warning, or a refusal for the
+  time-series samplers `sp.bayes_arima` and `sp.stochvol`.
+
+### Changed
+
+- **Method references on 231 more certified / validated functions.**
+  `sp.describe_function(name)["reference"]` was empty for 404 functions
+  the package calls certified or validated. It now names `paper.bib` keys
+  for 231 of them (for example `sp.var`, `sp.cox`, `sp.kaplan_meier`,
+  `sp.rlasso`, `sp.synthdid_estimate`). Every key was already in the
+  bibliography; each mapping rests on the function's docstring, its source,
+  its module docstring or the entry's title (`src/statspai/_reference_seeds.py`).
+  173 remain without a fitting entry. `python scripts/help_coverage.py
+  --check` keeps that count from growing. No number changes.
+- **Error messages name the function that failed.** About 160 raise sites
+  whose text was repeated word for word in other modules ("alpha must be in
+  (0, 1)", "data must be a pandas DataFrame.", "Need at least 2
+  pre-treatment periods") now start with the public name and, where it is a
+  value, say what was passed: `sp.qte: quantiles must lie strictly inside
+  (0, 1); got [0.5, 1.5].` Messages repeated across files fell from 135 to
+  72; `python scripts/error_taxonomy_audit.py --messages` lists the rest and
+  `--check` keeps the count from rising. Exception types are unchanged, and
+  the old text (less a final full stop) is still a substring, so
+  `pytest.raises(match=...)` patterns keep matching. No number changes.
+- **Life cycle, glossary and test conditions documented.** README,
+  README_CN and CONTRIBUTING state the versioning and deprecation rules and
+  what `experimental` means. A glossary page (`docs/guides/glossary.md`)
+  defines estimands, the T1 to T4 and S evidence grades, the parity grades,
+  the validation tiers and Tracks A, B and C. CONTRIBUTING gains a table of
+  how to run the slow, parity and download-gated tests.
+- **Same-data R / Stata parity for 32 estimators in families that had
+  none.** `doe` (11 of 14: the Joseph fixture of 1.39 is now credited, and
+  `sp.mixture_design` is matched to `mixexp`), `target_trial` and
+  `longitudinal` (`ipw`, `ltmle`, `sandwich`), `proximal` and
+  `interference` (`ivreg`, `sandwich`, Stata `ivregress` / `regress`),
+  `conformal_causal` (`cfcausal`, `conformalInference`), plus
+  `sp.group_sequential` (Stata `gsbounds`, committed but never credited),
+  `sp.optimal_design` (Stata `power twomeans`), `sp.gp_regress`
+  (`rkriging`) and the GRF operators `sp.get_scores`,
+  `sp.variable_importance` and `sp.best_linear_projection` (grf, forest
+  outputs held fixed). Rows and tolerances are in
+  `tests/reference_parity/REFERENCES.md`. Stochastic searches (space-filling
+  designs, support points, forests) stay a screen, and the frontier
+  families (`bayes` samplers, `causal_rl`, `fairness`, `neural_causal`)
+  keep their known-truth grades.
+
+- **Parity evidence for eleven estimators that had none recorded.**
+  `sp.cuped`, `sp.msprt`, `sp.msprt_lambda`, `sp.smm`,
+  `sp.expected_instrument`, `sp.two_stage_interference`, `sp.tvp_var_sv`,
+  `sp.pooled_price_ratio`, `sp.risk_class_selection`,
+  `sp.text_treatment_effect` and `sp.assign_placebo_dates` now carry an
+  `analytical-only` grade. Their known-truth tests (closed forms, exact
+  enumeration, planted-parameter recovery) were in `tests/` where the
+  index does not look, or called the function without the `sp.` prefix;
+  they now live in `tests/reference_parity/`. New: Monte Carlo coverage of
+  the `sp.smm` intervals at S = 1 and of the `sp.cuped` interval, each
+  against a 99% Wilson band. None of these functions has an R or Stata
+  reference; the `bvarsv` comparison of `sp.tvp_var_sv` stays a stochastic
+  screen. No numerical output changes.
+- `sp.dgp_ddc` (a simulator) and `sp.llm_code_responses` (LLM coding) are
+  listed as non-numeric callables, and `sp.reset_spec_counter` moves from
+  the `robustness` category to `utils` (it clears session state). The three
+  leave the estimator denominator of `docs/parity.md`.
+
+### Fixed (Linux and pandas 3 spot check before 1.43.0)
+
+- ⚠️ **correctness fix: `sp.event_study` with a perfectly collinear
+  covariate depended on the platform.** The TWFE path inverted `X'X` and
+  fell back to a pseudo-inverse only when `np.linalg.inv` raised. Apple's
+  LAPACK raises on the singular matrix; OpenBLAS returns a meaningless
+  inverse, so `covariates=['x1', 'x2']` with `x2 = 2 * x1` gave the fit
+  without `x2` on macOS and a different estimate on Linux (2.194 against
+  2.162 on the edge-case fixture). The rank is now decided by a column
+  scan: a dependent covariate is omitted with a note, as Stata and
+  fixest do, and a dependent event-time dummy raises
+  `IdentificationFailure`. Standard errors no longer count the omitted
+  column in the small-sample factor. Full-rank designs are unchanged
+  (Track A 85 reruns within 4e-16).
+- **Gap detection in time-series inputs failed under pandas 3.** The
+  spacing of a date index was read from `asi8` as nanoseconds; pandas 3
+  parses dates at microsecond resolution, so a monthly series with a
+  skipped month was not recognised as monthly and was fitted as if
+  consecutive. The spacing is now computed in days whatever the
+  resolution.
+
+### Fixed
+
+- ⚠️ **correctness fix: the Crump trimming cutoff picks the root with the
+  smallest variance objective.** `sp.trimming(method='crump')` and
+  `sp.propensity_score(trimming='crump')` solve the sample equation
+  `gamma = 2 mean(g | g <= gamma)` with `g = 1 / (e (1 - e))`. The
+  equation can have several roots, and the smallest was returned. The
+  rule is defined to minimise `E[g 1{g <= gamma}] / P(g <= gamma)^2`, so
+  the root with the smallest sample version of that objective is now
+  returned (the smallest root on a tie). Samples with one root, and
+  samples whose smallest root already minimises the objective (the R
+  parity fixture), are unchanged. Otherwise the cutoff rises and more
+  rows are kept. R `propensity` and `PSweight` pick among several roots
+  by no recoverable rule; their pick is the objective minimiser in 27 of
+  43 multi-root draws.
+- `sp.ps_weights(exposure='continuous')`: new evidence, no change. R
+  `WeightIt` (`method = "glm"`) and `propensity::wt_ate` give identical
+  continuous weights. Both divide standard normal densities of
+  standardized values at maximum-likelihood scales, which is the density
+  ratio `f(A) / f(A | X)` times the constant `sd_ML(A) / sigma_ML`.
+  StatsPAI keeps the density ratio, the standard definition; the parity
+  test rebuilds both R packages' weights from ours to 1e-9.
+- ⚠️ **correctness fix: `sp.target_trial_emulate(weights=)` standard
+  error.** Each arm's variance multiplied the squared residuals by `w`, not
+  `w^2`, so the SE changed when the weights were rescaled. It is now the
+  HC0 sandwich with the weights treated as known. It equals R
+  `lm(Y ~ A, weights = w)` with `sandwich::vcovHC(type = "HC0")` to 1e-15.
+  Unit weights (the default) give the same number as before. On the parity
+  fixture the old SE was 0.097 and the correct one is 0.190.
+- ⚠️ **correctness fix: `sp.clone_censor_weight` weights are inverse
+  probability of censoring weights.** The censoring model was fitted on the
+  uncensored rows only, with a clone-level "ever censored" outcome, and
+  each row got one inverse probability. Clones censored at time zero never
+  entered the model. Now each strategy fits a pooled logit on every row at
+  risk of deviating, the deviation row included. The weight at time `t` is
+  the product over the clone's rows up to `t` of `1 / P(uncensored)`;
+  stabilised weights multiply each factor by the pooled uncensored share.
+  This equals R `ipw::ipwtm(type = "cens")` to 1e-14. The rows returned,
+  `n_clones` and `_censored` are unchanged, and an empty
+  `censor_covariates` still gives weights of exactly 1.
+- ⚠️ **correctness fix: `sp.conformal_cate`, `sp.conformal_continuous` and
+  `sp.conformal_interference` use the split-conformal quantile.** They took
+  `np.quantile(scores, rank / n)`, which interpolates between the
+  `ceil((n + 1)(1 - alpha))`-th smallest score and the next one. The bands
+  were therefore wider than the method specifies whenever that rank was
+  below the calibration size (0.4% to 1.0% on the parity fixture). They now
+  use that order statistic, as the rest of the family already did. Bands
+  get narrower or stay the same. Point predictions and the AIPW
+  `estimate` / `se` of `conformal_cate` are unchanged. Found by matching R
+  `cfcausal` on the same splits.
+- **`sp.longitudinal_analyze` refuses inputs its baseline-IPW path cannot
+  handle.** Without `time_varying=` the call routes to a baseline IPW that
+  reads one treatment per id and compares it with the regime's first
+  entry. It used to read the last-period treatment when treatment varied
+  within id, return the unweighted mean of `y` for a dynamic regime, read a
+  static regime such as `[1, 0]` as "always treat", and return NaN when no
+  id followed the regime. These now raise `MethodIncompatibility` (the
+  first three) and `DataInsufficient`, pointing to `time_varying=` or
+  `method='g-formula'` / `'msm'`. Clean inputs give the same numbers.
+- ⚠️ **correctness fix: `sp.longitudinal_contrast` on the MSM path
+  returned 0.** The MSM path of `sp.longitudinal_analyze` reports the MSM
+  coefficient on cumulative (static regime) or current (dynamic regime)
+  exposure, which does not depend on the regime. The contrast of two
+  regimes was therefore exactly 0 with a positive SE (always-treat vs
+  never-treat on a test panel: 0.0, SE 0.076; the g-formula contrast is
+  1.52). It now raises `MethodIncompatibility`, and the MSM path warns
+  that its number is a regime-independent coefficient
+  (`diagnostics['estimand']`).
+- ⚠️ **correctness fix: the g-formula regime contrast uses a paired
+  bootstrap.** `sp.longitudinal_contrast` added the two regimes' bootstrap
+  variances as if independent, although both are fitted on the same
+  people, and each bootstrap drew its own unseeded resamples. Both regimes
+  are now bootstrapped on the same resamples (one seed, drawn and returned
+  under `seed` when not given) and the SE is that of the replicate-wise
+  difference. The point estimate is unchanged. `sp.longitudinal_analyze`
+  gains `seed=` (recorded in `diagnostics`), and `sp.ICEResult` keeps its
+  replicates in `bootstrap_draws`.
+- **`sp.cluster_cross_interference` fails loudly.** A treatment or
+  neighbour share that varies within a cluster was read from the cluster's
+  first row; it now raises `MethodIncompatibility`. A cluster-level design
+  with rank below 3 (every cluster treated, constant or collinear
+  neighbour share) returned NaN and now raises `IdentificationFailure`;
+  three or fewer clusters, which left no residual degrees of freedom and
+  were divided by 1 instead, raise `DataInsufficient`. Valid designs give
+  the same numbers.
+
+- ⚠️ **correctness fix: `sp.propensity_score(method='probit')` runs to the
+  maximum.** The probit branch (also behind `sp.trimming(ps_method=
+  'probit')`, `sp.ps_balance(method='probit')` and
+  `sp.balance_diagnostics(method='probit')`) minimised the likelihood with
+  BFGS at scipy's default gradient tolerance and stopped short: its scores
+  were 6e-8 (relative) from R `glm` on the parity fixture. It now uses the
+  shared Newton fit of `matching/_binary_fit.py`, as the logit branch and
+  the matching estimators do (score below 1e-10; a redundant covariate is
+  dropped instead of fitting an unidentified model). Scores move by about
+  1e-8, and a Crump cutoff computed from them by as much.
+- ⚠️ **correctness fix: `sp.iv_wild_bootstrap` with two or more endogenous
+  regressors** (also `sp.ivreg(vce='wild')`, `sp.wild_cluster_boot` and
+  `sp.feols` IV fits that route there). Under the null the other
+  endogenous regressors were re-estimated by 2SLS; Stata `boottest` uses
+  LIML. With 12 clusters, where both sides enumerate all 4,096 Rademacher
+  sign vectors, the p-value for the second of two endogenous coefficients
+  was 82 / 4,096 against `boottest`'s 98 / 4,096; it is now identical, and
+  so is every other enumerated p-value in the new fixture. One endogenous
+  regressor is unaffected (every k-class estimator of the restricted model
+  is then OLS). The general path is also vectorised over draws (about five
+  times faster); `ci_boot` is documented as the piece of the confidence
+  set that contains the estimate.
+- ⚠️ **correctness fix: `sp.intreg` and `sp.heckprobit` with `weights=`**
+  reported as `model_info['log_likelihood']` the sum of `w_i * ll_i` with
+  the weights rescaled to sum to n. They now report Stata's pseudo log
+  likelihood, with the weights as given (-1417.80 instead of -1156.37 on
+  the test fixture). Estimates and standard errors do not change.
+- ⚠️ **correctness fix: `sp.tobit` and `sp.heckman(method='ml')` with
+  `weights=`** had the same rescaling. They now report Stata's pseudo log
+  likelihood too (`tobit` -1626.42 instead of -1178.80, `heckman`
+  -2157.64 instead of -1563.82), both equal to Stata 18 to 1e-10. The
+  fixture `tests/reference_parity/_fixtures/ldv_design_stata.json` held
+  the weighted values all along; its test compared only the unweighted
+  ones. Estimates and standard errors do not change.
+
+- **⚠️ correctness fix: `sp.bacon_decomposition` returned a silent zero
+  when the treatment is absorbed by the two-way effects.** With a
+  treatment that is constant within every unit (an ever-treated indicator
+  passed as `treat`, or only always- and never-treated units), or one
+  adoption date with no comparison group, the TWFE coefficient is not
+  identified. Every path returned `beta_twfe = 0.0` and
+  `weighted_sum = 0.0` with no comparisons (`weights=` too;
+  `balance='observed_rows'` crashed with a `KeyError`). It now raises
+  `IdentificationFailure`, naming the cause and pointing to a
+  treatment-status column. R `bacondecomp` 0.1.1 and Stata `bacondecomp` /
+  `ddtiming` also stop on these panels. Identified panels are unchanged
+  (Track A 20 reproduces byte for byte).
+- **`sp.synth` donor-weight uniqueness on the equal-V and regression-V
+  paths, and what `sp.validation_scope` credits from it.** With V fixed
+  the solver runs one start, so the multi-start comparison behind
+  `model_info['weight_solution_nonunique']` was vacuous: it reported
+  `False` (unique) for every such fit, and `sp.validation_scope` credited
+  the T2 rows that hold only for unique weights to fits whose optimum was
+  not unique (two donors with the same pre-period path read `covered`). The
+  flag now comes from a certificate of the fit's own optimum (KKT, plus the
+  optimal face of the simplex least-squares problem): `True` / `False`, or
+  `None` (the `weights` dimension then shows as unchecked) when the
+  optimality conditions cannot be verified.
+  `model_info['weight_uniqueness_method']` says which check ran
+  (`'kkt'` / `'multistart'` / `'uncertified'`). Weights and estimates are
+  unchanged. The default call on the Basque replica is certified unique,
+  and a new reference row backs its `covered` status on those bytes rather
+  than on module 52's constructed design alone: R `Synth` with equal
+  unscaled V gives the ATT to 2e-12 and the placebo SD (`se`) to 5e-7
+  (`tests/reference_parity/test_synth_basque_equal_v_parity.py`). Track A
+  07 (nested V, the T4 disclosure) is unaffected.
+- **Registry evidence notes attached to the wrong functions.** The eight
+  network specs (`sp.network_graph`, `sp.centrality`,
+  `sp.community_detection`, ...) were built from one shared
+  `validation_notes` list, so the evidence pass gave each of them every
+  other's parity-index notes: `sp.network_graph`, whose own evidence is a
+  known-truth check, read "Cross-language parity (bit-exact) vs R
+  dyadRobust / ergm / sna::netlm". `FunctionSpec` now owns copies of its
+  list fields, and every generated note on a function comes from that
+  function's own index record (a test checks all 1,680). The frozen
+  `sp.community_detection` promotion, a 200-seed Louvain comparison, now
+  carries `evidence_grade='T3'` and reads "Cross-language comparison
+  (seed-replicated stochastic equivalence, T3)" instead of "Cross-language
+  parity (aligned)" with a derived T2.
+- **`sp.audit` on `sp.causal_forest` asked regression questions.** A fitted
+  forest has no `method` / `model_info`, so it got the regression pool
+  (robust SEs, Oster and Cinelli-Hazlett bounds, few clusters), none of
+  which apply. It now gets its own family, `"forest"`: `overlap` (the
+  forest's propensities, the same record and threshold as its fit-time
+  warning; not applicable for `fe=` forests), `calibration_mean` and
+  `heterogeneity_detected` (the `grf::test_calibration` regression,
+  `sp.calibration_test`, computed from the out-of-bag predictions without
+  refitting), `honest_splitting` and `oob_predictions`.
+- **`sp.regtable` printed a blank column for a causal forest** (its
+  `params` vector is empty) and refused `cf.ate()` / `cf.att()`. A forest
+  is now a one-row `ATE` column with the forest's doubly robust estimate,
+  SE, p-value and normal interval (`cf.ate()`), and any `ScalarEffect`
+  (`cf.att()`, ...) is a row named by its estimand, so forest effects sit
+  beside regressions in one table.
+
+
+### Tests
+
+- Cross-language parity for the matching / weighting / balance family.
+  New frozen fixtures `matching_balance_R.json` (R `glm`, `propensity`,
+  `halfmoon`, `WeightIt`, `cobalt`, `lmw`, `cem`) and `pscore_Stata.json`
+  (Stata `pscore`), and promotions in the parity index for `weightit`,
+  `bal_tab`, `ps_weights`, `ess`, `energy_distance`, `implied_weights`,
+  `propensity_score`, `balance_diagnostics`, `ps_balance`, `l1_imbalance`
+  (bit-exact) and `trimming`, `pscore`, `residual_balance`,
+  `two_criteria_match`, `tighten_blocks`, `balance_vs_randomization`
+  (aligned). Documented departures, each asserted in the tests: Crump
+  trimming when the sample equation has several roots (StatsPAI takes the
+  smallest), continuous-exposure weights (R `propensity` uses standard
+  normal densities on maximum-likelihood scales), and the sample variance
+  of a 0/1 covariate in `balance_diagnostics` / `ps_balance`.
+- **Panel `xt` commands graded against Stata 18 MP.** `sp.xtivreg`,
+  `sp.xttobit`, `sp.xtintreg`, `sp.xtpcse`, `sp.xtregar` and `sp.mmqreg`
+  had Stata fixtures since October but no parity grade; `sp.xthtaylor`,
+  `sp.xtserial`, `sp.xtoverid` and `sp.xtsum` had one Stata call each.
+  The fixtures were re-run (they reproduce bit for bit), widened (two
+  endogenous regressors in `xtivreg`; `ul()` only and right-censored
+  intervals; 46 `xtpcse` and 35 `xtregar` option combinations; `mmqreg`
+  q(10) / q(75); a new panel for the other four) and joined by R `plm`
+  and `pcse` rows where those compute the same quantity. Grades:
+  `bit-exact` for `xttobit`, `xtpcse`, `xtregar`, `xthtaylor`, `xtserial`,
+  `xtoverid`, `xtsum`; `aligned` for `xtivreg`, `xtintreg`, `mmqreg`, each
+  with its documented gap in `sp.parity_status()`. No numerical output
+  changes.
+- Found on the way, and not followed (documented, pinned in the tests):
+  Stata's `xtivreg, re` counts two or more endogenous regressors as one in
+  the degrees of freedom of `sigma_e` on an unbalanced panel (not in
+  `sigma_u`); its `xtintreg` default fit on right-censored data stops
+  short of the maximum; at an integer `n tau` `mmqreg` returns either end
+  of the tied sample quantile.
+- Same-byte Stata 18 / R evidence for regression and inference commands
+  (`tests/reference_parity/test_regcmd_stata_r_parity.py`): `sp.intreg`,
+  `sp.heckprobit`, `sp.gologit`, `sp.prais`, `sp.nls`, `sp.mprobit`,
+  `sp.standardize_coefs` and `sp.iv_wild_bootstrap` against `intreg`,
+  `heckprobit`, `gologit2`, `prais`, `nl`, `mprobit`, `boottest`, survival
+  `survreg`, `sampleSelection`, `VGAM` and `nls`, over their main options.
+  With the existing fixtures of `sp.cnsreg` and `sp.conley_sensitivity`
+  these ten functions now carry a parity grade (nine bit-exact,
+  `iv_wild_bootstrap` aligned); `sp.ibragimov_mueller`, which no package
+  implements, is pinned to its closed form (analytical-only).
+
+### Added (missing-data option and edge-case contract, rOpenSci audit gaps 4 and 16)
+
+- **`missing="drop" | "raise"` on 25 core estimators.** `regress`,
+  `logit`, `probit`, `poisson`, `glm`, `ivreg`, `iv`, `feols`, `fepois`,
+  `feglm`, `qreg`, `tobit`, `heckman`, `did`, `callaway_santanna`,
+  `sun_abraham`, `did_imputation`, `event_study`, `rdrobust`, `synth`,
+  `dml`, `panel`, `match`, `ipw` and `aipw`. The default `"drop"` keeps
+  listwise deletion. `"raise"` refuses data with a missing value in a used
+  column (outcome, regressors, weights, cluster) with a `DataInsufficient`
+  that names each column and its count. A missing cohort in a staggered
+  DiD and an unselected outcome in `heckman` are not counted. One shared
+  implementation, `_input_validation.checks_input`, which also runs the
+  checks below. `clean_frame(missing=)` takes the same option. Guide:
+  `docs/guides/missing_values.md`.
+- **Shared input checks before every one of these fits.** Zero rows, a
+  used column with no value, a text outcome, a single cluster and `inf`
+  now give one typed error with a recovery hint each, where several
+  estimators raised numpy, pandas or sklearn errors (`max() arg is an
+  empty sequence`, `could not convert string to float`, `operands could
+  not be broadcast`, `ZeroDivisionError`).
+- `tests/test_edge_case_contract.py` runs these inputs, constant and
+  duplicated covariates, 1e-13 noise on the outcome and exact fits over
+  the 25 estimators. Each cell asserts a typed refusal or a result equal
+  to a known truth or identity.
+
+### Fixed (found by the edge-case contract)
+
+- ⚠️ **`inf` reached nine more estimators.** `poisson`, `ivreg` / `iv`,
+  `qreg`, `tobit`, `event_study`, `match`, `ipw` and `aipw` returned NaN or
+  `inf` with numpy warnings, and `heckman` returned a changed estimate
+  without a word. They now raise `DataInsufficient` like the rest.
+- ⚠️ **A single cluster is refused everywhere.** `tobit` and `rdrobust`
+  returned standard errors of about 1e-15 with one cluster.
+- ⚠️ **`sp.did(cluster=)` on the staggered (Callaway-Sant'Anna) path was
+  ignored.** The standard errors stayed clustered on the unit. `cluster=`
+  is now passed on as `clustervars=`, so the result equals
+  `sp.callaway_santanna(clustervars=)`. Calls without `cluster=` are
+  unchanged.
+- ⚠️ **`sp.panel(method="fe")` with every regressor absorbed** by the
+  fixed effects reported the grand mean of the outcome under the
+  regressor's name. It now raises `MethodIncompatibility`.
+- ⚠️ **`sp.heckman` with a constant or duplicated regressor** split one
+  coefficient over the dependent columns (the minimum-norm solution). The
+  later member of each dependent set is now omitted with a note in each
+  equation, as Stata's `heckman` does, and listed in
+  `model_info["omitted"]`. Rows dropped for a missing regressor are
+  announced; they used to go silently.
+- ⚠️ **`sp.aipw` with a duplicated covariate** fell back to a constant
+  propensity (a regression-adjustment estimate with an invalid standard
+  error). Collinear covariates are now omitted as in `sp.ipw`.
+- ⚠️ **`sp.callaway_santanna` / `sp.sun_abraham` (and `sp.did`) with a
+  covariate that duplicates another** returned whatever the
+  rank-deficient solve gave (2.224 against 2.249 on the test panel). The
+  later covariate is now omitted with a note
+  (`did._core.independent_covariates`).
+- `sp.ivreg` / `sp.iv` omit a constant or collinear exogenous regressor
+  with a note instead of failing with numpy's `LinAlgError`; an
+  endogenous regressor that the exogenous ones reproduce raises
+  `IdentificationFailure`.
+- `sp.feglm(family="logit" | "probit")` warns on complete separation, as
+  `sp.logit` does. Slopes of several hundred came back without a word.
+- `sp.qreg` and `sp.tobit` announce rows dropped for missing values and
+  record provenance.
+- Typed errors in place of bare ones: a non-binary `logit` / `probit`
+  outcome (`MethodIncompatibility`), a `rdrobust` covariate collinear with
+  the running-variable polynomial (`IdentificationFailure`), and
+  pyfixest's "dependent variable must ..." in the fixest wrappers. All are
+  still `ValueError`s.
+
+### Fixed (input hygiene, rOpenSci standards audit)
+
+- ⚠️ **One rule for `inf` in the data.** The same data used to give five
+  behaviours. `sp.regress` raised, `sp.feols` dropped the row through
+  pyfixest, `sp.rdrobust` dropped it silently, `sp.logit` and `sp.glm`
+  returned NaN coefficients, `sp.callaway_santanna` returned a changed
+  estimate with numpy warnings, and `sp.dml` raised sklearn's own error. An
+  infinite value in a column the model uses now raises `DataInsufficient`
+  that names each column and its count, with one recovery hint (fix the
+  step that produced it, or recode it as NaN to have the row dropped).
+  Missing values keep each estimator's listwise-deletion rule. The check
+  sits in the shared layers: `create_design_matrices` (every formula
+  estimator built on it), `did._core.drop_unusable_rows` (the DiD family;
+  `g = inf` still means never treated), `rdrobust`'s parser, the DML base
+  class and `_input_validation.clean_frame`. Calls that returned a number
+  on data with `inf` now raise.
+- **`sp.feols` / `sp.fepois` / `sp.feglm` check their input before any
+  backend.** pyfixest's own errors used to reach the user on degenerate
+  input: "All variables are collinear" on zero rows or an all-NaN
+  regressor, and `ZeroDivisionError` when there were no more rows than
+  parameters. These now raise `DataInsufficient` with the message
+  `sp.regress` gives, and a pyfixest `ZeroDivisionError` / `LinAlgError` /
+  "collinear" failure is re-raised as a typed error naming the entry point.
+- ⚠️ **`sp.synth` on an incomplete or non-finite outcome panel.** One NaN in
+  the treated unit's pre-period outcome made the classic solver's loss NaN,
+  left the donor weights at equal 1/J with `converged=True` and moved the
+  estimate (3.72 to 13.38 on a 12-unit factor panel). A NaN in a donor
+  dropped the donor without a word, crashed `method='augmented'`,
+  `'gsynth'`, `'cluster'` and `'discos'`, or gave a NaN or wrong estimate
+  (`'sdid'`, `'penscm'`, `'kernel'`, `'kernel_ridge'`). For every method
+  behind `sp.synth`, a treated unit with a missing outcome in any period,
+  or `inf` in the outcome, now raises `DataInsufficient`. A donor with a
+  missing period is dropped with an `AssumptionWarning` and listed in
+  `model_info['dropped_donors']`; classic SCM used to drop only donors with
+  pre-period gaps, so a post-period gap gave a NaN estimate.
+  `sp.sdid` and `sp.gsynth` (also `method='sdid'` / `'gsynth'`) need a
+  balanced panel and refuse an incomplete donor, as R `synthdid` does;
+  `method='mc'` keeps it (matrix completion fills missing cells), and
+  `'bsts'` / `'discos'` keep their own missing-value handling. Classic SCM
+  also reports `converged=False` when the solver loss is not finite.
+  Complete panels give the same numbers as before.
+- ⚠️ **Ordered models refuse text outcomes whose order is not declared.**
+  `sp.ologit` / `sp.oprobit` on a string outcome low / mid / high sorted
+  the levels alphabetically (high < low < mid), which reversed the slope
+  (−0.39 against +1.02 with the same data as an ordered Categorical) with
+  no warning. A string or object outcome, or an unordered `Categorical` of
+  text, now raises `MethodIncompatibility` asking for
+  `pd.Categorical(..., ordered=True)` or integer codes; numbers, booleans,
+  ordered Categoricals and numeric Categoricals work as before. The same
+  rule covers `sp.gologit`, `sp.meologit` (which took any unordered
+  Categorical in its alphabetical order) and
+  `sp.bayes_regress(model='oprobit' / 'ologit')`. Stata's `ologit` refuses
+  a string outcome.
+- ⚠️ **`sp.mlogit` honours a Categorical's declared category order.** The
+  base category of a `Categorical` outcome was the alphabetically first
+  label, whatever order was declared; it is now the first declared level,
+  as R's `nnet::multinom` reads a factor. The fit and the likelihood are
+  unchanged; the coefficients are those of the new base. Integer and
+  string outcomes are unchanged.
+- **`statspai.mcmc` samplers record seed and data, and announce dropped
+  rows.** `sp.bayes_regress` dropped rows with missing values without a
+  word and its result carried no provenance, so a posterior could not be
+  tied to its sample. The 16 samplers (`bayes_regress`, `bayes_mixed`,
+  `bayes_ivreg`, `bma`, `bayes_bootstrap`, `bayes_sur`, `bayes_shrink`,
+  `stochvol`, `bayes_arima`, `bayes_mvprobit`, `bayes_mnprobit`,
+  `bayes_mixture`, `gp_regress`, `bart`, `bart_causal`,
+  `semiparametric_bayes`) now attach the provenance record `sp.dml` has
+  (function, arguments, seed, data hash and shape) and emit the shared
+  listwise-deletion `AssumptionWarning`. A call without `seed=` is
+  recorded as `seed: None, reproducible: False`. Draws are unchanged.
+- ⚠️ **Number-holding object columns in formulas are read as numbers.** A
+  `decimal.Decimal` column (what SQL drivers return for `NUMERIC`) or an
+  object column of Python ints was expanded into one dummy per distinct
+  value, a 200-level factor. Formula estimators built on
+  `create_design_matrices` and the fixest wrappers now read such a column
+  as float64, with a `StatsPAIWarning`; `C(col)` keeps the factor coding,
+  and a column that also holds text is unchanged.
+- **Integer columns beyond 2\*\*53 are flagged.** An int64 column near
+  2\*\*62 collapses to a few values in float64 and was then reported
+  "constant" or collinear with no mention of precision. A
+  `StatsPAIWarning` now says how many distinct values survive the
+  conversion. Numbers are unchanged.
+- **Constant covariates in the GRF forests are flagged.**
+  `sp.causal_forest` with a covariate that takes one value (a string with
+  one level, or a constant number) moved the ATE by about 1% with no
+  note: the column carries no information but still competes for the
+  split candidates drawn at each node. The forest family now warns.
+  Numbers are unchanged.
+- **Exporters check the file suffix.** `to_excel("t.docx")` wrote xlsx
+  bytes under a Word name, and `to_excel("table")` a file without a
+  suffix. Every `to_excel` / `to_word` / `to_docx` / `to_latex` that writes
+  a file (33 methods, including `regtable`, `outreg2`, `CausalResult` and
+  the regression results) now appends `.xlsx` / `.docx` / `.tex` to a path
+  without a file suffix and refuses a path whose suffix names another
+  format with `MethodIncompatibility`. Buffers and `to_latex()` without a
+  path are unchanged.
+- ⚠️ **Time series with a skipped period are refused.** A monthly series
+  with no row for two months was fitted as if the months on either side
+  were adjacent, with no signal, by `sp.arima`, `sp.ets`, `sp.garch` and
+  every other function that reads a series in row order. The shared check
+  (`timeseries/_forecast_common.require_time_order`) now finds the
+  frequency of a date or period index (stated, inferred, or for dates with
+  gaps read off their usual spacing) and refuses an annual, quarterly,
+  monthly or weekly series that skips a period, with the missing periods
+  in `diagnostics`. Daily and finer series are not checked (trading-day
+  calendars leave dates out on purpose), nor are integer indexes. The
+  same check, with the existing refusal of unsorted or repeated dates,
+  now also guards `sp.var` (and `granger_causality`, `irf`, `svar`
+  through it), `sp.varsoc`, `sp.vec`, `sp.johansen`, `sp.johansen_lrtest`,
+  `sp.engle_granger`, `sp.ardl`, `sp.local_projections` (one series),
+  `sp.bvar`, `sp.tvp_var`, `sp.tvp_var_sv`, `sp.dlm`, `sp.mswitch`,
+  `sp.tsfilter`, `sp.periodogram`, `sp.corrgram` and
+  `sp.beveridge_nelson`, and a `time=` column wherever one is sorted on.
+  `sp.var` on a shuffled date index used to fit a VAR on scrambled time.
+  Regular, sorted input gives the same numbers as before.
+- **`sp.arima` flags a fixed order near a unit root.** An AR(1) fitted to
+  a random walk returned a coefficient of 0.987 with no comment. A fixed
+  order whose AR or MA polynomial has a root of modulus below 1.05 now
+  gives an `AssumptionWarning` pointing to `sp.ndiffs`, sets
+  `model_info['near_unit_root']` and is listed by `result.violations()`.
+  `model_info['root_moduli']` records the smallest root of each lag
+  polynomial, the seasonal ones in units of the season. The automatic
+  search is unchanged. Numbers are unchanged.
+- **Time-series plots use the dates.** `ARIMAResult.plot()` drew the
+  series against positions 0 to n with the axis labelled `t`, even for a
+  dated series. It now plots against the stored index (a period index at
+  each period's start, an integer index as its values) and labels the axis
+  with the frequency, e.g. `date (monthly)`; `sp.ets(...).plot()` and
+  `sp.stl(...).plot()` share the same axis code and label.
+- **Docs: stopping forecasts at an error margin.** The forecasting guide
+  shows how to trim a forecast table where the interval width passes a
+  threshold, and why there is no `max_width=` option.
+
+## [1.42.1] — 2026-11-03
+
+A patch release. No estimator, default or numerical output changes.
+
+### Fixed
+
+- **Bibliography metadata in the shipped `paper.bib`** (what `sp.bibtex()`
+  and `sp.citation()` read). Authors, years, titles and DOIs corrected on
+  about 21 entries after an audit, and 8 new entries. Two keys were renamed
+  to match their publication year and title, `patil2023gorilla` →
+  `patil2024gorilla` and `anthropic2024mcp` → `mcp2026specification`; a
+  call that names an old key now has to use the new one. JOSS-cited keys
+  are unchanged.
+- **README logit example (Thornton 2008).** It entered the 0/1 treatment
+  as a continuous column, so `sp.margins` returned the average slope
+  (0.3558) and the text read it as a 36-point effect. The example now uses
+  `C(any)`, whose margin is the discrete change, 0.4500 (SE 0.0217), as
+  Stata's `i.any`. `sp.margins` itself is unchanged.
+- `tools/bib_subset.py check` compares the entries of a derived
+  bibliography, not its banner, which records the master path of whichever
+  checkout ran `extract`.
+- The dataset catalog tests load only offline data unless fetching is
+  allowed.
+
+## [1.42.0] — 2026-10-29
+
+The defaults that 1.40.1, 1.40.2 and 1.41.0 announced for 1.42 take effect
+("Changed" below); the five `FutureWarning`s that announced them are gone.
+The rest is the October work landed on main since 1.41.0: option-scan
+rounds 6 and 7, the AER 116(10), QJE 141(4) and Econometrica 94(5) method
+rounds, a `sp.cox` convergence fix and a security fix in `sp.paper`. The ⚠️
+entries change numbers.
+
+### Changed (defaults announced for 1.42)
+
+Calls that named the argument are unaffected. See MIGRATION.md, "1.41 →
+1.42: announced defaults take effect".
+
+- ⚠️ **`sp.iv(method='gmm')` over-identified, without `wmatrix=`, a robust
+  `robust=` or `cluster=`: the weight matrix is heteroskedasticity-robust**
+  (Stata `ivregress gmm` and linearmodels `IVGMM`, owner decision
+  2026-10-24). Before, it was the homoskedastic one and the estimate was
+  2SLS. `wmatrix='unadjusted'` restores it. Just-identified fits do not
+  change.
+- ⚠️ **`sp.panel` defaults to `ssc='stata'` where it is defined and differs
+  from linearmodels' scaling** (owner decision 2026-10-24): one-way
+  clustering (G/(G-1)·(N-1)/(N-K), t(G-1)), `robust='robust'` after `fe` /
+  `twoway` / `re` (clustered on the panel variable, as `xtreg, vce(robust)`)
+  and the random-effects family (z / chi2). Coefficients do not change;
+  fits where the two conventions agree, and kernel, Driscoll-Kraay and
+  two-way clustered fits, keep linearmodels' numbers. `ssc='linearmodels'`
+  restores the old ones.
+- ⚠️ **`sp.did_multiplegt_dyn` defaults to `aggregation='switchers'` and
+  `se_method='analytic'`**, the `Av_tot_eff` headline and influence-function
+  SEs that Stata and R `did_multiplegt_dyn` print (announced in 1.40.1). On
+  the 267-city bankruptcy panel the headline moves from 0.0168 to 0.0119.
+  `aggregation='simple', se_method='bootstrap'` restores the old numbers.
+- ⚠️ **`sp.absorb_ols` with two or more cluster variables defaults to
+  `cluster_df='min'`** (reghdfe / fixest, as `sp.hdfe_ols` since 1.41).
+  One-way clustering is unchanged; `cluster_df='per_term'` restores the old
+  SEs.
+
+### CI repairs for 1.42 (nightly, Parity guards, docs, citation audit)
+
+- ⚠️ `sp.wooldridge_prod`: the Levenberg-Marquardt stage stopped ~1e-7
+  short of the first-order condition, so the estimates moved at that level
+  when log inputs were shifted. It now finishes on `J'r = 0`, as OP / LP /
+  ACF stage 2 already did. Estimates move by about 1e-7.
+- ⚠️ `sp.ddc(stage='full')`: the last Newton step was kept only when the
+  log-likelihood did not fall, a test below the rounding of a ~1e4
+  likelihood; on Linux it was dropped and a gradient of 3e-5 remained. The
+  step is now kept unless the likelihood falls beyond rounding.
+- `sp.simex` with a misclassified factor refused a matrix with a defective
+  repeated eigenvalue (e.g. 1, 0.7, 0.7) on Linux, where LAPACK returns it
+  as a conjugate pair with an imaginary part of ~1e-9. Imaginary parts
+  below 1e-7 of the spectral radius are now read as rounding, and the
+  matrix logarithm is formed in complex arithmetic.
+- `tools/audit_citations.py`: full-width CJK punctuation ends a DOI, as
+  its ASCII form does (`10.5281/zenodo.19866751，9.6 MB` was read as one
+  DOI and failed the DataCite lookup).
+- `sp.datasets.rust_bus`: the docstring now names Zenodo record 3385050 as
+  it is registered ("Rust 1987 NFXP data", creator John Rust, licence
+  field "other-open"), an archive of OpenSourceEconomics' `zurcher-data`
+  v0.14 whose LICENSE file is MIT (refs verified via DataCite and the
+  Zenodo API). It had called the record the OpenSourceEconomics archive
+  under MIT, which the citation audit flagged.
+- `sp.datasets.china_shock`: its two References keys sat on adjacent lines,
+  which the strict docs build reads as a reference link.
+- ⚠️ `sp.did_multiplegt_dyn` with `se_method='analytic'` (now the default):
+  a joint test whose covariance and tested contrasts are both at rounding
+  size (a fit without sampling noise) is reported as NaN with
+  `degenerate: True` and an `AssumptionWarning`; it was a 0/0 Wald
+  statistic (6e3, p = 0 on a flat noiseless panel). Contrasts away from
+  zero over a zero variance are still reported, as the sure rejection
+  they are.
+- `sp.panel` with `ssc='stata'` (now the default under one-way
+  clustering) and an unknown cluster column raises `ColumnNotFound`, as
+  the linearmodels path does, instead of a bare `KeyError`.
+- Tests that held only on one platform or pandas version: a positional
+  `[0]` on a labelled Series (pandas 3), two spatial ML tolerances tighter
+  than the documented Brent floor of the references, and a subprocess test
+  that printed a warning sign through a Windows cp1252 pipe.
+
+### Security
+
+- `sp.paper(question=...)`: the question parser took time quadratic in
+  the length of a long run of word characters (CWE-1333, ReDoS). Its
+  `Y ~ X` pattern tried a new match at every position inside a word, and
+  each attempt rescanned to the word's end, so a 64 KB string took about
+  a minute. The pattern now starts only at a word start, which finds the
+  same matches; the same input takes a few milliseconds. Every release
+  before this fix is affected. Reported privately by Siwen Jin, Jiahao
+  Zeng, Yanwei Sun and Zifeng Kang (Beijing University of Posts and
+  Telecommunications). `SECURITY.md` now lists the latest release as the
+  supported version; its table had not been updated since 1.17.
+
+### pandas 3 lane and optional extras (main CI after round 7)
+
+- ⚠️ **`sp.ddc(method='npl' | 'ccp')` could return an unmoved theta.**
+  The inner conditional-logit Newton loop ran its line search before
+  testing the predicted gain. When the gain was at rounding level the
+  search could reject the step (seen with Linux BLAS), and the loop then
+  returned the starting value. NPL read that as convergence and stopped
+  1.4e-6 from the NFXP estimate. A step whose predicted gain is at
+  rounding level is now taken in full; the objective is concave.
+- `sp.llm_code_responses`: under pandas 3 the codes frame was inferred as
+  `str` and the documented `None` for a flagged item became `NaN`. The
+  frame is now `object`.
+- Tests no longer fail where an optional extra is missing (`networkx`,
+  `torch`). The `sp.sar` test near the upper end of the admissible
+  interval now allows Brent's step floor (1.5e-8 relative; Linux lands
+  1.5e-8 from spatialreg, macOS 1e-9).
+
+### AER 116(10) batch (methods from the October 2026 AER issue)
+
+Methods that the six empirical papers of AER Vol. 116 No. 10 use and
+StatsPAI lacked. Evidence summaries and open items for each line are in
+`docs/dev/aer-oct-2026/`.
+
+#### ⚠️ Correctness
+
+- ⚠️ **`sp.hdfe_ols` IV with every absorbed effect nested in the cluster
+  charged no degree of freedom for the swept constant.** `ivreghdfe`
+  charges one (`e(sdofminus) = 1`). Clustered SEs and the finite-sample
+  factor of the first-stage, KP and CD statistics were too small by about
+  1/(2N) relative (6.4e-4 at N = 785, 5e-7 at 1M rows). Census-style designs
+  such as `absorb(group#tract#sex)` with tracts nested in counties are of
+  this kind. Partially nested and unnested designs were already right. Now
+  equal to Stata 18 `ivreghdfe` on four absorb designs
+  (`tests/reference_parity/test_hdfe_iv_nested_sdof.py`) and, at 1M / 5M /
+  20M rows, to Stata and `fixest` within 3e-12.
+- ⚠️ **`sp.hdfe_ols(vce='conley', conley_kernel='bartlett')` without the
+  panel options returned uniform-kernel SEs.** The spatial-only path never
+  read `conley_kernel`. It now applies the Bartlett kernel (acreg
+  `pfe1() bartlett` to 1e-12; on the test fixture the SE of `x` moves from
+  0.05031 to 0.04171). An unknown kernel name now raises.
+
+#### Added
+
+- **`sp.akm`**: Abowd-Kramarz-Margolis worker and firm effects on the
+  largest or the leave-one-out connected set, with the variance
+  decomposition (plug-in, homoskedastic correction of Andrews et al., and
+  the Kline-Saggio-Solvsten leave-out correction; exact leverages or seeded
+  random projections). Matches pytwoway 0.3.21 to 4e-13 on the plug-in,
+  homoskedastic and KSS components it computes exactly (its homoskedastic
+  var(alpha) trace drops `(n_w - 1)/n`, pinned as an identity); a fixed-design
+  Monte Carlo confirms that KSS is unbiased where the plug-in is not.
+- **`sp.leave_out_mean`**: per-row mean over the other members of a group,
+  with an `exclude=` flag for rows that never count as peers (focal
+  entrants). **`sp.two_step_bootstrap`**: cluster bootstrap that re-runs a
+  generated-regressor step and the second step on each resample.
+- **`sp.hdfe_ols(...).fixef()`**: absorbed effects recovered exactly and
+  normalised as `reghdfe` saves them (Stata 18 reghdfe 6.13.1, effects to
+  1.2e-7, which is reghdfe's own precision).
+- **`sp.standardize_coefs`**: standardised (beta) coefficients after
+  `sp.regress`, `sp.iv`, `sp.feols` and `sp.hdfe_ols`, equal to re-fitting
+  on z-scored variables (Stata `e(beta)` and regress / ivreg2 / reghdfe /
+  ivreghdfe on z-scored data to 1e-13). t statistics and p-values unchanged.
+- **`sp.ibragimov_mueller`**: Ibragimov-Mueller group t-test for few
+  heterogeneous clusters (OLS, IV or any callable estimator).
+- **`sp.conley_sensitivity`**: Conley SEs and intervals across distance
+  cutoffs for OLS and 2SLS (Stata `acreg` at four cutoffs, both kernels, to
+  6e-13).
+- **`sp.fuzzy_did`**: fuzzy DiD of de Chaisemartin and D'Haultfoeuille
+  (Wald-DID, Wald-TC, Wald-CIC; binary or ordered treatment; several groups
+  and periods; covariates; bootstrap or influence-function SEs). Point
+  estimates equal Stata `fuzzydid` to 1e-14 on three fixtures (1e-8 with
+  logit / probit models, Stata's ML stopping rule); `cic_quantile='stata'`
+  reproduces fuzzydid's floating-point quantile rounding. The 2x2 Wald-DID
+  equals the group-level 2SLS identity to 1e-14.
+- **`sp.assign_placebo_dates`**: placebo event dates for never-treated
+  units drawn from the treated units' event-date distribution (strata,
+  observed-date restriction, row-order-free seeding).
+- **`sp.smm`**: simulated method of moments with fixed common random
+  numbers, efficient weighting, sandwich SEs with the `1 + N/(S N_s)`
+  simulation correction and a corrected J test; shares `sp.gmm`'s moment
+  covariance code (SEs equal `sp.gmm`'s times sqrt(1 + 1/S) to 1e-10).
+- **`sp.choo_siow`**: Choo-Siow transferable-utility matching (nonparametric
+  surplus with delta-method SEs; parametric surplus by the Poisson GLM of
+  Galichon and Salanie; `.counterfactual()` re-solves the equilibrium by
+  IPFP). Equal to cupid_matching 1.3 to 1e-11.
+- **`sp.cox(tvc=, texp=)`**: Stata `stcox, tvc() texp()` time-varying
+  coefficients by exact episode splitting (Efron / Breslow, weights,
+  strata, delayed entry, robust / cluster). Stata 18 to 3.3e-7 on ten
+  specifications, R `coxph(tt=)` to 2.5e-8 on six.
+- **`sp.expected_instrument`**: simulates the expected instrument
+  `mu_i = E[z_i | exposure]` of a formula instrument built from
+  as-good-as-random shocks by redrawing the shocks (callable, Bernoulli or
+  within-strata permutation); its `(n, n_draws)` draws feed
+  `sp.recentered_iv(counterfactual=)`. **`sp.recentered_iv(absorb=,
+  expected=)`**: absorbed fixed effects (Stata `ivreghdfe` to 3e-15, the
+  randomisation statistic residualised on the same effects) and a
+  closed-form expected instrument that keeps the RI test exact (counts on
+  200 fixed permutations equal Stata `ritest`). Results without the new
+  arguments are unchanged.
+- **Translations** (`sp.from_stata` / `sp.stata`): `felsdvreg`, `weakiv`,
+  `acreg`, `fuzzydid`, `stcox, tvc() texp()`; `regress, beta` now carries
+  Stata's `e(beta)` instead of dropping the option.
+- `benchmarks/hdfe/iv_census_scale_bench.py`: census-scale absorbed 2SLS at
+  1M / 5M / 20M rows against `fixest` and Stata `ivreghdfe`.
+
+#### Fixed
+
+- `sp.from_stata('reghdfe y x, absorb(wfe=worker ffe=firm)')` and
+  `absorb(..., savefe)` silently dropped the saved fixed effects while
+  reporting `complete=True`. The translation now carries them
+  (`python_script` adds `fit.fixef()` and the columns; `sp.stata` creates the
+  variables); unrecoverable cases are listed in `dropped` with
+  `complete=False`.
+- `sp.from_stata('ppmlhdfe y x, absorb(fe=id year)')` passed `fe=id` to
+  `sp.ppmlhdfe` as a column name; it now passes the column and reports the
+  saved effects as not translated.
+
+#### Changed
+
+- `sp.hdfe_ols` with clusters is faster at scale with bit-identical output:
+  the nested-in-cluster check is vectorised (51 s to 1.6 s at 20M rows), the
+  IV path factorises the cluster column once and sums with `np.bincount`.
+
+### ⚠️ Correctness
+
+Option scan round 7: the agent tool layer, `agent/` (tests in
+`tests/test_agent_option_scan_r7.py`). Each fix is an identity between a
+tool call and the library call it stands for.
+
+- ⚠️ **`data_sample_n` / `data_columns` on a `data_id` or an inline
+  table.** Only `data_path` honoured them. With a handle or
+  `data_records` / `data_csv` the fit ran on every row and every column,
+  and `data_provenance` did not say so. A `regress` call with
+  `data_sample_n=50` on a 200-row handle reported N = 200. Both now apply
+  the same seed-0 rule as a file load and are recorded in provenance.
+  Passed with no data source at all they raise `invalid_arguments`.
+- ⚠️ **`honest_did_from_result(alpha=)`** was ignored. `alpha=0.10` on
+  mpdta (e = 0, M = 0.5) returned the 95% interval [-0.5483, 0.4957]
+  instead of the 90% one [-0.5434, 0.4909]. It is now a schema property
+  and is passed to `sp.honest_did`.
+- ⚠️ **`honest_did_from_result` `max_rejecting_M`** read 0.0 when no M
+  on the grid rejected zero, as if the effect were robust up to M = 0. It
+  is now `null` in that case.
+- ⚠️ **`pipeline_did` / `pipeline_iv` / `pipeline_rd` dropped estimator
+  options.** `pipeline_rd(cluster="g", p=2)` reported the default fit
+  (0.638, SE 0.552) instead of the requested one (0.699, SE 0.568). An
+  argument a pipeline does not read now returns `unknown_argument`.
+  `pipeline_did(cohort=)` without `id=` used to run the 2x2 `did`; it now
+  asks for `id`.
+- ⚠️ **`transform_data` `winsor` ignored `by` and `trim`.** On
+  `w = [1, 2, 3, 4, 100 | 10, 20, 30, 40, 1000]` by `g` at cuts (20, 80)
+  the step returned pooled cutoffs `[2.5, 2.5, 3, 4, 70, ...]` instead of
+  `sp.winsor(by="g")`'s `[1.5, 2, 3, 4, 52, ...]`. `by`, `trim` and
+  `method` are now passed through.
+- ⚠️ **`transform_data` `wide_to_long`** with a text suffix (`y_a`,
+  `y_b`) returned an empty frame as a new handle. It takes `suffix=` (a
+  regex, default `\d+`) and raises when nothing matches.
+
+Option scan round 6: `output/`, `plots/` and `fast/` (tests in
+`tests/test_output_option_scan_r6.py`,
+`tests/test_plots_output_option_scan_r6.py` and
+`tests/test_fast_option_scan_r6.py`).
+
+- ⚠️ **`sp.regtable` / `sp.esttab` / `sp.cite` intervals at a level other
+  than the fit's.** They were recomputed on t(N - K) for every result. A
+  clustered OLS fit refers its intervals to t(G - 1) and a logit to the
+  normal, so the table disagreed with the result's own `conf_int(alpha)`.
+  With 10 clusters, `alpha=0.10` printed [0.1880, 0.9640] for an interval
+  the result reports as [0.1456, 1.0063]; a logit at `alpha=0.10` printed
+  [0.8376, 1.4181] for [0.8389, 1.4167]. The rule now comes from the fit
+  (`data_info['inference']` / `df_inference`, per-coefficient df), also
+  after `vcov=`, and survives `to_dict()` / `from_dict()`.
+- ⚠️ **A fit called with `alpha=` had its stored bounds relabelled.**
+  `sp.logit(..., alpha=0.10)` stores 90% bounds; `sp.regtable(se_type='ci')`
+  printed them under "95% CI" ([0.8389, 1.4167] for a 95% interval of
+  [0.7836, 1.4721]). The same held for a `CausalResult` (`sp.ipw(alpha=0.10)`)
+  and for `sp.cite`. Stored bounds are reused only at their own level.
+- ⚠️ **`sp.coefplot` / `sp.coefplot_tikz` drew `b ± 1.96·se` for every
+  model.** They now draw the model's own interval: t(G - 1) under
+  clustering, t(N - K) for OLS, the normal for likelihood fits. With 10
+  clusters the 95% bar moves from [0.1158, 1.0361] to [0.0448, 1.1071],
+  the result's `conf_int()`. Asymmetric stored intervals are drawn as such
+  (`+= / -=` in the TikZ source).
+- ⚠️ **`sp.binscatter(absorb=)` plotted the points around (0, 0).** The
+  residuals were put back on the means of the within-transformed variables,
+  which are zero. They are now put back on the means of `x` and `y`, as
+  Stata's `binscatter` does. With `absorb=` and `controls=` together the
+  controls are within-transformed too (one regression, as `areg`); before,
+  `y` and `x` were residualized on raw controls.
+- ⚠️ **`sp.binscatter(weights=)` used the weights only for the bin means.**
+  The absorption, the residualization means, the quantile bins and the bin
+  intervals now use them: weighted quantile bins, as Stata's `xtile [aw=]`
+  in `binscatter`, and the analytic-weight SE of each bin mean (Stata
+  `regress y [aw=w]`). `fit_on_raw=True` fits the line by weighted least
+  squares. The points equal Stata 18 `binscatter [aw=w], absorb()` /
+  `controls()` to the 8 digits it saves; unweighted calls without `absorb=`
+  are unchanged. The fixed effects are absorbed exactly (sparse direct
+  solve) instead of ten alternating-projection sweeps.
+- ⚠️ **`sp.fast.event_study` charged the unit fixed effects to the CR1
+  factor** although they are nested in the (default, unit) clusters. Its
+  docstring promised the `reghdfe` / `fixest` rule, which leaves nested
+  effects out of K. Standard errors fall by about 5%: 0.6332 → 0.6004 on
+  the test panel, equal to R `fixest` 0.6004056911. The count now matches
+  `sp.fast.feols`.
+- ⚠️ **`sp.fast.feols(...).tidy()` p-values under `vcov='cr1'` used
+  t(df_resid).** They use t(G - 1), as `fixest::pvalue()` and Stata
+  `regress, vce(cluster)`: with 7 clusters, 0.000235 → 0.00973 (fixest
+  0.00973237596155). `FeolsResult` gains `n_clusters` and `df_t`.
+  `sp.fast.etable` takes its stars from each fit's own p-values (it read
+  `t(df_resid)` critical values, also for `fepois`, whose tests are z):
+  the example's `x2` goes from `**` to `*`.
+Option scan round 6: `diagnostics` and `network`. Tests in
+`tests/test_diagnostics_scan_oct2026.py` and
+`tests/test_network_scan_oct2026.py`.
+
+- ⚠️ **`sp.estat` after a weighted `sp.regress` ignored the weights.**
+  `hettest`, `reset` (`ovtest`), `vif` and `linktest` reran their
+  auxiliary regressions unweighted. They now do what Stata's `estat` does
+  after `regress [aw=]`: on the test data `estat hettest, rhs iid` goes
+  from 19.24 to 16.805138 (Stata 16.8051384368403), `estat vif` from 1.011
+  to 1.0312529 (Stata 1.03125287945777) and the linktest t from -1.03 to
+  -2.4274947 (Stata -2.42749473488544). After `weights_as='sampling'`
+  (Stata `pweight`) `reset` is the robust Wald test (3.3105622, Stata
+  3.31056215678665), `linktest` uses the robust SE and `hettest` is
+  refused, as in Stata. `white` and `imtest` are refused after any weights
+  (Stata: "imtest does not support weights"), and so are `normality` and
+  `leverage`, whose formulas are those of an unweighted regression.
+  `bgodfrey`, `durbinalt`, `archlm`, `dwatson` and `ic` already agreed with
+  Stata and are unchanged.
+- ⚠️ **`sp.estat(fit, 'linktest')` after `sp.logit` / `sp.probit` /
+  `sp.poisson` regressed y on the fitted probabilities by OLS.** It now
+  refits the model on the linear index and its square and reports a z
+  statistic, as Stata's `linktest` does. Logit example: t 0.316 becomes
+  z 0.2808 (Stata `_hatsq` .0384553, SE .1369572). `hettest`, `white`,
+  `imtest`, `reset`, `bgodfrey`, `durbinalt` and `archlm` now refuse a
+  likelihood fit instead of running on its response residuals, and
+  `sp.estat(fit, 'all')` skips them.
+- ⚠️ **`sp.logit_gof`, `sp.logit_influence` and `sp.estat(fit,
+  'classification')` after a weighted logit** returned unweighted
+  statistics (Pearson 295.7 where Stata's `estat gof` after `[iw=]` gives
+  491.8). They now raise, as Stata does after `pweight`.
+- ⚠️ **`sp.transitivity` and `sp.clustering` on a directed graph** applied
+  the undirected formula to the asymmetric matrix, which counts neither
+  triangles nor triples (a test graph gave 0.395 globally). A directed
+  graph is now read as undirected, as `igraph::transitivity`
+  does: 0.3478261 on the test graph, equal to igraph.
+- ⚠️ **`sp.assortativity` on a directed graph** correlated the out-degrees
+  of both ends of each arc. It now correlates the sender's out-degree with
+  the receiver's in-degree: 0.0500 becomes 0.2876470 (igraph and
+  networkx 0.28764698611864).
+- ⚠️ **`sp.network_modularity` on a directed graph** used the out-degree at
+  both ends of the null model. It now uses the Leicht-Newman form with
+  in-degrees for the receiving end: -0.0660 becomes -0.0642361 (igraph
+  `modularity(directed = TRUE)` -0.064236111111111). The `modularity`
+  reported by `sp.community_detection` on a directed graph changes with it.
+- ⚠️ **`sp.hits` ignored tie weights.** It now uses them when the graph is
+  weighted, like the other centralities (new `weighted=` argument;
+  `weighted=False` gives the old binary scores). Values match igraph's
+  `hits_scores` and networkx to 1e-10.
+- ⚠️ **`sp.netlm(method='dsp')` reported the intercept's QAP p-value as
+  `1 / (nperm + 1)` whatever the data.** The intercept is now
+  semi-partialled like the predictors (sna adds it as a matrix of ones).
+  On a test network its p-value goes from 0.0005 to 0.0999, against
+  0.0995 to 0.103 from `sna::netlm(nullhyp = "qapspp", test.statistic =
+  "beta")`. Predictor p-values are unchanged.
+- ⚠️ **`sp.ergm` term `nodefactor:<attr>`** summed the attribute codes into
+  one numeric term. It now has one term per level except the first, as
+  `ergm`'s `nodefactor`; estimates and SEs match `ergm(estimate = "MPLE")`
+  to 5e-7.
+- ⚠️ **`sp.olley_pakes` / `sp.levinsohn_petrin` / `sp.ackerberg_caves_frazer`
+  (and `sp.prod_fn`) no longer depend on the units of the log inputs.**
+  Stage 2 started at the linear coefficients of the raw stage-1
+  polynomial, i.e. its slopes where every log input is zero. Log capital
+  in dollars instead of thousands is the same data plus a constant, but
+  it moved that start, and with it the local minimum (OP / LP) or the
+  root (ACF) the estimator returned, with `stage2_converged=True`. On a
+  simulated panel with log capital and materials shifted by 3, LP gave a
+  capital elasticity of −2.1231 (sum of squares 113.33) instead of 0.4296
+  (109.94); OP with log capital shifted by 8 gave −2.7816 instead of
+  0.4042; ACF on the `prodest` parity panel with log capital shifted by 5
+  gave (2.5532, −0.2448) instead of (0.9833, 0.2157). The start is now the
+  slope of the stage-1 polynomial at the sample means, which a shift does
+  not move. The prodest parity panel, R `prodest`'s Chilean panel and the
+  test panels give the same estimates as before.
+- ⚠️ **`sp.wooldridge_prod`: `productivity_process['rho']` is the slope of
+  the linear projection of productivity on its lag**, as for OP / LP / ACF
+  and as `ProductionResult` documents. It was the linear coefficient of
+  the Markov polynomial in `h`, its slope where `h = 0`, which moved with
+  the units of the inputs: on R `prodest`'s Chilean panel 1.0622, and
+  0.8293 with log capital shifted by −5; now 0.9796 for both.
+  `diagnostics['markov_coef']` is the polynomial in powers of lagged TFP
+  (as for OP / LP / ACF). With `convention='prodest'` the coefficients
+  are unchanged and `rho` changes from the imposed 1.0 to the projection
+  slope.
+- ⚠️ **`sp.wooldridge_prod` (default `convention='statspai'`) works on
+  standardised inputs.** The raw powers of log inputs far from zero are
+  close to collinear: with log capital and materials near 6 to 7 the fit
+  raised `LinAlgError`, and near 8 the capital elasticity drifted to
+  0.43729 from 0.43858. The span is the same, so elasticities and
+  standard errors agree with before to the solver's tolerance on data
+  centred near zero. `convention='prodest'` keeps the raw design (Stata
+  parity).
+- ⚠️ **`sp.cevae` requires PyTorch.** Without it the fit fell back to a
+  numpy "linear variational approximation" whose encoder update had a
+  zero gradient, so it regressed the outcome on a fixed random projection
+  of `X`: with ten confounders the ATE was 3.45 / 3.86 / 3.43 for seeds
+  0 / 1 / 2 against a truth of 2.0 (the PyTorch fit gave 2.13), and
+  nothing warned. It now raises `ImportError`, as `sp.tarnet`,
+  `sp.cfrnet` and `sp.dragonnet` do.
+- ⚠️ **`sp.tarnet` / `sp.cfrnet` / `sp.dragonnet` / `sp.cevae` /
+  `sp.gnn_causal` refuse a treatment not coded 0/1.** Codes that truncate
+  to 0 and 1 passed the check: with the treatment coded 0 / 1.5,
+  `sp.tarnet` weighted its outcome heads by 1.5 and returned an ATE of
+  1.41 (truth 2.0 in 0/1 units); `sp.gnn_causal` cast 0.5 to 0. They now
+  raise `MethodIncompatibility`.
+- ⚠️ **`sp.support_points(weights=)` scales the columns by the weighted
+  standard deviation.** The unweighted one was used, so the distances
+  were those of a different distribution from the one the points
+  represent. Unweighted calls are unchanged.
+Option scan round 6 of `dag/`, `causal_discovery/` and `causal_llm/`
+(tests in `tests/test_option_scan_r6_graph.py`). 250 random graphs with
+latents and bidirected edges agree with R `dagitty` on minimal adjustment
+sets, implied independencies and d-separation; the defects were elsewhere.
+
+- ⚠️ **`sp.dag`: two bidirected edges could share one latent.** The latent
+  of `a <-> b` was named `_L_a_b`, so `A_B <-> C` and `A <-> B_C` both
+  became `_L_A_B_C`, a common cause of all four nodes. `A_B` and `A` were
+  reported d-connected (`d_separated` False, truth True), and adjustment
+  sets and identification followed. A clashing name now gets a numeric
+  suffix. Graphs without such a clash are unchanged.
+- ⚠️ **`sp.lingam(standardize=False)` returned wrong coefficients when a
+  column mean was not zero.** The structural regressions have no
+  intercept and the data were not centred. With means (5, -3, 10) and true
+  slopes 0.9 and -0.7, `adjacency` gave -0.581 and -1.423; it now gives
+  0.880 and -0.682, the same as `standardize=True`. The default path is
+  unchanged.
+- ⚠️ **`sp.icp` tested each subset at `alpha / (2**p - 1)`.** ICP tests every
+  set at `alpha`, and only the test of the true parent set matters for the
+  guarantee, as in R `InvariantCausalPrediction::ICP`. The division made
+  the answer depend on how many predictors were passed: adding five
+  pure-noise columns to a design with one parent changed `parents` from
+  `{'X1'}` to the empty set. Results change whenever `p >= 2`; more
+  subsets are rejected, so `parents` is larger or equal.
+- ⚠️ **`sp.pc_algorithm` / `sp.fci` on a constant column or exactly
+  collinear columns.** A constant gave NaN p-values, which PC read as
+  "dependent": it was joined to every variable (`a -> k`, `b -> k`, ...).
+  A column equal to `2 * a` made PC's partial correlation return 0 on the
+  singular matrix, which deleted the true edge `a - c`. Both now raise
+  `DataInsufficient` naming the column. Categorical tests are unaffected.
+- ⚠️ **`sp.pc_algorithm`, `sp.fci` and `sp.notears` dropped boolean
+  columns** when `variables=` was not given (pandas counts `bool` as
+  numeric; `sp.ges` and `sp.lingam` already used them). They are now
+  included, so the learned graph can gain a node.
+- ⚠️ **`sp.pcmci`, `sp.lpcmci` and `sp.dynotears` on series with a missing
+  value.** One NaN made PCMCI drop two of three true links and DYNOTEARS
+  return an all-zero `W`. They now raise `DataInsufficient`; deleting the
+  row would shift every later lag.
+- ⚠️ **`sp.llm_dag_validate` counted untestable edges as unsupported.** An
+  edge touching a node that is not a column of the data, or a node
+  declared `latent=`, got `supported=False` and entered `n_unsupported`,
+  the verdict for an edge the data rejects. Edges at declared latents are
+  now skipped like the `_L_*` nodes of `<->`; the rest are reported in the
+  new `n_untestable` and the `testable` column, with a warning naming the
+  missing columns. A constant conditioning variable is dropped from the
+  conditioning set (conditioning on a constant is conditioning on
+  nothing) instead of making the test NaN.
+- ⚠️ **`sp.causal_mas` with an LLM client mangled multi-word names and
+  kept invented ones.** The last word left of `->` and the first word
+  right of it were taken, so `years of schooling -> log wage` became the
+  edge `schooling -> log`, and `Foo -> Bar` entered the consensus DAG.
+  Each side is now matched against `variables`; lines that name no
+  variable are dropped with a `UserWarning`.
+- Two-sided normal-approximation power counted only the upper rejection
+  region, so a zero effect had power `alpha / 2` instead of `alpha`. Fixed
+  in `sp.power_rct`, `sp.power_did`, `sp.power_rd`, `sp.power_iv`,
+  `sp.power_cluster_rct`, `sp.power_ols` (and so `sp.power` / `sp.mde`),
+  `sp.power_two_proportions`, `sp.power_logrank` and
+  `sp.power_case_control(test="wald")`. `sp.power_rct(n=400,
+  effect_size=0.01)` moves from 0.0314 to 0.0511, which is Stata `power
+  onemean, knownsd` (0.051146302810811). At conventional power the change
+  is below 1e-6. One-sided power is unchanged.
+- `sp.epi.relative_risk` / `sp.epi.prevalence_ratio` applied the Haldane
+  correction whenever a cell was zero, so the point estimate moved. They
+  now report the plain ratio, as Stata `cs`. `(0, 80, 20, 80)` gives 0 (was
+  0.0304) with a NaN interval and a warning; `(10, 0, 5, 5)` gives 2 with
+  [1.0761, 3.7171], equal to Stata `csi` (was 1.909, [1.043, 3.496]).
+  `correction="haldane"` keeps the corrected ratio.
+- `sp.epi.attributable_risk`: the PAF interval held the exposure
+  prevalence fixed even though it is estimated from the same table. The
+  default `prevalence="estimated"` now uses the multinomial delta method,
+  which is Stata `punaf, vce(unconditional)` up to the robust `N/(N-1)`
+  factor. `(40, 60, 20, 80)` moves from [0.0943, 0.5093] to [0.0911,
+  0.5110]. In a simulation with a common outcome the old interval covered
+  91.4% and the new one 94.7%. `prevalence="fixed"` keeps the old interval.
+- `sp.aipw(design=)` with PSUs drew the cross-fitting folds row by row, so a
+  PSU's own rows trained the models that predicted it. Folds are now drawn
+  over whole PSUs, as `cluster=` does since 1.41 (`model_info['fold_unit']`
+  is `'psu'`). On the test design the estimate moves from 0.3150 to 0.4099.
+  Designs without PSUs are unchanged.
+- `sp.cross_validate(estimand="dml")`: the statspai engine ignored `n_folds`
+  and `seed`, so it split the sample differently from the DoubleML engine
+  (0.9759 against `sp.dml(n_folds=3, random_state=7)` = 0.9956). Every
+  engine also reported a 95% interval whatever `alpha` was; the intervals
+  now have level `1 - alpha`.
+- `sp.dnc_gnn_did(embedding=<DataFrame>)` turned the features into NaN
+  (estimate 5.53 against a true 2 in a test panel); a DataFrame is now
+  matched to units by its index and recovers 2.0. An array is read in
+  sorted-id order and is refused when units do not appear in that order.
+- `sp.randomize(strata=)` assigned only the last row of each duplicated index
+  label. The other rows kept uninitialised values, so every unit could come
+  out as control. Assignment now uses row positions and matches the same
+  frame with a default index.
+- `sp.randomize(strata=..., cluster=...)` ignored `cluster=` and split
+  clusters between arms (8 of 8 in a probe). It now randomizes whole
+  clusters within each stratum, as `randomizr::block_and_cluster_ra` does. A
+  cluster that spans strata raises `MethodIncompatibility`.
+- `sp.switchback` randomization p-value counted only paths with a strictly
+  larger |estimate|. With few coin flips it could be 0, and the test
+  rejected 12.5% of the time at a nominal 5% (exact enumeration, 16 paths).
+  Paths at least as extreme now count.
+- `sp.attrition_bounds` treated rows with a missing treatment as control
+  (lower bound 0.6625 instead of 0.7304 in a probe). Treatment codes 1/2
+  flipped the sign of the bounds. Missing treatment or `observed` values,
+  and observed rows with a missing outcome, are now dropped with a warning,
+  the sample of `sp.lee_bounds`. Codes other than 0/1 raise.
+- `sp.balance_check` omnibus F counted collinear covariates in its
+  numerator degrees of freedom (F 0.237 instead of 0.357, the R `lm`
+  value). The degrees of freedom are now the rank.
+- ⚠️ **`CausalResult.tidy(conf_level=)` rescales every row** (option scan
+  round 6, `core/`). At a level other than the fit-time one only the
+  headline row was recomputed. The event-study and group-time rows kept
+  their 95% bounds under the requested label. On the `sp.dgp_did` example
+  of `sp.callaway_santanna`, `tidy(conf_level=0.90)` gave the `event_+0`
+  row a width of 0.4823 (the 95% width); it is now 0.4047
+  (`2 * z_0.95 * se`). An event-study table without stored bounds also
+  fell back to `att -/+ 1.96 se` at any fit-time `alpha`; it now uses the
+  fit-time level. At the fit-time level the stored intervals are unchanged.
+- ⚠️ **`CausalResult.summary(alpha=)` prints the interval it labels.**
+  `summary(alpha=0.1)` printed the stored 95% interval under `[90% CI]`.
+  An interval of the form `estimate -/+ crit * se` is now rescaled, with the
+  rule `tidy()` uses. Any other interval (bootstrap, bias-corrected, test
+  inversion) is printed at its own level with a note.
+- ⚠️ **`y ~ x - 1 + 1`, `y ~ 0 + x + 1` and `y ~ x - 0` keep the
+  intercept** (`core/utils.py`). The fast formula path and `parse_formula`
+  dropped the intercept whenever `-1` / `0` / `-0` appeared anywhere. R
+  `lm` and patsy read the terms left to right, so a later `+ 1` re-adds the
+  intercept and `- 0` means `+ 1`. `sp.regress("y ~ x - 1 + 1")` fitted a
+  regression through the origin; it now equals `sp.regress("y ~ x")`.
+  Formulas with a single intercept spelling are unchanged.
+- ⚠️ **`predict(what='confidence')` uses the coefficients' reference
+  distribution.** After `sp.regress(..., cluster=)` the interval of the
+  mean used t(N-K) while the coefficients use t(G-1); after `sp.glm` with
+  the identity link it used t(N-K) while the coefficients use z. At
+  `x = 0` the prediction is the intercept with the same SE, and its
+  interval now equals `conf_int()` of the intercept (Stata `margins` after
+  `regress, vce(cluster)` uses t(G-1) too). On a 200-row example with 8
+  clusters the 95% interval went from [1.1840, 1.6570] to [1.1369, 1.7041].
+  `what='prediction'` keeps t(N-K), as R `predict.lm`.
+- `sp.bayes_dml(random_state=)` seeded only the Monte Carlo draws of the
+  posterior. The cross-fitting split of `sp.dml` kept its own default seed
+  (42), so changing `random_state` never moved the posterior. It now seeds
+  the split too. The default (42) is unchanged. On the n = 400 fixture of
+  `tests/test_bayes_option_scan_r6.py`, `random_state=1` gave the DML point
+  0.97837 (the seed-42 split) and now gives 0.94576, the value of
+  `sp.dml(random_state=1)`.
+- `sp.bayes_iv(per_instrument=True)` refitted each instrument on `data`,
+  dropping only the rows missing that instrument, so a sub-fit could run on
+  more rows than the pooled fit it is reported next to. The sub-fits now
+  use the rows of the pooled fit. With 10 of 120 rows missing `z2`, the
+  `z1` posterior mean was 0.4318 (120 rows) and is 0.4757 (the 110 pooled
+  rows). Without missing values nothing changes.
+- `predict`, `posterior_linpred`, `posterior_epred` and `posterior_predict`
+  of the `sp.bayes_regress` family (and `sp.bayes_mixed`, `sp.bayes_shrink`,
+  `sp.bayes_ivreg`), and `predict` of `sp.bma`, on new data with a missing
+  regressor: a formula with a categorical term dropped that row, so five
+  rows gave four predictions and each one after the gap sat against the
+  wrong row. A formula of plain columns returned NaN for it. Both now raise
+  `MethodIncompatibility`, as `sp.bart` and `sp.gp_regress` already did.
+  Complete new data give the same numbers as before.
+
+Coordinator follow-ups to the round-6 scan:
+
+- `sp.epi.odds_ratio(method="woolf")` with a zero cell applied the
+  Haldane correction to the point estimate, although its docstring says
+  it reports the sample OR as Stata `cci`. `(0, 10, 5, 20)` gave 0.1774;
+  it now gives 0, with NaN interval and p-value and a warning, as Stata 18
+  `cci, woolf` (`r(or) = 0`, no interval). `correction="haldane"` keeps
+  the old numbers. Same rule as `relative_risk` above.
+Option scan round 7: `smart/` and `workflow/` (tests in
+`tests/test_smart_workflow_option_scan_r7.py`). Ground truth is the
+library's own direct call on the same data.
+
+- ⚠️ **`sp.assumption_audit` read the wrong Oster number.** The
+  "Robustness to unobservables" check printed the plug-in `delta` (1.0, the
+  value `sp.oster_bounds` evaluates the bounds at) as the critical delta,
+  so every linear audit said "Oster δ = 1.00, FAIL". It now reports δ* =
+  `delta_for_zero`. On the test data the check goes from 1.00 (FAIL) to
+  1.85 (PASS), the value `sp.oster_bounds` itself returns. The "N/k > 10"
+  check never ran on `sp.regress` results (it read `n_obs`, which they
+  store as `nobs`) and now does.
+- ⚠️ **`sp.sensitivity_dashboard` never ran its default "unobservables"
+  dimension.** It called `sp.oster_bounds(result)`, which only takes raw
+  columns, so the dimension always failed with a warning; had it run it
+  would have read the same plug-in `delta`. It now rebuilds the outcome,
+  treatment and controls from the regression, checks that the long
+  regression reproduces the baseline coefficient, and reports δ* and the
+  identified set [β*, β]. Default dashboards gain this row, so the overall
+  grade can change. `alpha=` was ignored (the critical value was 1.96 at
+  every level); the baseline interval and the "significant" flags now use
+  z(1 - alpha/2), which also moves the default 95% interval by about 2e-6
+  of the SE. Requested dimensions that do not exist ("controls",
+  "functional_form", listed in the docstring) used to be ignored and now
+  warn.
+- ⚠️ **`sp.compare_estimators` and `sp.recommend` dropped covariates.**
+  `compare_estimators` passed only the first 10 covariates to OLS,
+  matching, IPW, AIPW and g-computation (5 for panel FE and MSM, 20 for
+  DML and the causal forest). The `sp.recommend` cards did the same (5 for
+  the IV formula, logit, Poisson, fracreg and panel FE; 10 for matching and
+  Oaxaca; 20 for DML). With 12 covariates and a confounder in the 12th, the
+  OLS row read 2.071 against 0.447 for `sp.regress` on all of them. Every
+  covariate is now used.
+- ⚠️ **`sp.recommend(...).run()` fitted an unadjusted regression on its
+  OLS cards.** For RCT, observational and cross-section designs the card
+  showed `sp.regress('y ~ d + x1 + ...')` as its code but `.run()` fitted
+  `y ~ d`. A continuous-treatment card described as "linear adjustment for
+  the controls" returned 2.067 instead of 0.447 on the data above. `.run()`
+  now fits the formula the card shows. `sp.causal` already refitted these
+  cards with the covariates and is unchanged.
+- ⚠️ **`sp.causal(cluster=)` / `sp.paper(cluster=)` did not cluster the
+  estimate.** The column reached only `sp.check_identification`, where it
+  silenced the advice to pass `cluster=` to the estimator, while the fit
+  reported HC1 (or unit-clustered) standard errors. It is now forwarded to
+  the headline estimator and the comparison panel (`cluster=`, or
+  `clustervars=` for `sp.callaway_santanna`). A covariate-adjusted RCT fit
+  on 30 clusters went from SE 0.2021 to 0.2219, which is `sp.regress(...,
+  cluster=)`. A staggered DiD clustered at a coarser level went from
+  0.1533 to 0.1095, which is `sp.callaway_santanna(clustervars=)`. An
+  estimator without a cluster option (matching, DML) keeps its SE and
+  raises a `WorkflowDegradedWarning`; its comparison row says "SE not
+  clustered". The regression fallback used the first five covariates and
+  the IV fallback none; both use all of them now.
+- ⚠️ **`sp.causal` comparison table: CBPS standard error changed on every
+  run.** `sp.cbps` bootstraps its SE and the workflow called it without a
+  seed. It is now seeded (`seed=0`).
+- ⚠️ **`sp.compare_estimators(alpha=)` agreement.** The "significance
+  agreement" share used 0.05 whatever `alpha` was, and the summary header
+  said "95% CI". A single successful method was reported as "ROBUST:
+  estimates are stable across methods" with sign and significance
+  agreement of 100%; the agreement metrics are now NaN and the summary
+  says they cannot be assessed.
+
+Option scan round 6: `output/`, `plots/` and `fast/` (tests in
+`tests/test_output_option_scan_r6.py`,
+`tests/test_plots_output_option_scan_r6.py` and
+`tests/test_fast_option_scan_r6.py`).
+Option scan round 7, items left open by round 6 (tests in
+`tests/test_option_scan_r7_open_items.py`).
+
+- `sp.its` and `sp.bayes_its` read `intervention` as a row position of the
+  time-ordered series but did not sort the data. An unsorted frame put the
+  break in the wrong place. Both now sort on `time` (stable) first, so a
+  shuffled frame gives bit-identical results to the sorted one. A repeated
+  time point raises `MethodIncompatibility`. Sorted input is unchanged.
+- `sp.icp` reported a 95% interval whatever `alpha` was, from the fit on
+  the parents alone. It now reports what R `InvariantCausalPrediction::ICP`
+  reports in `ConfInt`: the union over the accepted subsets of the OLS
+  interval at level `1 - alpha/2`. On the test data the X1 interval was
+  [1.39357, 1.53188] at every `alpha`. It is now [1.38306, 1.54181] at
+  `alpha=0.05` and [1.40408, 1.52076] at `alpha=0.2`, equal to R 0.8 to
+  1e-9.
+  Parents and accepted subsets are unchanged.
+- `sp.notears` left the diagonal of `W` free during the optimisation and
+  zeroed it afterwards. The off-diagonal weights were fitted next to
+  self-loop weights that were then dropped. The diagonal is now held at
+  zero inside L-BFGS-B. At convergence the weights move by about 1e-5 (the
+  docstring example); when the optimiser stops early they move by up to
+  0.21. After one inner solve the off-diagonal gradient was 0.279 and is
+  now below 1e-5.
+
+Option scan round 6: `output/`, `plots/` and `fast/` (tests in
+`tests/test_output_option_scan_r6.py`,
+`tests/test_plots_output_option_scan_r6.py` and
+`tests/test_fast_option_scan_r6.py`).
+Option scan round 7, the items round 6 left open (tests in
+`tests/test_option_scan_r7_openA.py`).
+
+- ⚠️ **`CausalResult.conf_int(alpha)` at a level other than the fit's used
+  the normal even when the fit recorded `model_info['df_resid']`.** It now
+  uses the fit's own reference distribution, t(df_resid) when recorded and
+  the normal otherwise, so `conf_int(a)`, `tidy(conf_level=1 - a)` and
+  `summary(alpha=a)` give one interval. Estimate 1.5, SE 0.5, 12 residual
+  df, `alpha=0.10`: [0.6776, 2.3224] before, [0.6089, 2.3911] now.
+- ⚠️ **`sp.ipw` with an exactly collinear propensity covariate.** The
+  sandwich standard error raised a bare `LinAlgError`, and every bootstrap
+  refit stopped wherever Newton left it: with `x2 = 2 * x` after `x` and
+  `z`, the bootstrap SE was 0.4296 against 0.1260 without the duplicate.
+  The dependent covariate is now omitted from the propensity model, as in
+  `sp.logit`, with a warning and a record in `model_info['omitted']`; both
+  standard errors equal those of the reduced fit.
+- ⚠️ **`sp.poisson` / `sp.nbreg` omitted a different collinear term than
+  `sp.regress` / `sp.logit`.** The count models scanned patsy's column
+  order, which puts factors first; the others scan the written order, as
+  Stata does. `c ~ z + C(g) + x` with `z = (g == 'b')` dropped `z`; it now
+  drops `C(g)[T.b]`, as `regress` and `logit` do. Fitted values do not
+  change; the reported coefficients do.
+- ⚠️ **`sp.logit` / `sp.probit` / `sp.cloglog(weights=)`:
+  `model_info['auc']` ignored the weights.** It is now the weighted
+  Mann-Whitney AUC under the fit's weights, which is what Stata `lroc`
+  reports after `logit [fw=]` and `logit [iw=]` (0.650319412662089813 on
+  the test data, equal to 1e-15; 0.6457 before). `lroc` refuses `[pw=]`;
+  sampling weights get the same weighted statistic. Unweighted fits are
+  unchanged.
+- ⚠️ **`sp.fast.boottest` counted the constant-weight draws as more
+  extreme.** A draw whose wild weights are all equal reproduces `±t_obs`
+  and is a tie; Stata `boottest` and R `fwildclusterboot` count only
+  `|t*| > |t|`. The p-value used `>=`, so with few clusters it was
+  inflated by about `2 / 2^G`. Four clusters, Rademacher, B = 400: 0.1275
+  before, 0 now (Stata `boottest`: p = 0 over its 16 draws). The draws are
+  identified by their weights, as `sp.wild_cluster_bootstrap` does.
+
+Option scan round 6: `output/`, `plots/` and `fast/` (tests in
+`tests/test_output_option_scan_r6.py`,
+`tests/test_plots_output_option_scan_r6.py` and
+`tests/test_fast_option_scan_r6.py`).
+
+
+### Fixed
+
+- Agent tool layer (option scan round 7). The `regress` and `ivreg` tool
+  schemas advertised `robust` with default `"hc1"` while the call ran
+  with the library default `"nonrobust"`; a client that fills schema
+  defaults got HC1 SEs and one that does not got classical SEs (0.181 vs
+  0.135 on the test frame). The schemas now state `"nonrobust"`, and the
+  `sensitivity` schema no longer claims `rho_max` defaults to 1.0 (the
+  default is Oster's min(1, 1.3 R^2) rule). A test checks every curated
+  schema default against the library signature.
+- `transform_data` refuses a step key its op does not read. A misspelt
+  `colums` made `dropna` drop rows over every column.
+- The fixed-argument workflow tools (`audit_result`, `brief_result`,
+  `interpret_result`, `sensitivity_from_result`, `vcov_from_result`,
+  `honest_did_from_result`, `plot_from_result`, `describe_data`,
+  `transform_data`, `search_functions`, `describe_function`, `bibtex`,
+  `route_estimator`, `from_stata`, `from_r`) return `unknown_argument`
+  with `did_you_mean` for a key they would have ignored.
+- `load_data(data_id=..., data_columns=... | data_sample_n=...)` registers
+  the projected or sampled frame as a new handle instead of aliasing the
+  full one.
+- `interpret_result` without MCP sampling read only the legacy
+  `std_error` / `conf_low` / `p_value` names, so the SE, interval and p
+  value of most results were left out. It now reads `se` / `ci` /
+  `pvalue` too and labels the interval at the result's `alpha`.
+
+- `sp.regtable(eform=[...])`: the decimals of a row depended on column
+  order, because every model's precision was read with the first column's
+  `eform` flag.
+- `sp.mean_comparison(weights=)` raises `MethodIncompatibility`. The
+  argument was "reserved for future use" and silently ignored, so a
+  weighted request printed unweighted means and tests. A `group=` column
+  with other than two distinct values also raises; a third value used to
+  be dropped without notice.
+- `sp.ergm(node_attrs=DataFrame)` with a default `RangeIndex` and node
+  labels other than 0 .. n-1 reindexed the frame by label, got all-NaN
+  attributes and failed with "SVD did not converge". Such a frame is now
+  read in node order; a frame indexed by label is aligned by label; any
+  other index raises a `ValueError`.
+- `sp.het_test`, `sp.reset_test` and `sp.diagnose` said they were
+  equivalent to Stata's `estat hettest` / `estat ovtest`. They are R
+  `lmtest` defaults (Stata `estat hettest, rhs iid`; `reset_test(powers=4)`
+  for `estat ovtest`); the docstrings now say so.
+- `sp.blp(alpha=)` sets the level of the intervals in `summary()`; it was
+  ignored and the intervals were always 95% (with z = 1.96, now the exact
+  quantile). `BLPResult.ci_alpha` holds it.
+- `sp.blp`: `markups()`, `marginal_costs()`, `mean_utility` and
+  `own_elasticities` are indexed like the data. They carried positions
+  0..N-1, so with shuffled or filtered input, assigning them back to the
+  data by label put each value on the wrong product.
+- `sp.blp` refuses missing values in the shares, prices, characteristics,
+  instruments and identifiers with `DataInsufficient`. A missing share or
+  price returned all-NaN estimates, a missing instrument value silently
+  dropped the whole instrument, and a missing characteristic was reported
+  as a collinear column.
+- `sp.olley_pakes` / `sp.levinsohn_petrin` / `sp.ackerberg_caves_frazer` /
+  `sp.wooldridge_prod`: `result.sample` keeps the row labels of the data,
+  so `data.loc[res.sample.index, col]` brings in a column such as revenue
+  for `sp.markup` (the example in its docstring did this and picked the
+  wrong rows, since the index was reset).
+- `sp.DAG.add_edge` refuses an edge that closes a directed cycle (or a
+  self-loop) with `MethodIncompatibility`. It used to accept it, after
+  which `adjustment_sets` returned `[]` and `d_separated` answered as if
+  nothing were wrong. The parser already refused cycles.
+- `sp.DAG` queries (`adjustment_sets`, `frontdoor_sets`, `d_separated`,
+  `all_paths` and the path methods built on it, `path_status`,
+  `classify_variable`, `bad_controls`, `do`) and `sp.swig` raise
+  `MethodIncompatibility` on a name that is not a node, as R `dagitty`
+  does. Before, `adjustment_sets('Q', 'Y')` returned `[set()]` ("adjust
+  for nothing"), `frontdoor_sets('Q', 'Y')` returned `[{'X'}]` and
+  `d_separated('Q', 'Y')` returned `True`.
+- `sp.DAG.edges` is sorted, and `bad_controls` iterates the nodes in
+  sorted order. Both followed set order, which depends on the string hash,
+  so `edges`, `bad_controls`, `summary` and the row order of
+  `sp.llm_dag_validate` changed between two runs of the same script.
+- `sp.DAG.adjustment_sets(minimal=False)` documents that it lists backdoor
+  sets. R `dagitty::adjustmentSets(type = "all")` uses the adjustment
+  criterion and also lists sets holding descendants of the exposure that
+  lie off every causal path.
+- `sp.notears` and `sp.dynotears` warn (`RuntimeWarning`) when the
+  thresholded graph has a directed cycle, which happens when the optimiser
+  stops early (`max_iter=3` on a six-node graph). `sp.notears` also
+  returns `is_dag`. Converged fits are unchanged.
+- `sp.lingam` drops rows with a missing value, like the other learners;
+  a NaN used to stop in `np.linalg.lstsq` with "SVD did not converge".
+- `sp.pc_algorithm`, `sp.fci`, `sp.icp`, `sp.pcmci` and `sp.lpcmci` reject
+  a significance level outside (0, 1); `sp.pc_algorithm` rejects a
+  negative `max_cond_size`. `alpha=1.5` used to return a complete graph.
+- `sp.llm_dag_constrained` warns when the oracle raises (the result is
+  then plain PC; the error was only stored in `provenance`) and when the
+  oracle proposes edges over names that are not in `variables` (they were
+  dropped silently).
+- `sp.icp` raises `MethodIncompatibility` when `y` or `environment` is not
+  aligned with `X` (it was an `assert`), and its summary no longer says
+  "no subset accepted" when subsets were accepted with an empty
+  intersection.
+- `sp.pate` hid separation of the experiment from the target sample: the
+  participation probabilities were clipped by `trim=` and the odds weights
+  became constant, so the estimate was the unweighted experiment contrast.
+  It now warns (`AssumptionWarning`) and records `separation` and
+  `n_participation_clipped` in `model_info` / `diagnostics`. Numbers are
+  unchanged.
+- `sp.cross_validate(reference=)` with a name that matches no engine fell
+  back to `"statspai"` silently; it now raises `MethodIncompatibility`.
+- `sp.ipcw` read the event column with `astype(int)`, so 2.0 or 0.5 were
+  truncated silently. Values other than 0/1 now raise
+  `MethodIncompatibility`.
+- `sp.cluster_matched_pair` said it was a size-weighted estimator with the
+  variance of the cited paper. It is the equally weighted cluster-level
+  difference in means with the matched-pairs t-test variance, which is
+  consistent with a homogeneous effect and conservative otherwise (coverage
+  96% and 97.6% in a 50-pair simulation). The docstring says so, and the
+  summary labels the interval with its level instead of a fixed 95%.
+- `sp.dnc_gnn_did` docstring promised a lagged-outcome stand-in network
+  feature that was never built. Without `embedding=` no network feature
+  enters; `diagnostics['network_features']` says which did.
+- `sp.randomize` raises `DataInsufficient` on missing strata or cluster
+  values. It used to return garbage integers or the last cluster's arm. It
+  accepts categorical strata with unused levels, which used to crash.
+- `sp.attrition_test` requires `treatment` and `observed` coded 0/1. With
+  1/2 codes it reported a NaN control rate.
+- `sp.attrition_bounds(alpha=)` and `sp.balance_check(alpha=)` are
+  documented as unused.
+- `EconometricResults.coef(term)` defaults to the fit-time level, as
+  `tidy()` (which it abbreviates) does. After `sp.logit(..., alpha=0.1)` it
+  reported a 95% interval.
+- `sp.lpoly(alpha=)` outside (0, 1) raises `MethodIncompatibility`; it
+  returned NaN intervals.
+- `sp.bayes_did`, `sp.bayes_rd`, `sp.bayes_fuzzy_rd`, `sp.bayes_iv`,
+  `sp.bayes_hte_iv`, `sp.bayes_its`, `sp.bayes_synth` and `sp.bayes_mte`
+  raise one `ConvergenceWarning` per fit when R-hat exceeds 1.01, the
+  effective sample size is below 400 or NUTS reports divergent
+  transitions. The module convention promised this; the diagnostics were
+  only printed by `summary()`. Variational fits are not checked.
+- `sp.bayes_did(cohort=)` warns when rows are dropped only because their
+  cohort is missing. Never-treated units coded with a missing cohort used
+  to vanish, comparison group and all, without a word; the docstring asks
+  for a sentinel such as -1.
+- `sp.bayes_synth` refuses a panel with duplicated (unit, time) rows
+  (`MethodIncompatibility`). It averaged them silently.
+- `sp.bayes_dml(mode='full')` raises `MethodIncompatibility` before fitting
+  anything. It used to fit the whole DML model and then raise a bare
+  `RuntimeError`, because `sp.dml` does not return the score arrays the
+  full posterior needs. `mode='conjugate'` is unaffected.
+- `summary()` of the `sp.epi` 2x2, IRR, attributable-risk and NNT results
+  printed "95% CI" whatever `alpha` was. The label now follows the level,
+  stored in a new `level` field.
+- `sp.community_detection` on a directed graph with an asymmetric
+  adjacency ran the undirected algorithms on it silently. It now warns
+  (`AssumptionWarning`) and suggests symmetrising; igraph refuses such a
+  graph for Louvain and greedy.
+- Round 7 (`smart/`, `workflow/`): `sp.compare_estimators` left a failed
+  method, an unknown method name and `'panel_fe'` / `'did'` without `id=`
+  and `time=` out of the table with at most a plain warning. Each is now a
+  `WorkflowDegradedWarning` and a record in `ComparisonResult.degradations`.
+  The comparison panel, sensitivity panel and CATE stages of `sp.causal`,
+  the DAG step and `verify=True` step of `sp.recommend`, and the Oster and
+  sensemakr checks of the robustness battery record their failures the
+  same way (CLAUDE.md section 3.7).
+- `sp.brief` rounded the interval level, printing a 99.5% interval as
+  "100% CI" and a 97.5% one as "98% CI", and dropped `N=` when `n_obs` was
+  a NumPy integer (also found by the round-7 `agent/` line). The
+  robustness battery, the `sp.causal` report and the `sp.paper` results
+  section labelled every interval "95% CI" whatever the result's `alpha`.
+- `sp.recommend` listed the logit card twice for an RCT with a binary
+  outcome.
+- `sp.regtable` / `sp.esttab`: `coef_labels=` / `coef_map=` giving two
+  coefficients the same label printed the label on two rows. They now
+  share one row, as esttab `rename()` does. A model that has both raises
+  `MethodIncompatibility`.
+- `sp.optimal_design` refuses arguments that cannot change its result
+  instead of ignoring them: `n` or `n_clusters` with `mde`, `n_clusters`
+  or the cost arguments outside a cluster design, `n` in a cluster design,
+  and one cost argument without the other.
+- `sp.logit_gof` after a fit with frequency / importance weights (the
+  default reading of `weights=` in `sp.logit` / `sp.probit`) returns the
+  weighted Pearson statistic of Stata 18 `estat gof` after `[iw=]`
+  (491.83 on the round-6 example, equal to Stata to 3e-12, where it used to
+  refuse). Sampling
+  weights are still refused, as Stata refuses `[pw=]`, and so is
+  `groups=` after any weighted fit (Stata cuts the groups at cumulative
+  weight N q / g with N the row count, which leaves part of the sample out
+  of every group). A survey-design fit is now refused too; it used to get
+  the unweighted statistics.
+- `sp.stata`: `estat gof` after `logit ... [pw=]` stops with Stata's
+  "pweights not allowed".
+- `sp.qreg(vce="vce(cluster f)")` and the other `vce(...)` spellings
+  raised `MethodIncompatibility`; the wrapper is now read as in the shared
+  vce parser (`"vce(robust)"` equals `"robust"`).
+- `sp.regress(vcov={"CRV1": "f+h"})` raised `ColumnNotFound`. `"f+h"` and
+  `["f", "h"]` are two-way clustering, as in pyfixest / fixest, equal bit
+  for bit to `cluster=["f", "h"]`; `sp.ivreg` / `sp.iv` read the same
+  spelling through the same parser. `{"CRV3": "f+h"}` (and CR2) is refused
+  with `MethodIncompatibility` (it used to raise `KeyError` in `sp.ivreg`).
+- `sp.fast.boottest` docstring: the p-value was described as equal-tailed
+  (the code computed the symmetric one), and `extra_df` was said to change
+  the p-value. It rescales `t_obs` and every bootstrap t by one constant
+  and cancels from the p-value; the docstring now says so.
+
+
+### Added
+
+Econometrica 94(5) round. Methods from the September 2026 issue that
+StatsPAI did not have, plus the classical tools they build on. Each entry
+says what evidence backs it. Notes for maintainers are in
+`docs/dev/modules/` (`iv.md`, `experiments_interference.md`,
+`structural.md`, `bayes_mcmc.md`, and the new `measurement_error.md` and
+`adverse_selection.md`).
+
+- `sp.recentered_iv`. Borusyak and Hull (2023). The treatment or the
+  instrument is built from as-good-as-random shocks with non-random
+  exposure (market access, network spillovers, simulated eligibility).
+  The user passes the instrument recomputed under counterfactual shock
+  draws. `method='recenter'` instruments with the exposure minus its
+  expectation, `method='control'` instruments with the exposure and
+  controls for the expectation (the paper's Table 1, columns 2 and 3).
+  The same draws give a randomization p-value and an exact randomization
+  confidence set, which can be unbounded or a union of intervals.
+  `balance=` adds the paper's falsification tests. Evidence is known-truth
+  recovery and identities with `sp.iv` at 1e-10. Conley standard errors
+  and the efficient instrument came in the follow-up below.
+- `sp.spatial_treatment`. Pollmann (2026). Effects of a spatial treatment
+  (a store, a plant) on nearby units, ring by ring, comparing units near
+  realised locations with units near counterfactual candidate locations
+  the user supplies. The standard error is the paper's design-based one,
+  in closed form. Estimates and standard errors match the author's own
+  reference code to 1e-12 on two designs
+  (`tests/reference_parity/test_spatial_treatment_R_parity.py`). Two small
+  differences from that code are documented. The CNN that proposes
+  candidates is not included; the DML and nearest-location estimators came
+  in the follow-up below.
+- `sp.eivreg`. Errors-in-variables regression with assumed reliability
+  ratios, as Stata's `eivreg`. Coefficients, standard errors, F, R-squared
+  and root MSE equal Stata 18 to 5e-15 on unweighted, `[aw=]`, `[fw=]` and
+  zero-weight designs. A reliability too small for the data raises
+  `IdentificationFailure` where Stata stops with r(399), at the same
+  threshold.
+- `sp.simex`. Simulation-extrapolation for regressors with additive normal
+  error of known standard deviation, in linear, logit, probit and Poisson
+  models. Quadratic, linear and rational extrapolants, jackknife variance.
+  Evidence is known-truth recovery, identities at lambda = 0, and a
+  stochastic screen against R `simex` 1.8 (not parity). Where the rational
+  extrapolant has no finite value at lambda = -1, the coefficient falls
+  back to the quadratic with a warning; R `simex` stops with an error.
+- `sp.noisy_covariates`. Agarwal and Singh (2026). Treatment effects when
+  covariates are noisy, partly missing, rounded or privatised. Covariates
+  are cleaned by truncated principal components, then an error-in-variable
+  regression and balancing weight feed cross-fitted doubly robust scores.
+  ATE, LATE with a binary instrument, and the partially linear coefficient.
+  Evidence is known-truth recovery, including the paper's own simulation
+  design. A constant is added after cleaning, because the paper's
+  dictionary read literally cannot fit its own design (-0.27 for a truth
+  of 2.2). `rank=None` uses the Gavish-Donoho threshold, which is not in
+  the paper. The interval does not cover a bias of order 1/p; the paper's
+  condition on p is reported in `model_info`.
+- `sp.positive_correlation_test`. The Chiappori-Salanie test of
+  asymmetric information. `method='biprobit'` matches Stata 18 `biprobit`
+  (likelihood ratio 1e-14, rho 2e-9, clustered Wald 2e-10).
+  `method='residuals'` is the score test on the two probits' generalized
+  residuals and accepts weights and clusters.
+- `sp.efc_welfare`. Einav, Finkelstein and Cullen (2010) with linear
+  demand and cost curves: equilibrium and efficient coverage, deadweight
+  loss, delta-method or bootstrap standard errors. Evidence is closed-form
+  designs.
+- `sp.pooled_price_ratio`. Hendren's (2013) pooled price ratio and the
+  implicit tax t(r) of Azevedo, Beauchamp and Karlsson Linner (2026),
+  computed exactly on the empirical distribution of risk, with t80 and the
+  no-trade check. The optional bootstrap resamples the probabilities only.
+- `sp.ddc` and `sp.dgp_ddc`. Single-agent dynamic discrete choice:
+  Rust's nested fixed point (`method='nfxp'`), Hotz-Miller CCP (`'ccp'`)
+  and Aguirregabiria-Mira nested pseudo-likelihood (`'npl'`), with the
+  Rust engine-replacement utility built in, or utilities as a feature array
+  or callable. The inner solver switches to Newton-Kantorovich steps, so
+  `beta=0.9999` takes a fraction of a second. `.counterfactual()` returns
+  choice probabilities and the stationary distribution under new
+  parameters, utilities or transitions. Evidence is known-truth recovery
+  and two identities (NPL at convergence equals NFXP to 1e-7; `beta=0`
+  equals `sp.logit`). Standard errors condition on the estimated
+  transitions. The discount factor is fixed. The comparison with Rust's
+  bus data is in the follow-up below.
+- `sp.semiparametric_bayes`. Mueller and Norets (2026). A parametric
+  baseline likelihood is multiplied by a factor built from the baseline
+  and efficient scores and an auxiliary parameter `delta`, so the
+  posterior of the parameters of interest centres at the semiparametrically
+  efficient estimator with variance at the efficiency bound under local
+  misspecification. Built-in Student-t regression and Weibull duration
+  baselines, or user callables (`model='custom'`). The normalising
+  constant is handled by treating rejected proposals as latent draws (Rao,
+  Lin and Dunson 2016). A credible interval for `delta` that excludes zero
+  raises `AssumptionWarning`. Evidence is an exact posterior computed by
+  quadrature (means within 0.6 Monte Carlo SE) and known-truth designs
+  from the paper. The sampler is random-walk Metropolis, not the paper's
+  HMC, and mixes slowly (effective sample size about 5 to 10 percent of
+  draws).
+
+Econometrica 94(5) follow-up (same day): the open items of the round above.
+
+- `sp.recentered_iv(vce='conley', conley_lat=, conley_lon=,
+  conley_cutoff=, conley_kernel=, conley_distance=)`. Conley spatial HAC
+  standard errors for both methods, the OLS case and `absorb=`, computed by
+  `sp.conley` on the same regression. They equal `sp.conley(sp.iv(...))` on
+  the recentered instrument to 1e-10, a dense hand computation to 1e-9,
+  and, in planar-uniform form, the acreg-pinned `sp.ivreg(vce='conley')`.
+  Not combined with `cluster=` or `weights=`.
+- `sp.recentered_iv(resid_var=, resid_mean=)`. The efficient recentered
+  instrument E[ee'|w]^{-1}(z - mu), with a diagonal Omega and a rank-one
+  mean term, from Section 3.5 (eq. 9 and Lemma 3) of the Borusyak-Hull
+  NBER working paper 27845. The Econometrica article cites that section
+  without reproducing it. Randomization inference stays exact because
+  every draw goes through the same linear map. Evidence is T1: identity
+  to a dense solve at 1e-10, and a known-truth Monte Carlo with variance
+  ratios 0.84 and 0.58 against plain recentering.
+- `sp.spatial_treatment(method='nearest' | 'dml')`. Two more estimators
+  from Pollmann (2026). `'nearest'` (Theorem 2, Online Appendix 6) is for
+  designs where only a unit's nearest realised location matters. Its
+  standard error is a conservative Aronow-Samii variance in closed form,
+  because the paper does not write one out; on a fully enumerated design
+  its expectation equals the true variance plus the incompatible-pair
+  bound to 1e-15. `'dml'` (Section 4.1.1) is cross-fitted, with a logit
+  propensity on `location_covariates=` and a linear outcome model on
+  `covariates=` plus ring exposure. The paper uses post-LASSO; this uses
+  OLS and logit, and has no randomization p-value. With the control mean
+  set to the IPW one it reproduces the ring estimator to 1e-12. The
+  author's example code implements neither, so evidence is T1.
+- `sp.simex(variance='asymptotic')`, `sp.simex(misclassification={'x': P})`
+  and the `'loglinear'` extrapolant. These are the estimating-equation
+  variance of Carroll, Kuchenhoff, Lombard and Stefanski (1996) and
+  MC-SIMEX for a misclassified 0/1 regressor or outcome (Kuchenhoff,
+  Mwalili and Lesaffre 2006). Both sides were fed the same pseudo-errors
+  and misclassified vectors, which gives deterministic parity with R
+  `simex` 1.8 / `mcsimex`: estimates and asymptotic SEs to 8e-15,
+  jackknife SEs to 1.7e-9, rational extrapolant to 2.9e-7 (R's `nls`
+  stopping rule). The asymptotic score is the likelihood score; R uses
+  `x (y - mu)` and ignores prior weights. The two agree for unweighted
+  least squares, logit and Poisson, and differ for probit and weighted
+  fits.
+- `sp.noisy_covariates(estimand='elasticity' | 'policy_effect' |
+  'partially_linear_iv', weighted_fit=, folds=, policy=)`. Agarwal-Singh
+  Appendix E.4, E.3 and E.6. On the paper's Autor-Dorn-Hanson application
+  the estimate equals the authors' replication code (Zenodo
+  10.5281/zenodo.19866751): the published -0.61799 (SE 0.06331) to 2e-11,
+  and the same noisy, missing and privatised inputs to 3e-10 or better.
+  The test fetches the archive by SHA-256 and skips when it is not cached.
+  The paper's noisy rows come from one unpublished draw, so they are an S
+  screen. With `weights=` the fit is weighted by default, as in the
+  authors' code; `weighted_fit=False` targets the unweighted-regression
+  projection and gives -0.448 on the same data.
+- `sp.datasets.rust_bus()` and `sp.ddc(transition=<1-D increment
+  distribution>)`. The Rust (1987) Madison Metro bus panel (8 groups, 162
+  buses) is fetched from Zenodo 3385050 (MIT; values identical to Rust's
+  `nfxp.zip`) and discretised as in Rust's `stordat.gpr`. On these data
+  `sp.ddc` reproduces Rust (1987) Tables V, VI and VIII-X. For groups 1-4,
+  RC is 9.7557 (1.2265) and theta_1 2.6276 (0.6173), against 9.7558
+  (1.227) and 2.6275 (0.618) printed. The default transitions reproduce
+  Ferrall's (2023) corrected replication to 2e-4. The data contradict
+  three printed values: Table X group 4 RC 10.896, which should be
+  10.0896; Table IX groups 1-3 at beta = 0, whose log likelihood is below
+  the sum of its Table VI and VIII parts; and a truncated Table VI share.
+  `tests/external_parity/test_rust1987_bus.py` pins all three. Two-step
+  CCP misses the MLE on sparse high-mileage cells (group 4 RC 9.13 against
+  10.07, within two standard errors). NPL converges to NFXP.
+- `sp.search_functions` understands Chinese queries for the eleven
+  functions of this round.
+- Track A modules `90_eivreg` and `91_biprobit` (three-way R / Stata /
+  Python parity on frozen CSV bytes). `sp.eivreg` agrees with Stata 18
+  `eivreg` and R `eivtools::eivreg` 0.1-8 to 7e-15 on coefficients and
+  standard errors, unweighted and with analytic weights. `eivtools` was
+  archived on CRAN in 2025; it is installed from the archive into a
+  private library with only its unused `R2jags` dependency removed
+  (`tests/r_parity/R_ENVIRONMENT.md`). `sp.biprobit` agrees with Stata 18
+  `biprobit` to 7e-12 on the six coefficients, athrho with its standard
+  error, rho, the log likelihood and the LR test of rho = 0. R
+  `GJRM::gjrm(model = "B")` is 5e-7 away, inside the 1e-6 budget: its
+  bivariate normal CDF (`VGAM::pbinorm`) is accurate to about 1e-7, which
+  moves the maximum by that much. `VGAM::vglm(binom2.rho)` lands on the
+  same point as GJRM but reports expected-information standard errors, so
+  it is not the reference.
+- `sp.risk_class_selection`. The full pipeline of Azevedo, Beauchamp and
+  Karlsson Linner (2026). It fits a probit risk model and builds the
+  insurer's standard risk class (0.75 to 1.25 times the mean
+  covariate-only risk). It then forms the private-risk distribution for
+  three cases: consumers who know only the covariates, a current
+  predictor, or a future predictor of known liability R2 (Appendix A,
+  Lemma 1). For each scenario it reports the minimum implicit tax t80,
+  with a bootstrap that repeats every step. Evidence is T1: closed-form
+  DGP recovery, exact identities with `sp.pooled_price_ratio` and
+  `sp.probit`, and bootstrap coverage 0.94 in 200 replications.
+  `sp.pooled_price_ratio` is unchanged.
+- `sp.positive_correlation_test(method='residuals')` accepts coverage or
+  claims with 3 to 20 ordered levels. It uses ordered-probit generalized
+  residuals, the score of the bivariate model with ordered margins at
+  rho = 0. This matches Stata 18 `oprobit` / `probit` to 4e-10. Binary
+  inputs give byte-identical output.
+
+Econometrica 94(5) remaining items (same day): what the follow-up above
+left open.
+
+- `sp.recentered_iv(resid_cov=)`. The efficient recentered instrument with
+  a non-diagonal Omega = E[ee'|w]: a dense n x n covariance, or
+  `{'cluster': col, 'rho': r}` for residuals equicorrelated within
+  clusters around the `resid_var` diagonal, solved in closed form without
+  building the matrix. Randomization inference stays exact. Evidence is
+  T1. It matches a dense solve to 1e-10, and both forms reduce to the
+  diagonal path at 1e-12. With within-cluster correlation 0.6 a
+  known-truth Monte Carlo gives a variance ratio of 0.42 against the
+  diagonal instrument.
+- `sp.spatial_treatment(method='dml', learner='post_lasso')`. The
+  first-step learners of Pollmann's application: a post-LASSO logit
+  (`sp.rlassologit`) for the design probabilities and a ring-by-ring
+  post-LASSO outcome model with hdm's data-driven penalty, always keeping
+  the intercept and the exposure at the distance of interest. With every
+  column selected it reproduces the OLS path to 1e-10. With 500 noise
+  covariates, where OLS DML breaks (RMSE around 1e4), it recovers the
+  effects (mean 1.98 for a truth of 2).
+- `sp.simex(misclassification=)` for factors with more than two levels.
+  The factor enters as `C(x)` with a k x k matrix, and R's
+  `check.mc.matrix` condition applies. It is deterministic against R
+  `mcsimex` on shared draws (estimates 4e-15, SEs 1.6e-14).
+- `sp.noisy_covariates(weighted_fit=)` now defaults to `None`, which
+  weights the fit whenever `weights=` is given, as the authors' code
+  does. The ADH application (-0.61799) is reproduced without extra
+  arguments. `weighted_fit=False` keeps the earlier projection. The
+  function has not been released, so no deprecation is needed.
+- `sp.datasets.china_shock()`. The Autor-Dorn-Hanson (2013)
+  commuting-zone workfile (1,444 x 191), fetched from the Agarwal-Singh
+  Zenodo package (CC-BY-4.0, SHA-256 pinned). It is not named `adh`
+  because `california_prop99` is the other ADH.
+- `sp.ddc(stage='full')`, `sp.ddc(increment=)` and
+  `sp.ddc(beta=[...] | 'estimate')`. `stage='full'` is Rust's third
+  stage, the joint likelihood of choices and state increments, with
+  standard errors that account for estimating the transitions. At beta =
+  .9999 on the bus data it reproduces every standard error and log
+  likelihood of Rust (1987) Tables IX and X to the printed digit. Two
+  more misprints are pinned. A list of `beta` values gives the profile
+  likelihood; `'estimate'` maximises it and reports a likelihood-ratio
+  interval. On the bus data the profile rises to the upper bound, as Rust
+  reports.
+- `sp.private_info_bound`. Hendren's (2013) nonparametric lower bound on
+  private information from subjective probability elicitations, with the
+  Wald test of no private information and the rejectee-minus-non-rejectee
+  difference with the paper's conservative p-value. The author's own
+  `makem.do` (Econometrica supplement 10931), run in Stata 18 on a
+  synthetic sample, gives the same bound to 2e-11 and the same per-person
+  m_Z to 1e-10. Tied residuals enter together; the author's code breaks
+  ties by sort order, and the two agree when there are no ties.
+- `sp.efc_welfare(demand='probit' | 'quadratic', demand_through=)`. The
+  demand specifications of Einav, Finkelstein and Cullen's (2010) Online
+  Appendix Table A2, with average cost kept linear. The published
+  coefficients reproduce all 25 published welfare numbers of rows 1 to 5
+  within their rounding.
+
+Not done, with reasons in the module notes: the unordered multinomial
+Chiappori-Salanie test (no citable construction found), non-linear EFC
+cost curves (the appendix reports no numbers), sampling weights in
+`private_info_bound` and `risk_class_selection`, and a Wald standard error
+for the DDC discount factor.
+
+- `sp.eigenvector_centrality(mode=)`. On a directed graph the references
+  disagree: `sna::evcent` scores a node by the nodes it points to
+  (`mode='out'`, the default and the existing behaviour), igraph's
+  `eigen_centrality(directed = TRUE)` and networkx by the nodes that point
+  to it (`mode='in'`, equal to igraph to 1e-12). The docstring used to say
+  the function matched networkx, which held only for undirected graphs.
+- `sp.power_two_proportions(test=)`: `"chi2"` is the Pearson test of Stata
+  `power twoproportions` and R `power.prop.test(strict = TRUE)` (0.861470522956074
+  at n = 400, p = 0.5 / 0.65, equal to both). The default stays `"wald"`
+  in 1.42; see MIGRATION.md.
+- `sp.epi.relative_risk(correction="haldane")` and
+  `sp.epi.attributable_risk(prevalence=)`.
+- `sp.fast.boottest(p_val_type=)`: `'symmetric'` (the default, unchanged),
+  `'equal-tailed'`, `'lower'` and `'upper'`, as Stata `boottest, ptype()`.
+  Each equals boottest's `r(p)` on boottest's own bootstrap distribution
+  (Stata 18, `svmat(t)`, to 1e-15).
+- `sp.ipw(random_state=)` as an alias of `seed=`. The default bootstrap
+  stays unseeded; the docstring now says that a seed is needed for a
+  reproducible standard error.
+
+
+### QJE 141(4) gap pass (tools from the November 2026 QJE issue)
+
+#### ⚠️ Correctness
+
+- ⚠️ **`sp.cox` could stop one Newton step short of the maximiser.** The
+  step-halving search demanded a decrease of 1e-10 in the negative log
+  partial likelihood; a Newton step between about 1e-9 and 1e-6 changes it
+  by less, so the search ran out and the 2^-20-damped step passed the
+  convergence test. On 800 simulated fits 436 stopped short, by up to
+  5.8e-7 on a coefficient; on Linux / numpy 2.2 `sp.cox(tvc=)` landed 4e-6
+  from Stata `stcox` and R `coxph` (the Parity guards failure on main since
+  e99ee0311). Convergence is now judged on the undamped Newton step before
+  it is taken (below 1e-9, the point where R `coxph` stops as well), and
+  the search accepts a larger step that leaves the likelihood flat to
+  rounding (`tests/test_cox_newton_convergence.py` checks the score
+  equation at the reported coefficients). Fits that converged before are
+  unchanged: Track A `24_coxph` reproduces to 8e-16 and the weighted /
+  counting-process R parity stays at ~1e-15. The `svycoxph` jk1 row is the
+  exception, 1.1e-9 off because R stops with a 1.08e-9 Newton step left.
+ were classical under
+  robust / clustered fits and ignored absorbed fixed effects.** With two or
+  more endogenous regressors, `diagnostics["SW conditional F (name)"]` now
+  uses the fit's own variance, as `ivreg2, robust first` / `cluster() first`
+  do and as the KP rk statistics next to it already did (Stata 18, ivreg2
+  4.1.12, to 1e-9; on the test design the robust F of `d1` moves from
+  120.07 to 147.44). Under `absorb=` the absorbed fixed effects are now
+  charged to the residual degrees of freedom; the iid F was 13% above
+  `ivreghdfe`'s. All 14 cells of the `sp.hdfe_ols` SW fixture now agree to
+  3e-10. Multiway-clustered fits keep the classical F, and the new key
+  `diagnostics["SW conditional F cov type"]` says which variance was used.
+  Coefficients and SEs are unchanged.
+
+#### Fixed
+
+- `paper.bib` entry `sanderson2016weak` carried Crossref's MathML in its
+  title and had no volume or pages; now *Journal of Econometrics* 190(2),
+  212--221 (refs verified via Crossref and RePEc).
+
+#### Added
+
+The tools that QJE 141(4) (November 2026) papers use around their
+estimators. Nine of its fifteen papers are experiments; every item below is
+matched to Stata or R on committed data (`tests/reference_parity/`).
+
+- `sp.sharpened_qvalues` and `sp.adjust_pvalues(method='bky')`. The
+  Benjamini-Krieger-Yekutieli two-stage FDR q-values as Anderson's (2008)
+  do-file computes them, equal to it in every bit on 2,474 p-values,
+  including its 0.001 grid. `exact=True` returns the continuous q-value.
+- `sp.summary_index`. Kling-Liebman-Katz (equal weights) or Anderson
+  (inverse covariance) index of several outcomes, standardized by the
+  control group, with reversed outcomes, analytic weights, three rules for
+  missing components and swindex's rescaling options. The Anderson index
+  matches Stata `swindex` to 3e-15. Missing components default to the
+  group-mean imputation of Kling, Liebman and Katz for `'klk'` and to what
+  swindex does for `'anderson'`.
+- `sp.suest` takes factor terms (`i.f`, `C(f)`, products), absorbed fixed
+  effects (`y ~ x | fe`, swept per equation) and multi-way clusters
+  (`cluster=['a', 'b']`). One-way matches Stata `suest` to 7e-15; the
+  multi-way and absorbed cases match the stacked `reghdfe` regression.
+- `sp.hdfe_ols` IV reports the Sanderson-Windmeijer conditional first-stage
+  F and chi2 for each endogenous regressor under iid, robust and clustered
+  variances, as `ivreg2` / `ivreghdfe ..., first` do (to 6e-10). The
+  summary shows them with two or more endogenous regressors.
+- `sp.fmm`. Finite mixtures of linear, logit or Poisson regressions with
+  class membership on covariates (Stata `fmm`, `lcprob()`), OIM, robust or
+  cluster standard errors, `estat lcprob` / `lcmean` equivalents and
+  posterior class probabilities. Matches Stata 18 to 1e-6 or better on 12
+  of 13 cases; on the 13th (logit without class covariates) Stata's `e(ll)`
+  differs from its own log likelihood at `e(b)` by 3.6e-7.
+- `sp.shapley_r2`. Exact Shapley (and, with `groups=`, Owen) decomposition
+  of an OLS R-squared. Matches R domir / relaimpo to 1e-10 and Stata
+  shapley2 to 1e-6, which stores subset R-squared as float.
+- `sp.krippendorff_alpha` for units by coders tables with missing codings,
+  at all four levels, with an optional seeded bootstrap. Matches Stata
+  kalpha / kappaetc and R irr to 1e-10.
+- `sp.llm_code_responses` codes open-ended answers into a codebook with an
+  LLM client. It has no fallback without a client, never coerces an
+  unknown label, records model and prompt hashes, and reports agreement
+  across passes and with human codes.
+- `sp.rlasso`, `sp.rlasso_effect` and `sp.rlasso_effects` take `absorb=`
+  (Stata `rlasso, fe` / `pdslasso, fe`; same selection, coefficients and
+  SEs to 3e-15), and `control={'iteration': 'lassopack'}` follows
+  lassopack's penalty-loading iteration.
+- `sp.iv_mediate`. The IV mediation of Dippel, Ferrara and Heblich (Stata
+  `ivmediate`), matched to 1.6e-11.
+- `sp.hdfe_ols` reads patsy's `C(f)` and `C(f, Treatment(k))` as `i.f` and
+  `ib<k>.f`, so a formula written for `sp.regress` runs unchanged.
+- `sp.ri_test` returns `RITestResult`, a `dict` with the same keys plus
+  `.summary()`, `.plot()` and attribute access, instead of a bare `dict`
+  that printed the whole permutation array.
+- `sp.from_stata` translates `i.f#1.d` (one column per level of `f`, as
+  Stata codes it; to 1e-11 against reghdfe) and a lone `i.f#c.x`. It still
+  refuses `d i.f#1.d`, where Stata drops the last level and the formula the
+  first. It points `suest`, `swindex`, `qqvalue`, `fmm`, `shapley2`,
+  `kalpha`, `kappaetc`, `ivmediate`, `pdslasso`, `rlasso`, `iebaltab` and
+  `randtreat` to their `sp.*` counterparts.
+
+### Deprecated
+
+- `sp.interference("parmigiani")` warns (`DeprecationWarning`) and will be
+  removed in 1.43. Use `"network_hte"`, the same estimator.
+- `sp.optimal_design(baseline_mean=)`, `sp.attrition_bounds(alpha=)` and
+  `sp.balance_check(alpha=)` have no effect. Passing them warns
+  (`DeprecationWarning`); they will be removed in 1.43.
+- `sp.bayes_dml(mode='full')` was never available. It still raises
+  `MethodIncompatibility`, now with a `DeprecationWarning`; the value will
+  be removed in 1.43. The registry offers only `mode='conjugate'`.
+
+## [1.41.0] — 2026-10-27
+
+Three pieces of work. The defaults that 1.40.0 and 1.40.1 announced with a
+`FutureWarning` take effect ("Changed" below). Deprecations whose removal
+date has passed are removed ("Removed"). And two rounds of option scans of
+modules that had never been tested option by option: `spatial`, `bartik`,
+`survival`, `epi`, `mendelian`, `qte`, `bounds`, `selection`,
+`postestimation`, `inference`, `robustness`, `survey`, `multilevel`, `gmm`,
+`metalearners`, `tmle`, `conformal_causal`, `policy_learning`, `power`,
+`rlasso`, `crossval` and `interference`. Each defect was reproduced before
+it was fixed, against a reference implementation, a known truth or an
+identity; the tests are in `tests/test_*_scan_oct2026*.py`,
+`tests/test_option_scan_r5_*.py` and `tests/test_te_ml_scan_round5.py`.
+The ⚠️ entries change numbers.
+
+### Changed (defaults announced for 1.41)
+
+The defaults that 1.40.0 and 1.40.1 announced with a `FutureWarning` take
+effect, and the warnings are gone. Calls that named the argument are
+unaffected. See MIGRATION.md, "1.40.2 → 1.41".
+
+- ⚠️ **`crit_dist='t'` is the default of `sp.event_study`, `sp.sun_abraham`
+  and `sp.did_2x2`** (owner decision 2026-10-21). P-values and intervals
+  use t(G-1) with cluster-robust SEs and t(N-K) otherwise, as Stata
+  `reghdfe` / `regress` / `eventstudyinteract` and R `fixest` report.
+  Estimates, SEs and the pre-trend tests do not change. On the
+  castle-doctrine panel the `sp.event_study` lead at -3 moves from p =
+  0.0467 to 0.0523 and the headline ATT interval from [0.05067, 0.14474]
+  to [0.04948, 0.14593], equal to Stata `reghdfe` / `lincom` to 1e-10;
+  the clustered `sp.did_2x2` interval moves from [-0.09716, 0.23364] to
+  [-0.10174, 0.23821] (Stata `regress, vce(cluster)`). `crit_dist='normal'`
+  (event studies) / `'residual'` (`did_2x2`) keeps the 1.40 numbers.
+  Library entry points that pinned the old value now follow the default:
+  `sp.did_analysis`, `sp.did_summary`, `sp.auto_did`,
+  `sp.compare_event_study_conventions`, `sp.causal_question`,
+  `CausalWorkflow`, `sp.compare_estimators` and the calibrated simulation.
+  `sp.did(crit_dist='legacy')` still selects the pre-1.41 rule.
+- ⚠️ **`sp.sun_abraham` reports the cell-weighted ATT by default**
+  (`aggregation='fixest_att'`, `fixest::summary(agg = "att")`; owner
+  decision 2026-10-20, item 3). On `mpdta` the headline moves from
+  -0.0772 (equal-weight mean of the post event-time effects) to -0.0400
+  (R fixest -0.03995). `aggregation='event_time'` keeps the 1.40 headline;
+  both numbers stay in `model_info`. `sp.did(method='sun_abraham')`,
+  `sp.did_analysis(method='sa')` and `sp.auto_did` follow.
+- ⚠️ **`sp.hdfe_ols` multi-way clustering uses `cluster_df='min'` by
+  default** (item 2): every term of the inclusion-exclusion sum carries
+  G_min/(G_min-1), as Stata `reghdfe` and R `fixest` do, instead of its own
+  G/(G-1) (R `sandwich::vcovCL`). On the weighted two-way fixture of
+  `test_panel_absorb_ols_parity.py` the x2 SE moves from 0.038146 to
+  0.038382, equal to reghdfe to 1e-10. One-way clustering, fits without
+  absorbed effects and the IV path are unchanged; `cluster_df='per_term'`
+  keeps the 1.40 SEs. `sp.psm_did(fixed_effects=, cluster=[...])` and
+  `sp.panel(method='hdfe')`, which call `sp.hdfe_ols`, follow.
+  `sp.absorb_ols` keeps `'per_term'`.
+- **`sp.bcf` is `sp.bart_causal(method='bcf')`** (item 4): the Bayesian
+  causal forest with BART priors and an MCMC posterior, with `sp.bcf`'s
+  argument names (`n_trees_mu`, `n_trees_tau`, `alpha`, `random_state` /
+  `seed`; other options such as `draws=` / `chains=` pass through). It
+  returns a `BayesCausalResult` (`.cate` is a DataFrame; there is no
+  `model_info['cate']`). `n_bootstrap=` / `n_folds=` belonged to the old
+  random-forest / boosting approximation and now raise
+  `MethodIncompatibility`; that approximation, and its numbers, is
+  `sp.BayesianCausalForest(...).fit()`. `sp.bcf_ordinal`,
+  `sp.bcf_factor_exposure` and `sp.did_bcf` keep it and are unchanged
+  (`sp.did_bcf` no longer emits the `sp.bcf` notice).
+- **`sp.interference('partial' | 'hudgens_halloran')` is the
+  Hudgens-Halloran two-stage estimator** (`sp.two_stage_interference`,
+  `group=` and `saturation=`), the same as `'two_stage'`. Through 1.40 the
+  two names routed to `sp.spillover`; a call that still passes
+  `sp.spillover`'s arguments under them raises `MethodIncompatibility`
+  pointing to `'spillover'`.
+- **Removed**: the fitted-value keys of `diagnostics` of `sp.zip_model`,
+  `sp.zinb` and `sp.hurdle` (`predicted_overall`, `predicted_count`,
+  `predicted_structural_zero`, `predicted_hurdle_prob`,
+  `predicted_count_mean`), deprecated in 1.39.0. Read them from
+  `data_info`. Results pickled by 1.39 / 1.40 still load.
+
+### ⚠️ Correctness
+
+- `sp.hdfe_ols` / `sp.absorb_ols` without the Rust extension
+  (`STATSPAI_SKIP_RUST=1`, or a platform without a `statspai-hdfe` wheel):
+  the pure-Python demean stops each column on step size, so on a slowly
+  converging fixed-effect graph `y` could stop short while `X` went to the
+  sparse direct solve. The slope was right and the residual variance was
+  not: on the weighted chain design of `tests/test_fe_direct_fallback.py`
+  the SE of x was 0.0361215 against 0.0361189 for the dummy-variable
+  regression. `y` and `X` are now demeaned together, and when the direct
+  solve has to finish any column it finishes all of them. Fits whose
+  projections converge are unchanged.
+- `sp.impacts` simulated its standard errors from `diag(se^2)`, dropping the
+  covariance between the coefficients and `rho` that the indirect and total
+  effects depend on. It now draws from the joint covariance, which `sp.sar`
+  and `sp.sdm` store in `model_info['vcov']` (so `result.vcov()` works for
+  them too) and `sp.sac` already stored. On a 150-unit SAR fixture
+  (`tests/test_spatial_scan_oct2026.py`) the SEs of the direct / indirect /
+  total effect move from 0.124 / 0.332 / 0.428 to 0.084 / 0.203 / 0.197;
+  `spatialreg::impacts(R = 20000)` gives 0.084 / 0.203 / 0.195. Point
+  impacts are unchanged. Draws that leave the stable range are still
+  discarded, now with a warning and a count in `attrs`.
+- `sp.SpatialModel(...).fit()` kept its own fit with the standard-error
+  formulas `sp.sar` / `sp.sem` / `sp.sdm` had replaced (the `rho` SE without
+  `tr(G'G)`, `beta` SEs that treat `rho` as known, the old `lambda` SE) and
+  ignored `alpha`. It now calls those functions, so the class and the
+  functions give one set of numbers. On an 80-unit fixture the SAR `rho` SE
+  moves from 0.109 to 0.031 and the SDM intercept SE from 0.113 to 0.201.
+- `sp.moran_local` permuted all n values, `z_i` included, so its replicates
+  were centred at 0 instead of `E[I_i] = -z_i^2 w_i. / ((n - 1) m2)`. It now
+  uses conditional randomisation (Anselin 1995): `z_i` stays put and the
+  neighbours draw from the other n - 1 values. On a 150-unit field the
+  largest gap between the replicate mean and `spdep::localmoran_perm`'s
+  `E.Ii` falls from 0.077 to 0.018 (9999 draws each); `p_sim` changes
+  everywhere (one test unit: 0.818 to 0.621). `Is` is unchanged.
+- `sp.spatial_did` dropped rows with a missing outcome before it built the
+  spillover exposure `WD`, so a unit-period with an observed treatment but a
+  missing outcome counted as untreated for its neighbours (and could move a
+  unit's event time). `WD` and event time now come from every observed
+  treatment value. With one missing outcome on a 12-unit ring the direct and
+  spillover effects move from 1.188 / 0.314 to 1.162 / 0.420, equal to the
+  dummy-variable regression on the same rows (truth 1.0 / 0.5). Complete
+  panels are unchanged.
+- `sp.sar`, `sp.sem` and `sp.sdm` searched `rho` / `lambda` only on 0.99
+  times the admissible interval, cut at -0.99 and 0.99. The interval is
+  `(1 / omega_min, 1 / omega_max)` over the eigenvalues of `W`, R
+  `spatialreg`'s default. When the smallest eigenvalue is above -1 (often
+  with row-standardised `W`) an estimate below -0.99 came back as -0.99,
+  and with an unstandardised `W` the last 1% below `1 / omega_max` was out
+  of reach. On a row-standardised 120-unit ring with smallest eigenvalue
+  -0.5 (`tests/spatial/test_impacts_interval_oct2026.py`) the SAR `rho`
+  moves from -0.990 to -1.368 and the log-likelihood from -219.56 to
+  -210.79, both equal to `spatialreg::lagsarlm` (rho to 2e-11); SEM
+  `lambda` -0.990 to -1.330, SDM `rho` -0.990 to -1.318. On a binary ring
+  with `omega_max = 4` the SAR `rho` moves from 0.2475 to 0.2480 (R
+  0.2479714). The search still starts on the old bracket and widens only
+  when it stops on one of its ends: in a before/after check 42 of 45 fits
+  are identical bit for bit, and the other three had stopped at -0.99. The
+  large-`n` path without eigenvalues keeps (-0.999, 0.999).
+- `sp.impacts` kept a draw when its spatial parameter was inside
+  (-0.999, 0.999), right only for a row-standardised `W` with smallest
+  eigenvalue -1. It now uses the admissible interval of `W` (real parts of
+  the eigenvalues), as `spatialreg::impacts` does. With an unstandardised
+  `W`, draws past `1 / omega_max`, where `I - rho W` is singular or its
+  inverse changes sign, were kept: for `sp.sac` on a 144-unit binary ring
+  (`omega_max = 4`, rho -0.003 with SE 0.133) 603 of 20000 draws lay past
+  0.25 and the SE of the direct effect falls from 3.29 to 0.364. With a
+  row-standardised `W`, valid draws below -0.999 were dropped, and a fit
+  with `rho` below -0.999 was refused. Point impacts are unchanged.
+- `sp.bartik` paired `shares` rows with `data` rows by position although its
+  docstring asks for aligned indexes; a reordered `data` paired regions with
+  other regions' shares (estimate -4.90 against 1.55 on the test fixture).
+  Rows are now matched by label when both carry the same labels, a partial
+  overlap is refused, and disjoint labels keep the positional contract.
+  `sp.ssaggregate` does the same for `shares`, and matches a labelled
+  `shocks` Series to the share columns (reversing the Series moved the
+  estimate from 1.55 to 1.98).
+- `sp.shift_share_political` built long differences with
+  `groupby().first()` / `last()`, which skip NaN column by column: a unit
+  whose outcome was missing in the first period was differenced from a
+  later one. A missing endpoint is now refused (the estimate on the fixture
+  was 2.092 against 2.110 without that unit).
+- `sp.slx` reported a log-likelihood with the df-corrected `sigma^2`; it is
+  now the Gaussian ML log-likelihood (-82.192 to -82.153 on the fixture),
+  equal to R `logLik(lmSLX)` to 1e-4.
+- `sp.cohen_kappa` (unweighted, the default): the standard error used
+  `1 - p_i.` where Fleiss, Cohen & Everitt (1969) have `p_.i`, plus a stray
+  constant. On a 40/10/10/40 table it was 0.060; it is now 0.080, the value of
+  R `vcd::Kappa` and `psych::cohen.kappa`. The CI and p-value follow. Weighted
+  kappas were right and are unchanged.
+- `sp.mantel_haenszel`: the continuity-corrected chi-square subtracted 0.5
+  from `|sum a - sum E[a]|` even when that was below 0.5. On strata whose
+  exposed-case total equals its expectation the p-value was 0.813; it is now
+  1, as R `mantelhaen.test`. Other tables are unchanged.
+- `sp.epi.incidence_rate_ratio`: `method="exact"` (the default) paired the
+  exact interval with the Wald p-value. It now reports the exact conditional
+  binomial test of R `poisson.test`: 40 vs 20 events in equal person-time
+  gives 0.01349 (was 0.01137). A zero count made the Wald statistic infinite
+  or zero: 3 vs 0 events gave p = 0 and 0 vs 3 gave p = 1. Exact now gives
+  0.25; Wald uses the same 0.5-floored counts as its standard error.
+- `sp.aft` is now fitted by `sp.survreg`'s exact maximum likelihood. It
+  stopped L-BFGS-B about 1e-5 (relative) from the MLE and took standard
+  errors from a finite-difference Hessian (7e-6 off). Coefficients, standard
+  errors and the log-likelihood now equal Stata `streg` to 1e-6 / 1e-8. It
+  also refused nothing: a zero duration was clamped to 1e-12 and an event
+  coded 2 entered the likelihood as `2 log f - log S`. Both now raise.
+- `sp.mr_multivariable`: `conditional_f_stats` was the F of regressing one
+  exposure's associations on the others, which is large (infinite) exactly
+  when the exposures are collinear and instruments are conditionally weak.
+  It is now the two-sample conditional F of Sanderson, Spiller & Bowden
+  (2021), equal to their R package `MVMR::strength_mvmr(gencov = 0)` to
+  1e-12. It needs the new `exposure_se=`; without it the entries are NaN.
+- `sp.evalue(measure='RR' | 'OR' | 'HR', se=...)` without `ci=` built the
+  interval as `estimate +/- z se` on the ratio scale. `se` is now read as
+  the standard error of `log(estimate)`, what logit / Poisson / Cox report,
+  and the interval is `estimate * exp(+/- z se)`. For RR = 2, se = 0.15 the
+  lower limit moves from 1.706 to 1.491 and the E-value for the interval
+  from 2.803 to 2.346. Calls that pass `ci=` are unchanged.
+- `sp.causal(...).sensitivity_panel()`: the E-value row passed the
+  workflow's estimate, a difference on the outcome's scale, to `sp.evalue`
+  as a risk ratio, so it changed with the units of `y`: 1.83 on a simulated
+  OLS fit, 15.37 on the same data with `y` multiplied by 10. It now goes
+  through `sp.evalue_from_result` as a mean difference standardised by
+  `sd(y)` (2.99 in both units). A result whose scale cannot be established
+  (a logit or Cox coefficient) is skipped and recorded in `degradations` with a
+  `WorkflowDegradedWarning`.
+- `sp.mr_f_statistic`: without `n_samples` the number of variants stood in
+  for the GWAS sample size in `R^2 = F / (F + n - 2)` (R^2 0.8 for F = 100
+  and 25 variants). `r2_mean` is now NaN unless `n_samples` is given. The
+  F-statistics are unchanged.
+- `sp.test`, `sp.lincom`, `sp.nlcom` and `sp.hypotheses` after a fit
+  reported as incidence-rate ratios (`sp.poisson` / `sp.nbreg` /
+  `sp.xtnbreg` with `irr=True`) work on the coefficients `b`, as Stata's
+  `test` / `lincom` / `nlcom` after `poisson, irr` work on `e(b)`. They read
+  the reported `exp(b)` as the coefficient: `sp.test(fit, "x1 = 0")` tested
+  IRR = 0 with the IRR's standard error (Wald 560.9 where the coefficient
+  test gives 64.2 on the test data), and tests of several coefficients
+  refused. Answers now equal those after the `irr=False` fit.
+- `result.predict(data)` after the same `irr=True` fits used the reported
+  `exp(b)` as the coefficients, so predictions on supplied data were
+  `exp(X exp(b))` (up to 27 times the stored fitted values on the test data)
+  and their intervals used the IRR-scale covariance. Predictions,
+  link values and intervals now equal those of the `irr=False` fit.
+  Predictions without `data` were already right.
+- `sp.margins_at`, `sp.margins(at=)`, `sp.contrast`, `sp.pwcompare` and
+  `sp.predictions` / `comparisons` / `slopes` with `newdata=` refuse a
+  factor level the fit never saw. With `C(g)` such a row got zeros in every
+  dummy, so the answer was the base level's, without a word. `predict()`
+  already refused.
+- `sp.predictions(newdata=)` and `result.predict(data)` evaluate a formula
+  with a stateful transform (`center(x)`, `standardize(x)`, `bs(x)`) with
+  the values memorised at fit time. They re-memorised them on the new rows,
+  so `y ~ center(x)` predicted on four rows was centred on those four rows.
+  The design is now memorised on the frame the model was fitted on, when
+  the result still reaches it and that frame reproduces the stored design.
+  Other formulas give bit-identical numbers.
+- `sp.twoway_cluster` returns a result whose inference all reads the two-way
+  covariance and t(min(G1, G2) - 1). `predict(what='confidence')` used the
+  input fit's covariance. `predict(what='prediction')` divided the residual
+  sum of squares by min(G1, G2) - 1 instead of n - k (error variance 28.75
+  instead of 0.868 on a 300-row example with 10 years). After a clustered or
+  CR2 input fit the p-values used the input's degrees of freedom while the
+  intervals used min(G1, G2) - 1. Logit, probit, Poisson and GLM fits are
+  refused: the sandwich has the least-squares bread.
+- `sp.conley` after a weighted fit (`sp.regress(..., weights=)`) uses the
+  weights. The sandwich was built from the unweighted design and residuals.
+  The bread is now `X'WX` and the score `w x e`, as `sp.twoway_cluster`
+  does. On a 300-row example with a 300 km cutoff the SE of x1 moves from
+  0.1624 to 0.2356; with no neighbour pairs it equals the weighted HC0
+  sandwich (0.1985; it was 0.1568). A fit whose weights are recorded but not
+  stored row by row is refused.
+- `sp.conley` refuses logit, probit, Poisson, negative binomial and other
+  non-Gaussian likelihood fits, to which it applied the least-squares bread.
+  For Poisson models `sp.fepois(vce='conley')` and `sp.ppmlhdfe(vce='conley')`
+  give the likelihood sandwich.
+- The result of `sp.conley` carries the Conley covariance and its own
+  degrees of freedom. It kept the input fit's `var_cov` and `df_inference`,
+  so after a clustered fit the p-values used t(G - 1) while the intervals
+  used t(n - k), and `predict(what='confidence')` used the pre-Conley
+  matrix. After `sp.regress(..., cluster=)` on 30 clusters the p-value of x2
+  moves from 0.0786 to 0.0692 (SEs unchanged). After a GMM / LIML IV fit
+  with z inference the Conley p-values are now t(n - k), like its intervals.
+- `sp.front_door(covariates=)` weights the arms of the inner sum by
+  `P(D = d' | X)`, the conditional front-door formula. It used the marginal
+  `P(D = d')`, right only when the covariates do not predict the treatment.
+  On a population whose conditional front-door ATE is 1.134 the estimate
+  moves from 0.773 to 1.124 (n = 200,000). Calls without covariates are
+  unchanged to the last bit. A failed treatment logit warns and sets
+  `model_info['treatment_model_degraded']`.
+- `sp.suest(cluster=)` counts the clusters of the rows some equation uses,
+  as Stata's `suest` counts those of `e(sample)`. Clusters whose rows every
+  equation dropped raised G. With 20 used and 5 unused clusters the SE of
+  `y1:x` moves from 0.07840 to 0.07881.
+- `sp.spec_curve(alpha=)` sets the level of `ci_lower` / `ci_upper`. They
+  were 95% intervals whatever `alpha` was, while `significant` used
+  `alpha`. With `alpha=0.10` on 200 rows the interval was [0.1512, 0.4956];
+  it is now the 90% interval [0.1791, 0.4677].
+- `sp.spec_curve(cluster_var=)` no longer drops rows with a missing cluster
+  id from the `nonrobust` and `hc1` specifications. With 20 of 200 ids
+  missing the nonrobust estimate was 0.2806 on 180 rows; it is now 0.3234 on
+  200 rows, the `sp.regress("y ~ x")` number.
+- `sp.spec_curve` leaves out a specification whose regressors are linearly
+  dependent. `np.linalg.inv` inverted a numerically singular X'X (a control
+  equal to `a + b` in floating point) and reported 0.3612 (se 0.0757) where
+  the identified coefficient is 0.3698. Such specifications now raise an
+  `AssumptionWarning` and are listed in `model_info["dropped_specs"]`.
+  Exactly singular ones were already left out, silently.
+- `sp.robustness_report` refers the clustered check to t(G - 1), as
+  `sp.regress(cluster=)` and Stata `regress, vce(cluster)` do. It used
+  t(n - k). With 5 clusters the p-value of that row was 4.1e-16; it is now
+  8.9e-4, equal to `sp.regress`.
+- `sp.robustness_report` and `sp.subgroup_analysis` refuse a formula with
+  absorbed fixed effects (`y ~ x + a | g`). The `| g` part was parsed away
+  and every check ran without it.
+- `sp.copula_sensitivity` and `sp.survival_sensitivity` report a breakpoint
+  when the adjusted interval crosses zero between two grid values. With a
+  small SE a reversed effect was called robust: `sp.copula_sensitivity(0.32,
+  0.001)` gave no breakpoint and now gives 0.35; `sp.survival_sensitivity(0.4,
+  0.001)` now gives 1.5 instead of none.
+- `sp.ltmle_survival` set only the current interval's treatment to the
+  regime and left earlier treatments at their observed values, so any
+  lagged treatment effect was diluted. It is now the sequential-regression
+  TMLE of `sp.ltmle`, run per horizon, with a unit whose event has happened
+  keeping outcome 1. On a two-interval randomised design with a lagged
+  effect (n = 20000) survival at t = 2 under always-treat moves from 0.7211
+  to 0.7714 and under never-treat from 0.5858 to 0.5296, against true values
+  0.7800 and 0.5344. Treatment and censoring models are now fitted on the
+  at-risk units.
+- `sp.conformal_cate`: `se` was a bootstrap of the fitted CATEs, which
+  treats the fitted effect function as data (the bug `sp.metalearner` fixed
+  in 1.11.4). `estimate` / `se` are now the cross-fitted AIPW average and its
+  influence-function SE, equal to `sp.metalearner(learner='t')` with the same
+  outcome model. On a randomised design with n = 2000 the SE moves from
+  0.0015 to 0.0498 (difference-in-means SE 0.045). The plug-in mean is
+  `model_info['cate_mean']`. The intervals are unchanged.
+- `sp.conformal_fair_ite` calibrated one quantile of single-arm residuals,
+  which bounds one potential outcome, not the effect. Each arm now gets a
+  quantile at `1 - alpha / 2` within each group and the half-width is their
+  sum, the construction of `sp.conformal_cate`. Coverage of `Y(1) - Y(0)` at
+  nominal 90% moves from 0.736 to 0.992 (conservative, as the union bound
+  is) in a 3000-row simulation.
+- `sp.focal_cate`: `se_grid` was the residual SD of the pseudo-outcome
+  regression and did not shrink with n (20 times the sampling SD in a
+  simulation). It is now the HC1 standard error of the linear CATE
+  prediction (ratio to the Monte Carlo SD about 1).
+- `sp.policy_tree` reported the value of the learned policy, and its gain
+  over the best uniform action, on the same scores the tree was chosen to
+  maximise. Under scores with no heterogeneity the gain is positive by
+  construction and its 95% interval covered 0 in 22 of 100 draws. The new
+  default `value_evaluation='cross_fit'` grows the tree on the other folds
+  and evaluates each held-out row, unbiased for the value of the procedure
+  (coverage 0.92 to 0.97 with heterogeneity, 0.81 to 0.85 at an exact null).
+  `value_evaluation='in_sample'` keeps the old numbers with a warning, and
+  `value_policy_in_sample` / `value_gain_in_sample` are always returned.
+  The deployed `policy` / `tree` are unchanged.
+- `sp.auto_cate`: `blp_beta1_pvalue` tested `beta1 = 1`. In this regression
+  `beta1` is the ATE, so it now tests `beta1 = 0`, as `sp.blp_test` does
+  (with ATE = 1 the p-value moves from 0.165 to below 1e-6).
+- `sp.ips` / `sp.snips` / `sp.doubly_robust` with the behaviour propensity
+  fitted internally and actions not coded `0..K-1`: the propensity column
+  was indexed by the action label, which raised inside the fit and fell
+  back to uniform propensities. With actions {1, 2} logged at 0.3 / 0.7 the
+  IPS value of always playing 2 moves from 1.392 to 0.999 (0.994 with the
+  true propensities).
+- `sp.cate_by_group`, `sp.blp_test` and `sp.gate_test` took the first
+  `len(cate)` rows of `data`, so after `sp.metalearner` dropped rows with
+  missing values each effect was paired with another unit's outcome and
+  covariates. `sp.metalearner` now records its estimation rows
+  (`model_info['estimation_rows']`) and the diagnostics use them; a frame
+  that cannot be paired row by row raises.
+- `sp.selection_bounds` now runs the `sp.lee_bounds` code (trimming
+  `'quantile'`). The unconditional bounds kept `floor((1 - p) n)`
+  observations, the rule `sp.lee_bounds` dropped in 1.29, so each bound was
+  off by one observation's mass. The conditional bounds weighted covariate
+  strata by their share of the whole sample and dropped strata missing an
+  arm; Lee's tightened bounds weight by the always-observed. On a 1,203-row
+  example the unconditional lower bound moves from -0.06854 to -0.06479 and
+  the conditional one from -0.01186 to 0.00072, each now equal to
+  `sp.lee_bounds` (which matches Stata `leebounds`) to 1e-12. Rows with a
+  missing treatment or selection indicator, or selected with a missing
+  outcome, are dropped with a warning as in `sp.lee_bounds`.
+- `sp.iv_bounds(assumption='monotone_iv')` returned `[min(OLS, IV),
+  max(OLS, IV)]`. When the instrument and the treatment are positively
+  correlated both estimates are biased the same way and the true slope lies
+  outside that interval (OLS 1.50, IV 1.20, truth 1.00 on the test design).
+  It now returns the Nevo-Rosen identified set under their A3 and A4
+  (working paper Propositions 2 and 3, `nevo2012identification`): the IV
+  estimates with `z` and with `V(1) = sd(z) x - sd(x) z` as endpoints, a
+  closed interval when `cov(z, x) < 0` after the controls and a half-line
+  otherwise. New `xu_sign=` states the assumed sign of `corr(x, u)`.
+  `model_info['first_stage_f']` was `n corr(z, x)^2` (1508.5 on a 3,000-row
+  example) and is now the first-stage F (3028.2).
+- `sp.balke_pearl`: the monotone bounds always took `Z = 1` as the arm with
+  more take-up. With an instrument that lowers take-up they came out wider
+  than the bounds without monotonicity ([-0.85, 0.95] against [0.29, 0.49]).
+  The direction is now read from the first stage (`detail['z_hi']`).
+- `sp.qte(method='conditional_qr')` solved the quantile regression by an
+  iteratively reweighted least-squares loop that stops near the minimiser,
+  not on it. It now uses the exact solver of `sp.qreg` (= `quantreg::rq`):
+  on a 500-row example the 0.75 effect moves from 1.1121 to 1.0943.
+- `sp.best_subset` never compared the model without candidates, so it
+  selected at least one variable even when none helps (BIC 1133.79 for a
+  noise regressor against 1128.64 for the intercept alone). The empty model
+  now competes; its statistics are in `history.attrs['null_model']`.
+- `sp.stepwise(criterion='pvalue')` also required each move to lower the
+  BIC, so at n = 2000 a term needed p < 0.006 to enter whatever `alpha_in`
+  said. Moves now follow the p-values alone: the least significant term
+  leaves while p >= `alpha_out`, else the most significant candidate enters
+  while p < `alpha_in`.
+- `horowitz_manski` / `iv_bounds` / `oster_delta` / `selection_bounds`
+  (`BoundsResult`): each bound's interval was centred on the median of the
+  bootstrap draws rather than on the estimate (lower-bound interval of a
+  `horowitz_manski` example [-8.470, -7.062] becomes [-8.481, -7.073]);
+  fewer than two usable draws gave an SE of 0, now NaN. `summary()` and
+  `plot()` printed `lower - z se, upper + z se` with the two-sided z under
+  the label Imbens-Manski; they now use the Imbens-Manski critical value
+  (`BoundsResult.parameter_ci()`), as `sp.lee_bounds` does.
+- `sp.mixed(group=[outer, inner])`: random effects were keyed by the inner
+  label alone. When class ids repeat across schools (class 1, 2, ... in every
+  school) the classes merged and every one got the first school's random
+  effect, so `predict(data)` and `random_effects` were wrong (up to 3.84 on
+  the test panel); estimates were not affected. Keys are now the
+  `(outer, inner)` pair and `random_effects` has a two-level index.
+  `predict()` without data dropped the random part altogether and returned
+  `X b`; it now adds it.
+- `sp.mixed` "LR test vs. linear model" (`summary()`, `_lr_test`): with one
+  variance parameter the p-value was the chi2(1) tail, twice Stata's
+  chibar2(01); under REML the statistic compared the ML likelihood at the
+  REML estimates with the OLS likelihood. It now compares REML with REML and
+  ML with ML and uses chibar2(01) for one parameter, chi2(k) otherwise, as
+  Stata 18 `mixed`. On the test fixture: ML p 8.72e-5 to 4.36e-5, REML
+  statistic 15.378 to 15.902 (Stata 15.901683, 4.35977e-5 and 3.33597e-5).
+- `sp.xtlsdvc(bootstrap=)`: the parametric bootstrap regenerated `y` as
+  `rho y_{t-1} + e` over consecutive rows, without the regressors, the unit
+  effects or gaps, contrary to its docstring. It now draws
+  `rho y_{t-1} + x'b + eta_i + e` on the cells the estimation used. On a
+  simulated panel (N = 150, T = 8) the SE of rho moves from 0.0339 to
+  0.0268; the Monte Carlo SD of the estimator is 0.0272. Failed replications
+  are counted (`model_info['bootstrap_failed']`) and warned about instead of
+  being skipped silently.
+- `sp.gmm(vcov='hac')` without `hac_bandwidth` used bandwidth 1, which
+  weights no lag, so it equalled `vcov='mds'`. The default is now
+  `floor(4 (n/100)^(2/9))` lags, the rule `sp.regress` / `sp.glm` use
+  (`model_info['hac_lags']`). On n = 400: SEs 0.07107 / 0.07856 to
+  0.07653 / 0.07645.
+- `sp.gmm(method='onestep')` reported Hansen's J with a chi2 p-value at any
+  weight; it is chi2 only at the efficient one, and Stata 18 `estat overid`
+  is "not available after one-step estimation". `J_stat` / `J_p` are now
+  `None` with `J_note`.
+- `sp.meglm(family='binomial', trials=)`: `n_obs` was the total number of
+  trials, so BIC used it (1500 trials on 300 rows: BIC 913.15 to 908.32).
+  It is the number of rows, as Stata `meglm` and lme4 count.
+- `MEGLMResult.conf_int()`, `odds_ratios()`, `incidence_rate_ratios()`
+  ignored the fit's `alpha` and always gave 95% intervals (`summary()` did
+  use it). They now default to the fit's level.
+- `sp.svymean` / `sp.svytotal` / `sp.svyglm` `subpop=` as an array or Series:
+  a missing value counted as inside the domain (`NaN` cast to `True`); it is
+  now outside, as for a column name and Stata `subpop()`. A string column
+  ("yes" / "no") put every row in the domain and is now refused.
+- `sp.svydesign(cluster=)` with a missing PSU id: with `nest=True` it became
+  the PSU "stratum__nan". It is refused, as a missing stratum already was.
+- `sp.distributional_te`: the bootstrap SEs of the DTE and QTE (and so the
+  pointwise bands) used `ddof=0`, while every other bootstrap SE in `qte/`
+  uses `ddof=1`. They now use `ddof=1` and grow by `sqrt(B/(B-1))`. On the
+  docstring example (n = 500, `n_boot=50`, `seed=42`) the median QTE SE goes
+  from 0.13386 to 0.13522. Point estimates and the KS / CvM p-values are
+  unchanged. A column with fewer than two finite draws now has a NaN SE
+  instead of 0.
+- `sp.epi.attributable_risk` took its point estimates from the
+  Haldane-corrected RR whenever any cell was zero, even one that leaves RR
+  finite. For the table 10, 0, 5, 5 it gave RR 1.909, AF exposed 0.476 and
+  PAF 0.3125; Stata `csi` gives 2, 0.5 and 1/3, as now. With no unexposed
+  case the PAF is 1 (was 0.852 on 5, 10, 0, 20). The interval uses the raw
+  counts and is NaN, with a warning, when an exposure group has no case;
+  with no case at all the call raises. Tables without a zero cell are
+  unchanged, and their PAF interval equals Stata `punaf` to 3e-9.
+- `sp.epi.number_needed_to_treat`: when the risk-difference interval
+  contains zero the NNT interval was `(inf, inf)`. It is now the interval
+  for |NNT|, `(1 / max(|L|, U), inf)`: for 30/100 against 20/100 that is
+  (4.56, inf). The new `ci_signed` holds `(1/L, 1/U)` = (-52.03, 4.56),
+  equal to R `epiR::epi.2by2`, and `ci_disjoint` flags Altman's (1998)
+  disjoint interval, which `summary()` prints as "NNTH 4.56 to infinity to
+  NNTB 52.03". A risk-difference limit of exactly 0 raised
+  ZeroDivisionError; it now gives an infinite NNT limit.
+- `sp.ndcg` broke tied scores in row order, so reordering the rows changed
+  the value (1.0 or 0.613 for the same six cases). Tied cases now share
+  their credit, the average over all orderings of the tie, as
+  `sklearn.metrics.ndcg_score`: 0.742 there. Scores without ties are
+  unchanged and still equal `farr::ndcg`.
+- `sp.cross_validate(weights=)` validated the weight column and then fitted
+  every engine unweighted, so the verdict was AGREE on a model nobody asked
+  for (slope 0.788 against the weighted 1.104). The statspai, pyfixest,
+  linearmodels, R fixest and Stata engines now fit the weighted model;
+  engines that cannot (DoubleML, R did, the statspai DML and DiD paths)
+  are reported as skipped. Other fixes in the same module. The statspai
+  engine dropped the fixed effects of `y ~ x | fe | d ~ z` (0.434 against
+  0.733 in pyfixest and fixest, reported as DISAGREE). Estimand `"ols"`
+  with a `| fe` block fitted pooled OLS in the statspai and linearmodels
+  engines; it is now `"feols"`. The DoubleML engine fitted the partially
+  linear model whatever `model=` said, so an IRM ATE was compared with a
+  PLR coefficient; `model='irm'` now runs `DoubleMLIRM` and other models
+  are skipped. linearmodels clustered on the first of several cluster
+  variables under a multiway label; it now skips multiway clustering. The
+  Stata engine wrote no `vce()` and no weights, read the CSV as floats and
+  wrote results with `%10.0g`; it now writes `vce(robust)` /
+  `vce(cluster ...)`, `[aweight=]`, `small` for `ivregress`, reads doubles
+  and writes `%21.0g`. The generated do-file reproduces the statspai engine
+  to 1e-15 in Stata 18 (weighted robust OLS, clustered 2SLS, reghdfe).
+- `sp.iv(absorb=)` charged the absorbed fixed effects to the SEs but kept
+  the t statistics and p-values of the unscaled SEs, and left
+  `data_info['var_cov']` unscaled. On a 60-row design the t of `d` was
+  0.861 with p = 0.393 where coef / SE is 0.734 and fixest gives
+  p = 0.467. Coefficients, SEs and intervals are unchanged.
+- `sp.rlasso_effect` (partialling out), `sp.rlasso_effects` and
+  `sp.rlasso_iv(select_Z=False, select_X=True)` accepted `vce='robust'` and
+  returned hdm's homoskedastic SE (0.167 where the robust SE is 0.252 on a
+  heteroskedastic design). A new `robust=` argument (set by
+  `vce='robust'` / `vce='iid'`) gives the robust or classical variance on
+  every path; the defaults stay those of hdm.
+- `sp.rlasso` and everything built on it (`rlasso_effect`, `rlasso_iv`,
+  `rlassologit`, the DML learners) took a missing value in one column of
+  `X` as "nothing selected": `rlasso_effect` then dropped every control
+  without a word. Missing or infinite values now raise `DataInsufficient`.
+- `sp.power_two_proportions`, `sp.power_logrank` and `sp.power_case_control`
+  read every `alternative` other than `"two-sided"` as one-sided, so R's
+  `"two.sided"` gave one-sided power (0.923 against 0.866). Two-sided and
+  one-sided spellings are recognised; anything else raises.
+- `sp.power(..., power=)` solving for the sample size never returned less
+  than 11: a cluster RCT that needs 3 clusters (power 0.858 at 3, 0.697 at
+  2) came back as 11. `sp.mde` searched on an absolute scale, so
+  `sigma=1000` raised and `sigma=1e-4` kept two digits (5.6e-05 against
+  5.60318e-05). The search is now on the scale of `sigma`; with
+  `sigma` other than 1 the MDE can move in the sixth significant digit.
+- `sp.cluster_staggered_rollout` counted event time in calendar units, so
+  periods coded 2000, 2002, ... lost every cohort ("Could not estimate any
+  event-time ATTs") and a single gap dropped the cohorts next to it. Event
+  time is now counted in observed periods (identical on consecutive
+  integers). A NaN `first_treat`, the documented never-treated code, was
+  dropped with its rows: with 5 of 10 controls coded NaN the ATT was 1.666
+  against 1.529.
+- `sp.peer_effects` returned a minimum-norm estimate with a small SE when
+  the instruments cannot identify the peer effect (complete groups of equal
+  size, the reflection problem): 0.673 (SE 0.029) for a true 0.3. It now
+  raises `IdentificationFailure`.
+- `sp.network_hte` reported `sigma^2 (X'X)^{-1}` for the orthogonal-score
+  regression; the SEs are now the sandwich (HC0), equal to statsmodels
+  `cov_type='HC0'` on the same residuals.
+- `sp.aipw(cluster=)` with cross-fitting drew the folds row by row, so the
+  nuisance models that predicted a cluster were trained on rows of the
+  same cluster and absorbed its shared shock. In a cluster-randomised
+  trial (50 clusters of 12, cluster shock with SD 2, a nearest-neighbour
+  `outcome_learner`; `tests/test_te_ml_scan_round5.py`) the 95% interval
+  covered the true ATE in 85.8% of 1000 replications, with a mean SE of
+  0.49 against a sampling SD of 0.63. The folds are now drawn over whole
+  clusters (one seeded draw per cluster, in sorted-label order, so the
+  split does not depend on row order): coverage 94.6%, mean SE 0.74
+  against an SD of 0.76. In the first replication the estimate moves from
+  2.012 (SE 0.509) to 1.957 (SE 0.717). Without `cluster=`, or with
+  `cross_fit=False`, nothing changes. `model_info['fold_unit']` records
+  `'row'` or `'cluster'`.
+- `sp.aipw`: an arm with no training rows in a cross-fitting fold got an
+  outcome model that predicted 0 for every held-out row, silently. It now
+  raises `DataInsufficient`. An arm with one or two training rows still
+  falls back to its mean, now with a `RuntimeWarning` and a record in
+  `model_info['outcome_arm_mean_fallback']`; with `weights=` that mean is
+  the weighted mean (it was unweighted).
+- `sp.metalearner(learner='r', weights=)` with a continuous treatment: the
+  residuals behind `estimate` and `se` came from unweighted fits of
+  E[Y|X] and E[D|X], although the docstring promised weighted fits. They
+  are weighted now (the CATE function stays unweighted, as documented).
+  With linear nuisances and fixed folds the estimate equals a hand-written
+  weighted cross-fit to 1e-16; on that fixture it moves from 1.4743 to
+  1.5455.
+- `sp.weighted_conformal_prediction` gave the test point weight 1 instead
+  of its own likelihood ratio in the weighted quantile of Tibshirani,
+  Barber, Candès and Ramdas (`tibshirani2019conformal`). Under covariate
+  shift that breaks the coverage guarantee: training covariates N(0, 1),
+  test covariates N(1.5, 1), 30 calibration points, `alpha=0.1`, and the
+  intervals covered 81% of test outcomes. A new `weights_test=` takes
+  `w(X_test)`, and each test point gets its own quantile: 97% (at least
+  90% is guaranteed). Without `weights_test=` the old weight 1 is kept
+  with an `AssumptionWarning` when `weights_calib=` is given. Unweighted
+  calls are unchanged. `sp.conformal_counterfactual` and
+  `sp.conformal_ite_interval` now pass the test points' own weights
+  (`1/e(x)` for Y(1), `1/(1-e(x))` for Y(0)); on a confounded fixture the
+  population coverage of the Y(1) intervals moves from 89.7% to 92.3% at
+  a 90% target. A band is now infinite at a test point whose own weight
+  carries more than `alpha` of the total (too little overlap for a finite
+  interval with the guarantee); the centres are stored in the new
+  `point_Y1` / `point_Y0` fields, which `sp.conformal_ite_interval` uses
+  for its point.
+- `sp.subgroup_analysis`: a subgroup in which a control is constant (or
+  the regressors collinear) disappeared from `results_df` when the
+  inverse failed, and otherwise came back with an SE from a numerically
+  singular inverse (0.0946 where the regression without the constant
+  control gives 0.0881). Such subgroups, and subgroups with too few rows,
+  are now kept with NaN estimates, the reason in a new `note` column, and
+  a warning. The other subgroups are unchanged.
+
+### Fixed
+
+- The provenance wrappers of `sp.spatial_iv`, `sp.spatial_did`,
+  `sp.bartik` and the legacy `statspai.spatial.models._legacy` fits caught
+  `Exception`, so a bug in the provenance code vanished without a trace.
+  They now catch only the errors of a result that cannot carry the record
+  (`AttributeError`, `TypeError`, `KeyError`, `ValueError`).
+- `sp.impacts` on a model without spillovers in the mean (`sp.sem`) raises
+  `MethodIncompatibility` (a `ValueError`) with a recovery hint, not a bare
+  `ValueError`.
+- `sp.mixed` returned the module `statspai.multilevel.mixed` ("'module' object
+  is not callable") when old code had imported that back-compat path
+  before the first use of `sp.mixed`. The lazy export now resolves from
+  `multilevel/lmm.py`.
+- `sp.geary` and `sp.join_counts` crashed (`operands could not be
+  broadcast`) on weights that store a zero, such as adaptive bisquare
+  `sp.kernel_weights`: they paired `S.nonzero()` with `S.data`.
+- `sp.join_counts` cast `y` to int before checking it was binary, so 0.5 and
+  1.7 passed as 0 and 1. Non-binary values are now refused.
+- `sp.sem_gmm` / `sp.sar_gmm` read every `robust` value except `'het'`
+  (`True`, `'hc1'`) as the classical variance. `robust` is now `None` or
+  `'het'` in any case, anything else raises; `sar_gmm(w_lags=0)` raises.
+- `sp.spatial_iv` returned a minimum-norm `pinv` solution with finite SEs
+  when the instruments could not identify the regressors (no exogenous
+  regressor and no excluded instrument). It now raises
+  `IdentificationFailure`.
+- `sp.gwr` replaced a singular local design by its pseudo-inverse and
+  returned arbitrary local coefficients. It now raises
+  `NumericalInstability`, as `GWmodel::gwr.basic` errors;
+  `sp.gwr_bandwidth` already scores such bandwidths `+inf`.
+- `sp.spatial_panel` (fixed effects) with a regressor the within transform
+  removes (time-invariant under `effects='fe'`) returned a coefficient fitted
+  to round-off. It now raises `MethodIncompatibility` naming the regressor.
+- `sp.bartik` and `sp.ssaggregate` returned NaN estimates on missing values
+  in the outcome, regressor, shares or controls; they now raise
+  `DataInsufficient`.
+- `sp.distributional_te` drops rows with missing values (with a warning);
+  one missing outcome used to turn every output into NaN. It refuses a
+  treatment not coded 0/1 (0-3 for `method='cic'`).
+- `sp.manski_bounds` refuses a treatment not coded 0/1 and an outcome
+  support narrower than the observed range; `sp.horowitz_manski` refuses a
+  treatment not coded 0/1.
+- `sp.panel_qtet` refuses duplicated (unit, time) rows, which passed the
+  balance check and were counted twice.
+- `sp.qte` checks the 0/1 coding before converting to integers (0.6 was read
+  as 0).
+- `sp.stepwise` and `sp.lasso_select` refuse an unknown `method` /
+  `criterion` (an unknown `lasso_select` method meant AIC, an unknown
+  `stepwise` method stopped at the starting model). `stepwise` with
+  `criterion='pvalue'` requires `alpha_in <= alpha_out`.
+- `sp.selection_bounds` refuses an unknown `method`.
+- Nevo and Rosen (2012) appeared in two docstrings and in the BibTeX of
+  `sp.iv_bounds` as Review of Economic Studies 79(3), 1104-1127; it is Review
+  of Economics and Statistics 94(3), 659-671 (refs verified via Crossref,
+  cemmap).
+- `sp.cox(robust=)`: values other than `'nonrobust'` / `'hc0'` / `'robust'`
+  (`'hc1'`, `'HC3'`, `'cluster'` without `cluster=`) silently gave the
+  model-based variance. They now raise, with a hint (`ssc='stata'` gives
+  Stata's `N/(N-1)`). `robust=True` is R's `coxph(robust=TRUE)`.
+- `sp.cox`: when Newton-Raphson does not converge (a monotone partial
+  likelihood, the coefficient running off to infinity) the L-BFGS-B fallback
+  was silent. It now warns (`ConvergenceWarning`, naming the covariate, as R
+  `coxph` does) and records `diagnostics['Converged'] = False` and
+  `model_info['convergence_warning']`.
+- `sp.survreg` and `sp.cox_frailty` refuse event codes other than 0/1, like
+  `sp.cox` and `sp.kaplan_meier`. `survreg` read any positive code as an
+  event, `cox_frailty` read 2 as censored.
+- `sp.mendelian_randomization(methods=)` refuses unknown method names; it
+  skipped them. `sp.mr_ivw` refuses missing values and unequal lengths:
+  pandas inputs skipped NaN in the sums while the degrees of freedom counted
+  them.
+- `sp.aft` / `sp.survreg` state their log-likelihood scale:
+  `AFTResult.log_likelihood_scale` (log time, Stata `streg`) and
+  `model_info['ll_scale']` (time, R `survreg`).
+- `sp.margins(method='mem')` after any weighted fit raised "shape-mismatch
+  for sum". It returns the effect at the weighted means.
+- `sp.margins` after `sp.twoway_cluster` keeps the fit's formula and weights.
+  An `I(x**2)` term was refused and averages were unweighted.
+- `sp.predictions(newdata=)` accepts rows that do not show every level of a
+  factor when the formula also has a transformation. It refused.
+- `sp.margins_table` after `ologit` / `mlogit` labels rows
+  `variable:outcome`. The labels were repeated across outcomes.
+- `sp.hypotheses` refuses `b1` when a regressor is also called `b1` (it
+  tested the intercept). `sp.nlcom` refuses a fractional power of a negative
+  estimate (it raised TypeError). `sp.lincom` validates `alpha`.
+- `sp.suest(cluster=)` no longer refuses a missing cluster value on rows that
+  no equation uses; those rows are dropped, as in Stata.
+- `sp.robustness_report` and `sp.subgroup_analysis` name a formula term they
+  cannot evaluate (`C(g)`, `I(x**2)`, `np.log(x)`, `x:z`). They raised
+  `ColumnNotFound` for columns nobody wrote, such as `'C'`.
+- `sp.oneway(compare="sidak")` keeps full precision for very small
+  p-values. A pair with t = 38.7 on 87 df gets 7.8e-59 instead of 0.
+- `sp.event_study` with a single cluster (`cluster=` a column with one
+  level in the estimation sample) crashed with a `ZeroDivisionError` in
+  the cluster-SE correction G/(G-1). It now raises `MethodIncompatibility`
+  with a recovery hint, whatever `crit_dist` is.
+- `sp.blp_test` / `sp.gate_test` with the default out-of-fold proxy crashed
+  after `sp.metalearner(cluster=)` or `fold_indices=`.
+- `sp.auto_cate_tuned(tune='nuisance')` chose the propensity hyperparameters
+  by the R-loss at `tau = 0`, which does not depend on the propensity, so the
+  pick followed the sampler's order. They are now chosen by cross-fitted log
+  loss (`best_propensity_log_loss`). `tune='per_learner'` no longer hands
+  the S- or T-learner's (unused) CATE hyperparameters to the other learners.
+- `sp.SuperLearner.fit` overwrote `library` with the fitted library, so a
+  weighted refit of the same object failed and `get_params()` changed after
+  fit. The fitted library is now `library_`.
+- `sp.cluster_cate` returned an empty table for a treatment not coded 0/1;
+  it now raises, and warns when clusters are left out.
+- `sp.cate_eval` now validates `target=`.
+- `sp.svyglm`, `sp.meologit` and `sp.mixed` / `sp.meglm` with a categorical
+  group raised `InvalidIndexError` on data with repeated index labels; rows
+  are now located by position.
+- `sp.xtabond` / `sp.xtdpdsys(cluster=)` with string labels said the cluster
+  variable was missing for every unit; labels are now coded. Numeric
+  clusters are unchanged.
+- `sp.xtabond(cluster=..., robust=False)` returned the classical one-step
+  variance (or the uncorrected two-step one) and ignored `cluster=`. The
+  combination is refused: xtabond2's help says `cluster()` implies robust.
+- `MixedResult.predict()` without data is labelled with the estimation rows'
+  index, so `df['yhat'] = res.predict()` lines up; `plot(kind='residuals')`
+  paired the outcome in group order with fitted values in row order.
+- `sp.meologit` sorted string outcomes alphabetically ("high" < "low" <
+  "medium"), against its docstring. Strings are refused; pass an ordered
+  categorical. Unused categories are dropped.
+- Refused instead of fitted: `sp.meglm(trials=)` outside the binomial family
+  (Poisson ignored it, the others read it as frequency weights); binomial
+  outcomes outside `[0, trials]` (1/2 coding returned the start values),
+  negative counts, non-positive gamma outcomes; `sp.svyglm` binomial outcomes
+  outside `[0, 1]` and negative Poisson outcomes; missing values in
+  `sp.svymean` / `sp.svytotal` variables (NaN estimates) and in
+  `sp.linear_calibration` inputs; `sp.lrtest` on mixed fits with different
+  samples or REML against ML; `sp.gmm(vcov='cluster')` with missing labels.
+- `sp.heckman` did not check that `select` is 0/1. A 1/2 or 0/2 coding died
+  with a division by zero, and one stray code (a 3) entered the two-step
+  probit as is and returned numbers. Codes other than 0/1 now raise
+  `MethodIncompatibility` with a `recovery_hint`; missing codes are still
+  dropped. Valid fits are bit-identical.
+- `sp.ipcw` with a missing time, event or covariate returned NaN for every
+  weight (the logit / Cox fit took the NaN in). Such rows are now left out
+  of the fit with a warning, as `sp.cox` does: they keep their place with a
+  NaN weight and are counted in `result.n_dropped_missing`. The other
+  rows get the complete-case weights. `treatment_covariates` count only
+  when `stabilize=True`.
+- `sp.mr_bma` refused more than 14 exposures before looking at
+  `max_model_size`, although its message said to use it. The limit is now
+  on the number of models (16,383, all subsets of 14 exposures), so 16
+  exposures with `max_model_size=2` run. A cap of 0 or below (which fitted
+  no model), above the number of exposures, or not an integer is refused;
+  so are duplicated exposures, a zero, negative or infinite `se_y` (a zero
+  made every posterior NaN) and infinite associations.
+- `sp.mr_lap` and `sp.mr_clust` refuse missing or infinite associations and
+  non-positive standard errors. `mr_lap` returned NaN for a missing beta,
+  raised ZeroDivisionError for a zero `se_outcome` and squared a negative
+  one away; `mr_clust` returned an all-NaN fit. `mr_clust` also refuses a
+  zero `beta_exposure` (undefined Wald ratio) and `mr_lap` validates
+  `alpha`.
+- `sp.epi.odds_ratio(method="exact")` also returns `conditional_mle`, the
+  conditional maximum-likelihood OR that R `fisher.test` reports. The
+  estimate stays the sample OR, as Stata `cci`; the docstring now says so.
+  The exact limits sit on the root of the tail equations to 1e-10; R and
+  Stata solve them more loosely and differ by up to 1.2e-3 and 2.2e-4.
+- `sp.epi.bradford_hill` reads `None` in the `evidence` dict as "not
+  assessed", as for the keyword form; it raised TypeError.
+- `sp.regress` (and the other estimators built on the shared formula
+  parser) dropped a fixed-effect block `| fe` or an IV block `(d ~ z)` when
+  patsy could not read the formula: `sp.regress("y ~ d + x | fe")` fitted
+  pooled OLS (2.63 against the within estimate 0.71) and
+  `"y ~ x + (d ~ z)"` left `d` out. Both now raise `MethodIncompatibility`
+  pointing to `sp.feols` / `sp.iv`.
+- `sp.network_hte` summary named the method after the wrong authors; it
+  now cites Wu & Yuan (2025), as the docstring and `paper.bib` do.
+- `sp.pate` did not check its optimisers. The participation logit and the
+  entropy-balancing solve now record whether they converged in
+  `model_info['converged']` / `['convergence']`, and bootstrap replicates
+  that did not in `['n_boot_not_converged']`; either failure issues a
+  `ConvergenceWarning`. Entropy balancing counts as converged when the
+  largest remaining covariate imbalance is at most 1e-4 standard
+  deviations. A target sample whose covariate mean lies outside the
+  experiment's range (imbalance 7.3 SD after 836 iterations) used to
+  return an estimate with no sign of failure. Converged fits are
+  unchanged.
+- `sp.metalearner(fold_indices=, weights= / cluster=)`: a missing weight
+  or cluster label made `fold_indices` (aligned with the input rows) the
+  wrong length and the call was refused. Those rows are now dropped from
+  the vector, as rows with a missing outcome, treatment or covariate
+  already were, and the result equals the call on the pre-dropped data.
+- `sp.tmle(fold_indices=, cluster=)` did not check that every cluster lies
+  in one fold. Folds that split a cluster are now refused
+  (`MethodIncompatibility`, with the number of split clusters).
+- `sp.policy_tree`: the cross-fitted gain interval covers 81-85% at an
+  exact null of no heterogeneity (92-97% with heterogeneity). No valid
+  variance is implemented for that case; the limitation is now in the
+  docstring Notes, and `result['diagnostics']['gain_interval_note']` is
+  set when the gain is within one standard error of zero. No number
+  changes.
+
+### Added
+
+- `sp.impacts` for `sp.slx`, `sp.sdem` and `sp.gns` fits. For SLX and SDEM
+  the impacts are linear in the estimates (direct `beta_k`, indirect
+  `theta_k` times the mean row sum of `W`), so their SEs come exactly from
+  the coefficient covariance, as `spatialreg`'s `impacts()` for `lmSLX` and
+  `errorsarlm(Durbin = TRUE)`: SLX estimates and SEs equal R to 1e-12;
+  SDEM estimates agree to 1e-8 and the SEs differ by the covariance
+  convention (observed information here, as Stata; total effect of x1
+  0.2751 against R's 0.2725). GNS impacts are simulated as for SDM.
+  `sp.slx` now stores its OLS covariance in `model_info['vcov']`.
+  `attrs['se_method']` says `'analytic'` or `'simulation'`.
+- `sp.gmm(small=True)`: `False` refers t statistics, p-values and intervals
+  to the normal, as Stata `gmm` and R `gmm::summary`; the default keeps
+  t(n - k), as `sp.iv(small=True)`. `result.inference_rule()` states which.
+- `sp.weighted_conformal_prediction(weights_test=)`: the likelihood-ratio
+  weight of each test point (see ⚠️ Correctness).
+
+### Deprecated
+
+- `sp.iv_bounds(assumption='less_than_late')`: `Wald +/- |OLS - Wald|` has
+  no source and can exclude the true slope under the assumption it was
+  described with. It warns and keeps its numbers until removal, no earlier
+  than the next minor release.
+- `sp.absorb_ols(cluster_df=)`: the default is now `None`, which still means
+  `'per_term'`. With multi-way clustering and no `cluster_df=` it emits a
+  `FutureWarning`: the default becomes `'min'` in 1.42, as `sp.hdfe_ols`
+  did in 1.41. One-way and unclustered calls do not warn and are unchanged
+  (the two factors agree there). `sp.hdfe_ols` always passes `cluster_df=`
+  and never triggers the warning.
+
+### Removed
+
+Deprecations whose stated removal version had passed.
+
+- `sp.kan_dlate` (deprecated in 1.21, announced for removal in 1.23). It
+  only forwarded to `sp.dist_iv`; call that. `sp.kan_dlate` now raises an
+  `AttributeError` that names `sp.dist_iv`.
+- `sp.SurrogateResult` (deprecated in 1.31, announced for 1.33). No function
+  returned it; the surrogate estimators return `sp.CausalResult`.
+  `sp.surrogate_index`, `sp.long_term_from_short` and
+  `sp.proximal_surrogate_index` are unchanged.
+- `sp.qte(method='quantile_regression')` (deprecated in 1.21, announced for
+  1.23). It raises `MethodIncompatibility`; the `recovery_hint` names
+  `method='conditional_qr'` (the same numbers) and `method='firpo_qte'`. An
+  unknown `method=` now raises `MethodIncompatibility` as well (still a
+  `ValueError`).
+- `sp.evalue(rare_outcome=)` and `sp.evalue_from_result(rare_outcome=)`
+  (deprecated in 1.18 "for the next minor"). Pass `rare=`. `sp.evalue_rr`
+  keeps its own `rare_outcome=` argument.
 
 ## [1.40.2] — 2026-10-27
 

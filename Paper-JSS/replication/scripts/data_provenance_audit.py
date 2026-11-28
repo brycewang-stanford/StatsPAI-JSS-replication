@@ -56,6 +56,11 @@ HIGH_RISK_PATH_TOKENS = (
     "token",
     "proprietary",
 )
+#: Path stems that contain a token above as part of a method's name. The
+#: fixtures of ``sp.private_info_bound`` (Hendren's bound on private
+#: information in insurance markets) are simulated by
+#: ``_generate_private_info_bound_data.py``; no private data is involved.
+HIGH_RISK_NAME_EXEMPTIONS = ("private_info_bound",)
 EXPECTED_SOURCE_DATASETS = {
     "src/statspai/datasets/data/california_prop99.csv",
     "src/statspai/datasets/data/card_1995.csv",
@@ -77,7 +82,7 @@ EXPECTED_ORIGINAL_PARITY_EXTRACTS = {
     "tests/orig_parity/data/05_lee_original.csv",
     "tests/orig_parity/data/06_nhefs_ch12_ipw.csv",
 }
-EXPECTED_R_PARITY_CSV_COUNT = 94  # 88 Track A + 6 Stata option-parity (3 added in 1.40.x)
+EXPECTED_R_PARITY_CSV_COUNT = 96  # 90 Track A + 6 Stata option-parity (modules 90, 91 added in 1.42)
 
 DATA_SOURCE_NOTES = {
     "src/statspai/datasets/data/california_prop99.csv": (
@@ -252,6 +257,7 @@ def _build_payload() -> dict[str, Any]:
     high_risk_path_hits = [
         _arcname(path) for path in scoped_files
         if any(token in _arcname(path).lower() for token in HIGH_RISK_PATH_TOKENS)
+        and not any(stem in path.name for stem in HIGH_RISK_NAME_EXEMPTIONS)
     ]
 
     rows: list[dict[str, Any]] = []

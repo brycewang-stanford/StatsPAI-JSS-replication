@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import pandas as pd
 
 from ._aliases import accepts_aliases
+from ._input_validation import MissingPolicy, checks_input
 from .core._covariates import expands_categorical_covariates as _expands_categorical
 from .core.results import CausalResult
 from .dml.oof import OOFPredictions
@@ -575,6 +576,26 @@ def partial_identification(
 # ---------------------------------------------------------------------------
 
 
+def _data_first(args: Any, kwargs: Any) -> Any:
+    """Accept ``f(df, y=..., endog=..., instruments=...)``.
+
+    The weak-IV confidence sets take ``y`` first and the frame as ``data=``
+    (they also accept arrays), while ``sp.anderson_rubin_test`` and most of
+    the library take the frame first. A leading DataFrame is read as
+    ``data`` so both spellings work; with ``data=`` also given it is an
+    error, as two frames would be.
+    """
+    import pandas as pd
+
+    if args and isinstance(args[0], pd.DataFrame):
+        if kwargs.get("data") is not None:
+            raise TypeError(
+                "a DataFrame was passed both as the first argument and as data="
+            )
+        return args[1:], {**kwargs, "data": args[0]}
+    return args, kwargs
+
+
 def anderson_rubin_ci(*args: Any, **kwargs: Any) -> Any:
     """Anderson-Rubin confidence set — re-export of
     :func:`statspai.iv.weak_iv_ci.anderson_rubin_ci`.
@@ -602,6 +623,7 @@ def anderson_rubin_ci(*args: Any, **kwargs: Any) -> Any:
     """
     from .iv.weak_iv_ci import anderson_rubin_ci as _impl
 
+    args, kwargs = _data_first(args, kwargs)
     return _impl(*args, **kwargs)
 
 
@@ -650,6 +672,7 @@ def conditional_lr_ci(*args: Any, **kwargs: Any) -> Any:
     """
     from .iv.weak_iv_ci import conditional_lr_ci as _impl
 
+    args, kwargs = _data_first(args, kwargs)
     return _impl(*args, **kwargs)
 
 
@@ -913,7 +936,8 @@ def evalue_rr(
     rr_lower, rr_upper
         Optional confidence-interval bounds on the risk ratio scale.
     rare_outcome
-        Passed through to :func:`evalue` for rare-outcome OR→RR correction.
+        Passed through to :func:`evalue` as ``rare=``. It has no effect on
+        a risk ratio (the flag matters only for odds and hazard ratios).
 
     Returns
     -------
@@ -956,7 +980,7 @@ def evalue_rr(
         estimate=float(rr),
         ci=ci,
         measure="RR",
-        rare_outcome=rare_outcome,
+        rare=rare_outcome,
     )
 
 
@@ -1101,7 +1125,74 @@ def policy_tree(
     )
 
 
+# Spellings users reach for (DoubleML / econml / other sp functions) and the
+# option of sp.dml they mean.
+_DML_OPTION_HINTS = {
+    "model_z": "ml_r",
+    "model_r": "ml_r",
+    "ml_z": "ml_r",
+    "ml_l": "ml_g",
+    "model_g": "ml_g",
+    "model_m": "ml_m",
+    "model_t": "ml_m",
+    "cv": "n_folds",
+    "n_splits": "n_folds",
+    "n_reps": "n_rep",
+    "folds": "fold_indices",
+    "smpls": "fold_indices",
+    "z": "instrument",
+    "instruments": "instrument",
+    "clusters": "cluster",
+    "level": "alpha",
+    "trim": "trimming_threshold",
+}
+
+
+def _check_dml_options(kwargs: dict, target: Any) -> None:
+    """``seed=`` is ``random_state=``; an unknown option names the valid ones.
+
+    Options beyond the named parameters of :func:`dml` travel as ``**kwargs``
+    to :func:`statspai.dml.dml`, whose bare ``TypeError`` named neither the
+    option that was meant nor the ones that exist.
+    """
+    import difflib
+    import inspect
+
+    if "seed" in kwargs:
+        seed = kwargs.pop("seed")
+        if "random_state" in kwargs and kwargs["random_state"] != seed:
+            raise MethodIncompatibility(
+                f"dml: conflicting seeds seed={seed!r} vs "
+                f"random_state={kwargs['random_state']!r}. Pass only one.",
+                recovery_hint="Pass only one of seed or random_state.",
+                diagnostics={"function": "dml"},
+            )
+        kwargs["random_state"] = seed
+    valid = [
+        name
+        for name, par in inspect.signature(target).parameters.items()
+        if par.kind is not inspect.Parameter.VAR_KEYWORD
+    ]
+    unknown = [name for name in kwargs if name not in valid]
+    if not unknown:
+        return
+    hints = []
+    for name in unknown:
+        meant = _DML_OPTION_HINTS.get(name)
+        if meant is None:
+            close = difflib.get_close_matches(name, valid, n=1, cutoff=0.6)
+            meant = close[0] if close else None
+        hints.append(f"{name!r} (did you mean {meant!r}?)" if meant else repr(name))
+    options = ", ".join(n for n in valid if n not in ("data", "y"))
+    raise TypeError(
+        f"dml() got an unexpected keyword argument {', '.join(hints)}. "
+        f"Options: {options}, model_y (= ml_g), model_d (= ml_m), "
+        "seed (= random_state)."
+    )
+
+
 @accepts_aliases(_strict=True, controls="covariates", weights="sample_weight")
+@checks_input("dml", outcome=("y",))
 @_expands_categorical("covariates", "X")
 def dml(
     data: pd.DataFrame,
@@ -1118,6 +1209,7 @@ def dml(
     store_oof: bool = False,
     observation_ids: Optional[Sequence[str]] = None,
     design: Optional[Any] = None,
+    missing: MissingPolicy = "drop",
     **kwargs: Any,
 ) -> CausalResult:
     """Double/Debiased Machine Learning — article-facing alias.
@@ -1152,6 +1244,19 @@ def dml(
     predictions are accepted when the explicit partition is equivalent for
     every repeat. ``observation_ids`` and the other two controls are Python-only
     and omitted from callable JSON/MCP schemas.
+
+    Parameters
+    ----------
+    missing : {'drop', 'raise'} or dict, default 'drop'
+        Rows with a missing value in a column the call uses (outcome,
+        regressors, weights, cluster). ``'drop'`` deletes them listwise and
+        reports the count; ``'raise'`` refuses the data with a
+        ``DataInsufficient`` that names each column and its count.
+        A dict sets the rule per role, e.g. ``{'response': 'raise',
+        'predictors': 'drop'}``: ``'response'`` is the outcome,
+        ``'predictors'`` every other column the call uses (weights and
+        cluster included), and a role left out is ``'drop'``.
+    Other parameters: see :func:`statspai.dml.dml`.
 
     Notes
     -----
@@ -1199,6 +1304,8 @@ def dml(
     ...                 model='plr', ml_g='lasso', ml_m='lasso')
     """
     from .dml import dml as _dml
+
+    _check_dml_options(kwargs, _dml)
 
     # Resolve treatment / covariates from either naming convention.
     # Refuse silent loss when both are given with conflicting values —

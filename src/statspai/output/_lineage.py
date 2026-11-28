@@ -50,7 +50,7 @@ import sys
 import uuid
 import warnings
 from dataclasses import asdict, dataclass, field
-from typing import Any, Callable, Dict, List, Mapping, Optional, TypeVar, cast
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, TypeVar, cast
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 
@@ -584,15 +584,24 @@ class _HashAhead:
         return self._value
 
 
-def records_provenance(function: str, *, data_arg: str = "data") -> Callable[[_F], _F]:
+def records_provenance(
+    function: str,
+    *,
+    data_arg: str = "data",
+    record_defaults: Sequence[str] = (),
+) -> Callable[[_F], _F]:
     """Decorator: attach a :class:`Provenance` record to the returned result.
 
     The call is bound to the wrapped signature, so ``params`` are the
     arguments as the function received them; ``data_arg`` is fingerprinted
-    rather than stored. Place it *outside* decorators that rewrite the data
-    (e.g. ``markout_clusters``) so the fingerprint and ``data_shape`` describe
-    the caller's input. Like :func:`attach_provenance` it never raises and
-    never overwrites a record an inner call already set.
+    rather than stored. Parameters named in ``record_defaults`` are recorded
+    with their default value when the call did not pass them -- a sampler's
+    ``seed=None`` default belongs in the record, so the result card can say
+    the draws are not reproducible instead of "seed not recorded". Place it
+    *outside* decorators that rewrite the data (e.g. ``markout_clusters``) so
+    the fingerprint and ``data_shape`` describe the caller's input. Like
+    :func:`attach_provenance` it never raises and never overwrites a record
+    an inner call already set.
     """
     import functools
     import inspect
@@ -625,6 +634,11 @@ def records_provenance(function: str, *, data_arg: str = "data") -> Callable[[_F
                     params.update(value)
                 elif kind is not inspect.Parameter.VAR_POSITIONAL:
                     params[name] = value
+            for name in record_defaults:
+                spec = sig.parameters.get(name)
+                if spec is not None and name not in params:
+                    if spec.default is not inspect.Parameter.empty:
+                        params[name] = spec.default
             return _attach(
                 result,
                 function=function,
@@ -673,16 +687,22 @@ def _referenced_columns(params: Optional[Mapping[str, Any]], columns: Any) -> Li
         if isinstance(name, str) and name in cols and name not in found:
             found.append(name)
 
+    def add_text(value: str) -> None:
+        if value in cols:
+            add(value)
+        elif "~" in value:
+            for token in re.findall(r"[A-Za-z_][A-Za-z0-9_.]*", value):
+                add(token)
+
     for value in (params or {}).values():
         if isinstance(value, str):
-            if value in cols:
-                add(value)
-            elif "~" in value:
-                for token in re.findall(r"[A-Za-z_][A-Za-z0-9_.]*", value):
-                    add(token)
+            add_text(value)
         elif isinstance(value, (list, tuple)):
+            # column lists, and the equation lists of system estimators
+            # (``formulas=["y1 ~ x", "y2 ~ z"]``)
             for item in value:
-                add(item)
+                if isinstance(item, str):
+                    add_text(item)
     return found
 
 
@@ -748,7 +768,11 @@ def _note_listwise_deletion(
             model_info.setdefault("listwise_deletion", info)
     except Exception:
         return
+    from ..core._silence import is_silenced
     from ..exceptions import AssumptionWarning
+
+    if is_silenced("listwise_deletion"):
+        return  # sp.silence(...): recorded in model_info, not warned
 
     name = function.split(".")[-1]
     warnings.warn(
@@ -761,7 +785,7 @@ def _note_listwise_deletion(
                 "variables. Impute with sp.mice to check, or drop the rows "
                 "explicitly to silence this note."
             ),
-            diagnostics=info,
+            diagnostics={"test": "listwise_deletion", **info},
         ),
         stacklevel=3,
     )

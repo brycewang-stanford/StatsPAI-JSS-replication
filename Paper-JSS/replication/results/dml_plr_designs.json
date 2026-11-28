@@ -1,5 +1,5 @@
 {
-  "statspai_version": "1.40.2",
+  "statspai_version": "1.46.7",
   "B": 500,
   "truth": 1.0,
   "folds": 5,
@@ -26,7 +26,7 @@
         "rmse": 0.04848108515857993
       },
       "share_abs_gap_gt_half_default_se": 0.522,
-      "wall_s": 835.0,
+      "wall_s": 287.7,
       "draws": [
         {
           "seed": 0,
@@ -7552,7 +7552,7 @@
         "rmse": 0.04714650064316735
       },
       "share_abs_gap_gt_half_default_se": 0.614,
-      "wall_s": 1720.6,
+      "wall_s": 723.9,
       "draws": [
         {
           "seed": 0,
@@ -15078,7 +15078,7 @@
         "rmse": 0.04704571686502298
       },
       "share_abs_gap_gt_half_default_se": 0.882,
-      "wall_s": 6263.8,
+      "wall_s": 6012.1,
       "draws": [
         {
           "seed": 0,
@@ -22604,7 +22604,7 @@
         "rmse": 0.04583468599908684
       },
       "share_abs_gap_gt_half_default_se": 0.766,
-      "wall_s": 2140.0,
+      "wall_s": 1290.4,
       "draws": [
         {
           "seed": 0,
@@ -30130,7 +30130,7 @@
         "rmse": 0.03575261874697403
       },
       "share_abs_gap_gt_half_default_se": 0.614,
-      "wall_s": 992.5,
+      "wall_s": 740.2,
       "draws": [
         {
           "seed": 0,
@@ -37656,7 +37656,7 @@
         "rmse": 0.048835692881963384
       },
       "share_abs_gap_gt_half_default_se": 0.922,
-      "wall_s": 2000.0,
+      "wall_s": 1497.0,
       "draws": [
         {
           "seed": 0,

@@ -21,6 +21,7 @@ from ..core._call_record import records_call
 from ..core._collinear import drop_collinear
 from ..exceptions import ConvergenceWarning, DataInsufficient, MethodIncompatibility
 from . import _mswitch_core as core
+from ._forecast_common import require_time_order
 
 __all__ = ["mswitch", "MarkovSwitchingResult"]
 
@@ -108,6 +109,11 @@ class MarkovSwitchingResult(ResultProtocolMixin):
     _state: Dict[str, Any] = field(default_factory=dict, repr=False)
 
     _citation_keys = ("hamilton1989new", "kim1994dynamic")
+
+    @property
+    def log_likelihood(self) -> float:
+        """Alias of :attr:`loglik`, the name most StatsPAI results use."""
+        return float(self.loglik)
 
     def summary(self) -> str:
         kind = {"dr": "dynamic regression", "ar": "autoregression"}[self.model]
@@ -407,6 +413,7 @@ def _setup(
         ys = data[y]
     else:
         ys = y if isinstance(y, pd.Series) else pd.Series(np.asarray(y, dtype=float))
+    require_time_order(ys.index, fn="mswitch")
     yv = ys.to_numpy(dtype=float).ravel()
     n_all = len(yv)
     xv, xn = _columns(x, data, n_all, "x")

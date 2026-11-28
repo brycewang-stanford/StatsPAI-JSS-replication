@@ -49,6 +49,7 @@ Correia, S. (2017). "Linear Models with High-Dimensional Fixed Effects."
 from typing import Any, Dict, Optional, Union
 
 from .._aliases import accepts_aliases, accepts_formula_first
+from .._input_validation import MissingPolicy, checks_input
 from ..exceptions import MethodIncompatibility
 from .feols import FEOLSResult
 from .feols import feols as hdfe_feols
@@ -152,6 +153,7 @@ _CLASSICAL_PANEL_METHODS = frozenset(
 
 @accepts_formula_first()
 @accepts_aliases(id="entity")
+@checks_input("panel", outcome=("formula",))
 def panel(
     data: Any = None,
     formula: Optional[str] = None,
@@ -159,6 +161,7 @@ def panel(
     time: Optional[str] = None,
     *,
     method: str = "fe",
+    missing: MissingPolicy = "drop",
     **kwargs: Any,
 ) -> Union[PanelResults, FEOLSResult]:
     """Unified panel-regression dispatcher.
@@ -192,6 +195,15 @@ def panel(
         two-way ``cluster=['a', 'b']``, ``conley_lat/lon/cutoff`` and
         ``wild_reps`` / ``seed``.  HDFE accepts ``cluster`` / ``vce`` /
         ``se_type`` / ``wild`` / ``alpha`` etc.
+    missing : {'drop', 'raise'} or dict, default 'drop'
+        Rows with a missing value in a column the call uses (outcome,
+        regressors, weights, cluster). ``'drop'`` deletes them listwise and
+        reports the count; ``'raise'`` refuses the data with a
+        ``DataInsufficient`` that names each column and its count.
+        A dict sets the rule per role, e.g. ``{'response': 'raise',
+        'predictors': 'drop'}``: ``'response'`` is the outcome,
+        ``'predictors'`` every other column the call uses (weights and
+        cluster included), and a role left out is ``'drop'``.
 
     Returns
     -------

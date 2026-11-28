@@ -2,7 +2,7 @@
   "design": "run_b1000.coverage_sdid: 1 treated, 20 controls, 12 + 6 periods",
   "n_draws": 1000,
   "truth": 3.0,
-  "statspai_version": "1.40.2",
+  "statspai_version": "1.46.7",
   "synthdid_version": "0.0.9",
   "max_abs_diff_estimate": 5.861977570020827e-14,
   "max_rel_diff_estimate": 1.7473879947990728e-14,

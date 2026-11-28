@@ -40,12 +40,16 @@ from _track_a_grades import is_stochastic_screen
 SOURCE = STATSPAI_ROOT / "tests" / "r_parity" / "results" / "parity_table_3way.tex"
 OUTPUT = PAPER_ROOT / "manuscript" / "tables" / "appendix_b_parity.tex"
 
-_HEADER = r"""ID & Method & Worst diff vs \proglang{R} & Worst diff vs \proglang{Stata} & Verdict \\"""
+_HEADER = r"""ID & Method & Estimate vs \proglang{R} & Estimate vs \proglang{Stata} & SE vs \proglang{R}; \proglang{Stata} & Verdict \\"""
 
 _CAPTION = r"""\caption{Every parity module, at \statspai{}~\StatsPAIVersion{}.
 The \code{ID} is the module's two-digit prefix in \code{tests/r\_parity/}.
-The difference columns report the worst observed gap across that module's
-headline rows, point estimates only. ``none'' means no \proglang{Stata}
+The estimate columns report the worst observed gap across that module's
+headline rows. The SE column reports the worst relative gap over every row of
+the module in which both sides report a standard error, against \proglang{R}
+and then against \proglang{Stata}; ``---'' means no such row. An SE gap above
+\(10^{-6}\) in a passing module is registered with its mechanism
+(Section~\ref{sec:adjudication}). ``none'' means no \proglang{Stata}
 reference exists, for a reason recorded in the archive. S marks a stochastic
 screen, one draw per engine.}"""
 
@@ -115,6 +119,33 @@ _METHOD_NAMES = {
 }
 
 
+def _se_gaps() -> dict[str, str]:
+    """Worst relative SE gap per module prefix, as ``R; Stata`` TeX."""
+    sys.path.insert(0, str(STATSPAI_ROOT / "tests" / "r_parity"))
+    import compare  # noqa: WPS433  (the comparator that joins the rows)
+
+    results = STATSPAI_ROOT / "tests" / "r_parity" / "results"
+    out: dict[str, str] = {}
+    for path in sorted(results.glob("*_py.json")):
+        module = path.name[: -len("_py.json")]
+        diffs = compare.collect(module)
+        cells = []
+        for field in ("rel_se", "rel_se_st"):
+            vals = [
+                getattr(d, field) for d in diffs if getattr(d, field) is not None
+            ]
+            cells.append(_gap_tex(max(vals)) if vals else "---")
+        out[module.split("_", 1)[0]] = "; ".join(cells)
+    return out
+
+
+def _gap_tex(value: float) -> str:
+    if value == 0.0:
+        return "0"
+    mantissa, exponent = f"{value:.1e}".split("e")
+    return rf"\({mantissa}\times10^{{{int(exponent)}}}\)"
+
+
 def _method_name(module: str, method: str) -> str:
     prefix = re.search(r"\\code\{(\d+)", module)
     name = _compact_cell(method)
@@ -131,14 +162,20 @@ def _compact_row(row: str) -> str:
         vs_stata = "see text"  # module 76: Stata side exists, default rows differ
     elif "\\emph{" in vs_stata or "\\textit{" in vs_stata:
         vs_stata = "none"
+    prefix = re.search(r"\\code\{(\w+)", module)
+    se = _SE_GAPS.get(prefix.group(1) if prefix else "", "---")
     return (
         f"{module} & {_method_name(module, method)} & {_compact_cell(vs_r)} & "
-        f"{_compact_cell(vs_stata)} & {verdict} \\\\"
+        f"{_compact_cell(vs_stata)} & {se} & {verdict} \\\\"
     )
+
+
+_SE_GAPS: dict[str, str] = {}
 
 
 def _body_rows(text: str) -> list[str]:
     """The data rows of the generated longtable, without its own frame."""
+    _SE_GAPS.update(_se_gaps())
     start = text.index(r"\endlastfoot")
     end = text.index(r"\end{longtable}")
     rows = [
@@ -178,13 +215,14 @@ def render() -> str:
             # L{} is main.tex's ragged-right p-column. Justified p-columns
             # stretch "rel $\le 5\times 10^{-15}$" across the full column
             # width, which reads as five separate tokens.
-            r"\begin{longtable}{@{}L{0.04\linewidth}L{0.44\linewidth}"
-            r"L{0.19\linewidth}L{0.19\linewidth}L{0.07\linewidth}@{}}",
+            r"\begin{longtable}{@{}L{0.035\linewidth}L{0.31\linewidth}"
+            r"L{0.15\linewidth}L{0.15\linewidth}L{0.235\linewidth}"
+            r"L{0.06\linewidth}@{}}",
             r"\toprule",
             _HEADER,
             r"\midrule",
             r"\endfirsthead",
-            r"\multicolumn{5}{c}{\textit{(Table \ref{tab:track-a-parity} continued)}}\\",
+            r"\multicolumn{6}{c}{\textit{(Table \ref{tab:track-a-parity} continued)}}\\",
             r"\toprule",
             _HEADER,
             r"\midrule",
@@ -194,7 +232,7 @@ def render() -> str:
             # \endlastfoot, so it prints once, under the final page of the
             # table, rather than once above the first page.
             r"\midrule",
-            r"\multicolumn{5}{r}{\textit{(continued on the next page)}}\\",
+            r"\multicolumn{6}{r}{\textit{(continued on the next page)}}\\",
             r"\endfoot",
             r"\bottomrule",
             _CAPTION,

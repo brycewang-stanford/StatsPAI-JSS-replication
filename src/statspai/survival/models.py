@@ -8,6 +8,7 @@ Implements:
 - Parametric survival / AFT models (Weibull, exponential, log-normal, log-logistic)
 """
 
+import re
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -34,6 +35,67 @@ def _parse_formula(formula: str) -> Tuple[str, List[str]]:
     y = parts[0].strip()
     x = [v.strip() for v in parts[1].split("+") if v.strip()]
     return y, x
+
+
+_SURV_LHS = re.compile(r"^\s*Surv\s*\(([^()]*)\)\s*$")
+_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
+
+
+def _survival_lhs(
+    formula: str, function: str
+) -> Tuple[str, Optional[str], Optional[str]]:
+    """Read the survival forms of a formula's left-hand side.
+
+    ``'time + event ~ x'`` (the spelling of ``sp.aft`` and
+    ``sp.cox_frailty``), ``'Surv(time, event) ~ x'`` and
+    ``'Surv(start, stop, event) ~ x'`` (R) name the event column, and the
+    entry column, in the formula. Returns the formula with the duration
+    alone on the left, the event column and the entry column (``None``
+    where the formula does not name one). Any other left-hand side is
+    returned unchanged.
+    """
+    if "~" not in formula:
+        return formula, None, None
+    lhs, rhs = formula.split("~", 1)
+    m = _SURV_LHS.match(lhs)
+    if m:
+        names = [v.strip() for v in m.group(1).split(",")]
+    elif "+" in lhs:
+        names = [v.strip() for v in lhs.split("+")]
+    else:
+        return formula, None, None
+    if len(names) not in (2, 3) or not all(_NAME.match(v) for v in names):
+        raise MethodIncompatibility(
+            f"{function}: cannot read the left-hand side {lhs.strip()!r}.",
+            recovery_hint="Write 'time ~ x' with event=, 'time + event ~ x', "
+            "'Surv(time, event) ~ x' or 'Surv(start, stop, event) ~ x', "
+            "with plain column names.",
+            diagnostics={"lhs": lhs.strip()},
+        )
+    if len(names) == 3:
+        if not m:
+            raise MethodIncompatibility(
+                f"{function}: three columns on the left-hand side need the "
+                "Surv(start, stop, event) form.",
+                recovery_hint="Write 'Surv(start, stop, event) ~ x', or "
+                "'stop + event ~ x' with start=.",
+            )
+        start, dur, ev = names
+    else:
+        start = None
+        dur, ev = names
+    return f"{dur} ~{rhs}", ev, start
+
+
+def _agree(given: Optional[str], named: Optional[str], what: str, function: str) -> Any:
+    """The column named in the formula, unless ``what=`` names another."""
+    if named is None or given is None or given == named:
+        return given if named is None else named
+    raise MethodIncompatibility(
+        f"{function}: the formula names {named!r} as the {what} column and "
+        f"{what}={given!r} another.",
+        recovery_hint=f"Name the {what} column once.",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -138,15 +200,82 @@ class CoxResult(EconometricResults):
             raise RuntimeError("Concordance statistic is not available.")
         return float(self._concordance_val)
 
+    # -- summary ------------------------------------------------------------
+    def summary(self, alpha: Optional[float] = None) -> str:
+        """Coefficient table, sample counts and (``hazard_ratio=True``) the
+        hazard ratios ``exp(coef)`` with their confidence limits.
+
+        Parameters
+        ----------
+        alpha : float, optional
+            Significance level of the intervals; the fit-time level by
+            default.
+
+        Returns
+        -------
+        str
+        """
+        from ..core.results import SummaryText
+
+        text = str(super().summary(alpha))
+        level = self.alpha if alpha is None else alpha
+        lines = text.split("\n")
+        n_obs = self.data_info.get("nobs")
+        n_events = self.data_info.get("n_events")
+        counts = []
+        if n_obs is not None:
+            counts.append(f"Observations: {n_obs}")
+        if n_events is not None:
+            counts.append(f"Events: {n_events}")
+        if self._strata is not None:
+            counts.append(f"Strata: {len(np.unique(np.asarray(self._strata)))}")
+        # header ends at the second rule; the coefficient table at the
+        # first blank line after it
+        rules = [i for i, ln in enumerate(lines) if ln and set(ln) == {"="}]
+        if counts and len(rules) >= 2:
+            lines.insert(rules[1], "   ".join(counts))
+        if self.model_info.get("hazard_ratio", True) and len(self.params):
+            ci = self.conf_int(level)
+            hr = pd.DataFrame(
+                {
+                    "Haz. Ratio": np.exp(self.params),
+                    f"[{level / 2:.3f}": np.exp(ci.iloc[:, 0]),
+                    f"{1 - level / 2:.3f}]": np.exp(ci.iloc[:, 1]),
+                }
+            )
+            start = (rules[1] + 2) if len(rules) >= 2 else 0
+            blank = next(
+                (i for i in range(start, len(lines)) if lines[i] == ""), len(lines)
+            )
+            block = ["", "Hazard ratios, exp(coef):"]
+            block += hr.to_string(float_format="%.4f").split("\n")
+            lines[blank:blank] = block
+        return SummaryText("\n".join(lines))
+
     # -- baseline hazard ----------------------------------------------------
     def baseline_hazard(self) -> pd.DataFrame:
         """
-        Baseline cumulative hazard (Breslow estimator).
+        Baseline cumulative hazard at ``x = 0``, under the tie rule of the fit.
+
+        ``ties='breslow'`` gives the Breslow estimator, ``ties='efron'``
+        the Efron one, in which the tied deaths of an event time leave the
+        risk set one at a time. These are R
+        ``survival::basehaz(fit, centered = FALSE)`` and Stata
+        ``predict, basechazard`` for the same tie rule; the two estimators
+        coincide when no two deaths share a time.
+
+        .. versionchanged:: 1.44
+           An Efron fit used to report the Breslow estimator evaluated at
+           the Efron coefficients, which is neither package's number when
+           deaths are tied. A stratified fit now labels its curves with a
+           ``strata`` column.
 
         Returns
         -------
         pd.DataFrame
-            Columns ``time``, ``baseline_cumhaz``, ``baseline_survival``.
+            Columns ``time``, ``baseline_cumhaz``, ``baseline_survival``,
+            preceded by ``strata`` for a stratified fit (one curve per
+            stratum, each starting from its own ``time = 0`` row).
         """
         if self._baseline_hazard_df is None:
             raise RuntimeError("Baseline hazard is not available.")
@@ -233,6 +362,17 @@ class CoxResult(EconometricResults):
         ----------
         [@grambsch1994proportional]
         """
+        if self.model_info.get("tvc") is not None:
+            # R cox.zph refuses tt() terms for the same reason: the model
+            # already has coefficients that vary with time, and its rows
+            # are the split episodes, not the observations.
+            raise MethodIncompatibility(
+                "ph_test: this fit has time-varying coefficients (tvc=); the "
+                "Grambsch-Therneau test is defined for the proportional model.",
+                recovery_hint="Test the tvc coefficients themselves (their "
+                "z statistics test proportionality against g(t)), or refit "
+                "without tvc= and call ph_test().",
+            )
         if self.model_info.get("survey_design") is not None:
             raise MethodIncompatibility(
                 "ph_test: this fit used design= (a complex survey design); "
@@ -240,6 +380,15 @@ class CoxResult(EconometricResults):
                 "would ignore the strata and PSUs.",
                 recovery_hint="Refit with weights=<design weight column> for "
                 "a weighted (non-design) proportional-hazards test.",
+            )
+        if str(self.model_info.get("ties", "efron")).lower() == "exact":
+            raise MethodIncompatibility(
+                "ph_test: not available after ties='exact'. The test is built "
+                "from Schoenfeld residuals, which the exact partial "
+                "likelihood does not define (R residuals(type='schoenfeld') "
+                "refuses the fit as well).",
+                recovery_hint="Refit with ties='efron' to test proportional "
+                "hazards; the two fits estimate the same model.",
             )
         w_arr = getattr(self, "_weights", None)
         start_arr = getattr(self, "_start", None)
@@ -396,7 +545,20 @@ class CoxResult(EconometricResults):
         if bh is None:
             raise RuntimeError("Baseline hazard is not available for plotting.")
 
-        if kind == "survival":
+        if "strata" in bh.columns and kind in ("survival", "hazard"):
+            col = "baseline_survival" if kind == "survival" else "baseline_cumhaz"
+            for lev, part in bh.groupby("strata", sort=False):
+                ax.step(part["time"], part[col], where="post", label=str(lev), **kwargs)
+            ax.set_xlabel("Time")
+            if kind == "survival":
+                ax.set_ylabel("Baseline survival probability")
+                ax.set_title("Cox baseline survival curve")
+                ax.set_ylim(0, 1.05)
+            else:
+                ax.set_ylabel("Cumulative hazard")
+                ax.set_title("Cox baseline cumulative hazard")
+            ax.legend(title="strata")
+        elif kind == "survival":
             ax.step(bh["time"], bh["baseline_survival"], where="post", **kwargs)
             ax.set_xlabel("Time")
             ax.set_ylabel("Baseline survival probability")
@@ -477,9 +639,17 @@ class KMResult(ResultProtocolMixin):
     True
     """
 
-    def __init__(self, tables: Dict[str, pd.DataFrame], alpha: float = 0.05):
+    def __init__(
+        self,
+        tables: Dict[str, pd.DataFrame],
+        alpha: float = 0.05,
+        conf_type: Optional[str] = None,
+        delayed_entry: bool = False,
+    ):
         self._tables = tables  # group_name -> DataFrame
         self._alpha = alpha
+        self._conf_type = conf_type
+        self._delayed_entry = delayed_entry
 
     @property
     def survival_table(self) -> pd.DataFrame:
@@ -495,7 +665,13 @@ class KMResult(ResultProtocolMixin):
 
     @property
     def median_survival(self) -> Union[float, Dict[str, float]]:
-        """Median survival time (scalar or dict by group)."""
+        """Median survival time (scalar or dict by group).
+
+        The first time at which ``S(t) <= 0.5``, as Stata ``stci`` reports
+        it. When ``S(t)`` equals 0.5 exactly on a step, R ``survfit``
+        reports the midpoint between that time and the next event time
+        instead (deaths at 1, 2, 3, 4: Stata 2, R 2.5).
+        """
         result = {}
         for g, df in self._tables.items():
             below = df.loc[df["survival"] <= 0.5]
@@ -504,6 +680,79 @@ class KMResult(ResultProtocolMixin):
             return list(result.values())[0]
         return result
 
+    def quantiles(self, probs: Any = (0.25, 0.5, 0.75)) -> pd.DataFrame:
+        """Quantiles of the survival time with confidence limits.
+
+        The ``p`` quantile is the first time at which ``S(t) <= 1 - p``
+        (``p = 0.5`` is :attr:`median_survival`). Its confidence limits are
+        the same quantile of the two confidence bands of the curve
+        (Brookmeyer and Crowley 1982): the lower limit is the first time
+        the lower band reaches ``1 - p``, the upper limit the first time
+        the upper band does, and a limit is missing when its band never
+        gets there. They therefore follow the ``conf_type`` and ``alpha``
+        of the fit. These are the limits R ``quantile(survfit)`` /
+        ``print(survfit)`` report (``0.95LCL``, ``0.95UCL``); when ``S(t)``
+        equals ``1 - p`` exactly on a step, R reports the midpoint of that
+        step for the estimate where this method (as Stata ``stci``) reports
+        its left end.
+
+        Parameters
+        ----------
+        probs : float or sequence of float
+            Probabilities in (0, 1): the fraction that has failed.
+
+        Returns
+        -------
+        pd.DataFrame
+            Columns ``prob``, ``time``, ``ci_lower``, ``ci_upper``,
+            preceded by ``group`` when the fit has groups.
+
+        Examples
+        --------
+        >>> import statspai as sp
+        >>> import numpy as np, pandas as pd
+        >>> rng = np.random.default_rng(0)
+        >>> df = pd.DataFrame({"time": rng.exponential(10, 200).round(1) + 0.1,
+        ...                    "status": (rng.random(200) < 0.8).astype(int)})
+        >>> km = sp.kaplan_meier(data=df, duration="time", event="status",
+        ...                      conf_type="log")
+        >>> q = km.quantiles(0.5)
+        >>> bool(q["ci_lower"].iloc[0] <= q["time"].iloc[0] <= q["ci_upper"].iloc[0])
+        True
+        """
+        p_arr = np.atleast_1d(np.asarray(probs, dtype=float))
+        if (
+            p_arr.size == 0
+            or np.any(~np.isfinite(p_arr))
+            or np.any((p_arr <= 0) | (p_arr >= 1))
+        ):
+            raise MethodIncompatibility(
+                f"quantiles: probs must lie strictly between 0 and 1, got {probs!r}",
+                recovery_hint="Pass e.g. probs=(0.25, 0.5, 0.75).",
+                diagnostics={"probs": [float(v) for v in p_arr]},
+            )
+
+        def _first(df: pd.DataFrame, col: str, level: float) -> float:
+            hit = np.flatnonzero(df[col].to_numpy(dtype=float) <= level)
+            return float(df["time"].iloc[hit[0]]) if len(hit) else float("nan")
+
+        rows = []
+        for g, df in self._tables.items():
+            for p in p_arr:
+                level = 1.0 - float(p)
+                row = {
+                    "group": g,
+                    "prob": float(p),
+                    "time": _first(df, "survival", level),
+                    "ci_lower": _first(df, "ci_lower", level),
+                    "ci_upper": _first(df, "ci_upper", level),
+                }
+                rows.append(row)
+        out = pd.DataFrame(rows)
+        if len(self._tables) == 1:
+            out = out.drop(columns="group")
+        return out
+
     # -- summary -----------------------------------------------------------
     def summary(self) -> str:
         """Formatted summary of the Kaplan-Meier analysis."""
@@ -511,24 +760,42 @@ class KMResult(ResultProtocolMixin):
         out.append("=" * 72)
         out.append("Kaplan-Meier Survival Estimates")
         out.append("=" * 72)
+        level = 100 * (1 - self._alpha)
+        med_ci = self.quantiles(0.5)
+        if "group" in med_ci.columns:
+            med_ci = med_ci.set_index("group")
+        else:
+            med_ci.index = list(self._tables.keys())
+
+        def _fmt(v: float) -> str:
+            return "not reached" if np.isnan(v) else f"{v:.4f}"
+
         for g, df in self._tables.items():
-            n = int(df["n_risk"].iloc[0]) if len(df) > 0 else 0
-            n_events = int(df["n_event"].sum())
-            med_val = self.median_survival
-            if isinstance(med_val, dict):
-                med = med_val.get(g, np.nan)
-            else:
-                med = med_val
+            n = df["n_risk"].iloc[0] if len(df) > 0 else 0
+            n_events = df["n_event"].sum()
+            # the table lists event times only, so the censored count is
+            # what is left of the initial risk set (not defined with
+            # delayed entry, where rows join the risk set later)
+            n_censor = np.nan if self._delayed_entry else float(n - n_events)
+            med = float(med_ci.loc[g, "time"])
             label = f"Group: {g}" if len(self._tables) > 1 else "Overall"
             out.append(f"\n{label}")
-            out.append(f"  N at risk (start): {n}")
-            out.append(f"  Number of events : {n_events}")
-            out.append(
-                f"  Median survival  : {med:.4f}"
-                if not np.isnan(med)
-                else "  Median survival  : not reached"
-            )
-        out.append("\n" + "=" * 72)
+            out.append(f"  N at risk (start): {n:g}")
+            out.append(f"  Number of events : {n_events:g}")
+            if not np.isnan(n_censor):
+                out.append(f"  Number censored  : {n_censor:g}")
+            out.append(f"  Median survival  : {_fmt(med)}")
+            lo_txt = _fmt(float(med_ci.loc[g, "ci_lower"]))
+            hi_txt = _fmt(float(med_ci.loc[g, "ci_upper"]))
+            out.append(f"    {level:g}% CI         : [{lo_txt}, {hi_txt}]")
+        out.append("")
+        ct = self._conf_type if self._conf_type is not None else "as fitted"
+        out.append(
+            f"Confidence intervals: {level:g}%, {ct} scale; the limits of the "
+            "median are where"
+        )
+        out.append("the confidence bands of S(t) cross 0.5 (Brookmeyer-Crowley).")
+        out.append("=" * 72)
         return "\n".join(out)
 
     # -- plot ---------------------------------------------------------------
@@ -858,7 +1125,9 @@ def kaplan_meier(
         for g_val, gdf in data.groupby(group):
             tables[str(g_val)] = _table(gdf)
 
-    _result = KMResult(tables, alpha=alpha)
+    _result = KMResult(
+        tables, alpha=alpha, conf_type=conf_type, delayed_entry=start is not None
+    )
     try:
         from ..output._lineage import attach_provenance as _attach_prov
 
@@ -894,6 +1163,8 @@ def logrank_test(
     duration: str,
     event: str,
     group: str,
+    rho: float = 0.0,
+    strata: Optional[str] = None,
 ) -> dict:
     """
     Log-rank test for equality of survival distributions across groups.
@@ -903,12 +1174,27 @@ def logrank_test(
     data : pd.DataFrame
     duration, event, group : str
         Column names.
+    rho : float, default 0.0
+        Power of the Harrington-Fleming ``G-rho`` weight ``S(t-)^rho``,
+        with ``S`` the Kaplan-Meier estimate of the pooled sample (of the
+        stratum) just before each event time. ``0`` is the log-rank
+        (Mantel-Haenszel) test; ``1`` is the Peto-Peto modification of the
+        Gehan-Wilcoxon test, which gives more weight to early differences.
+        R ``survival::survdiff(rho=)``.
+    strata : str, optional
+        Column of strata. The observed and expected counts and the
+        variance are computed within each stratum and summed (the
+        stratified log-rank test; R ``survdiff(... + strata(s))``, Stata
+        ``sts test, strata(s)``).
 
     Returns
     -------
     dict
         Keys: ``test_statistic``, ``p_value``, ``df``, ``n_groups``,
-        ``expected_events`` (per group), ``observed_events`` (per group).
+        ``expected_events`` (per group), ``observed_events`` (per group),
+        ``rho`` and, for a stratified test, ``n_strata``. With
+        ``rho != 0`` the observed and expected counts are the weighted
+        ones, as ``survdiff`` prints them.
 
     Examples
     --------
@@ -925,72 +1211,109 @@ def logrank_test(
     ...                       group="treatment")
     >>> bool("p_value" in res and "test_statistic" in res)
     True
+    >>> peto = sp.logrank_test(data=df, duration="time", event="status",
+    ...                        group="treatment", rho=1)
+    >>> peto["rho"]
+    1.0
 
     References
     ----------
     mantel1959statistical
     """
-    data = data.dropna(subset=[duration, event, group])
+    cols = [duration, event, group] + ([strata] if strata is not None else [])
+    data = data.dropna(subset=cols)
     from ._validate import check_duration_event
 
     check_duration_event(data[duration], data[event], "logrank_test")
+    try:
+        rho = float(rho)
+    except (TypeError, ValueError):
+        rho = float("nan")
+    if not np.isfinite(rho):
+        raise MethodIncompatibility(
+            "logrank_test: rho must be a finite number.",
+            recovery_hint="Use rho=0 (log-rank) or rho=1 (Peto-Peto).",
+        )
     groups = data[group].unique()
     K = len(groups)
     if K < 2:
         raise ValueError("Need at least 2 groups for the log-rank test.")
 
-    T = data[duration].values
-    E = data[event].values.astype(float)
-    G = data[group].values
-
-    # Counts by (distinct time, group); the number at risk is everyone not
-    # yet counted out, a running total down the time axis.
-    times, t_idx = np.unique(T, return_inverse=True)
-    g_idx = pd.Series(G).map({g: k for k, g in enumerate(groups)}).to_numpy()
-    n_t = len(times)
-    flat = t_idx * K + g_idx
-    count = np.bincount(flat, minlength=n_t * K).reshape(n_t, K).astype(float)
-    dead = np.bincount(flat, weights=(E == 1), minlength=n_t * K).reshape(n_t, K)
-    risk = count[::-1].cumsum(axis=0)[::-1]
-    d_tot = dead.sum(axis=1)
-    keep = d_tot > 0
-    risk, dead, d_tot = risk[keep], dead[keep], d_tot[keep]
-    n_tot = risk.sum(axis=1)
-
-    obs_k = dead.sum(axis=0)
-    exp_k = (risk * (d_tot / n_tot)[:, None]).sum(axis=0)
-    observed = {g: float(obs_k[k]) for k, g in enumerate(groups)}
-    expected = {g: float(exp_k[k]) for k, g in enumerate(groups)}
-
-    # Variance (hypergeometric); a risk set of one contributes nothing
-    with np.errstate(divide="ignore", invalid="ignore"):
-        factor = np.where(
-            n_tot > 1, d_tot * (n_tot - d_tot) / (n_tot**2 * (n_tot - 1)), 0.0
-        )
-    r = risk[:, : K - 1]
-    var_mat = (
-        np.diag((r * (factor * n_tot)[:, None]).sum(axis=0))
-        - (r * factor[:, None]).T @ r
+    T_all = data[duration].values
+    E_all = data[event].values.astype(float)
+    g_all = (
+        pd.Series(data[group].values)
+        .map({g: k for k, g in enumerate(groups)})
+        .to_numpy()
     )
+    if strata is None:
+        s_codes = np.zeros(len(data), dtype=np.int64)
+    else:
+        s_codes = pd.factorize(data[strata].values, sort=True)[0]
+
+    obs_k = np.zeros(K)
+    exp_k = np.zeros(K)
+    var_mat = np.zeros((K - 1, K - 1))
+    for sc in np.unique(s_codes):
+        in_s = s_codes == sc
+        T, E, g_idx = T_all[in_s], E_all[in_s], g_all[in_s]
+        # Counts by (distinct time, group); the number at risk is everyone
+        # not yet counted out, a running total down the time axis.
+        times, t_idx = np.unique(T, return_inverse=True)
+        n_t = len(times)
+        flat = t_idx * K + g_idx
+        count = np.bincount(flat, minlength=n_t * K).reshape(n_t, K).astype(float)
+        dead = np.bincount(flat, weights=(E == 1), minlength=n_t * K).reshape(n_t, K)
+        risk = count[::-1].cumsum(axis=0)[::-1]
+        d_tot = dead.sum(axis=1)
+        keep = d_tot > 0
+        risk, dead, d_tot = risk[keep], dead[keep], d_tot[keep]
+        n_tot = risk.sum(axis=1)
+        wt: np.ndarray
+        if rho == 0.0:
+            wt = np.ones(len(d_tot))
+        else:
+            # left-continuous pooled Kaplan-Meier: S(t-) at each event time
+            surv = np.cumprod(1.0 - d_tot / n_tot)
+            wt = np.concatenate([[1.0], surv[:-1]]) ** rho
+
+        obs_k += (dead * wt[:, None]).sum(axis=0)
+        exp_k += (risk * (wt * d_tot / n_tot)[:, None]).sum(axis=0)
+
+        # Variance (hypergeometric); a risk set of one contributes nothing
+        with np.errstate(divide="ignore", invalid="ignore"):
+            factor = np.where(
+                n_tot > 1, d_tot * (n_tot - d_tot) / (n_tot**2 * (n_tot - 1)), 0.0
+            )
+        factor = factor * wt**2
+        r = risk[:, : K - 1]
+        var_mat += (
+            np.diag((r * (factor * n_tot)[:, None]).sum(axis=0))
+            - (r * factor[:, None]).T @ r
+        )
 
     # Test statistic
-    O_E = np.array([observed[groups[i]] - expected[groups[i]] for i in range(K - 1)])
+    O_E = (obs_k - exp_k)[: K - 1]
     try:
         chi2 = float(O_E @ np.linalg.solve(var_mat, O_E))
     except np.linalg.LinAlgError:
         chi2 = float(O_E @ np.linalg.lstsq(var_mat, O_E, rcond=None)[0])
 
     df = K - 1
-    p_value = stats.chi2.sf(chi2, df=df)
+    p_value = float(stats.chi2.sf(chi2, df=df))
 
-    return {
+    out = {
         "test_statistic": chi2,
         "p_value": p_value,
         "df": df,
         "n_groups": K,
-        "observed_events": {str(g): float(observed[g]) for g in groups},
-        "expected_events": {str(g): float(expected[g]) for g in groups},
+        "observed_events": {str(g): float(obs_k[k]) for k, g in enumerate(groups)},
+        "expected_events": {str(g): float(exp_k[k]) for k, g in enumerate(groups)},
+        "rho": rho,
     }
+    if strata is not None:
+        out["n_strata"] = int(len(np.unique(s_codes)))
+    return out
 
 
 # ===================================================================
@@ -1064,9 +1387,16 @@ def _breslow_baseline_hazard(
     strata_arr: Optional[np.ndarray] = None,
     _kernel: Optional[CoxKernel] = None,
 ) -> pd.DataFrame:
-    """Breslow estimator of baseline cumulative hazard."""
+    """Baseline cumulative hazard under the tie rule of the kernel.
+
+    Breslow increments for a Breslow fit, Efron increments for an Efron
+    fit (R ``basehaz(centered = FALSE)``, Stata ``predict, basechazard``).
+    A stratified fit has one curve per stratum: the table then carries a
+    ``strata`` column and each stratum starts from its own ``time = 0``
+    row.
+    """
     kern = _kernel if _kernel is not None else CoxKernel(X, T, E, strata_arr)
-    code, time, inc = kern.breslow_increments(beta)
+    code, time, inc = kern.baseline_increments(beta)
     # cumulate within stratum: the running total less its value at the
     # start of the stratum
     total = np.cumsum(inc)
@@ -1074,13 +1404,30 @@ def _breslow_baseline_hazard(
     first[1:] = code[1:] != code[:-1]
     offset = np.where(first, total - inc, 0.0)
     cumhaz = total - np.maximum.accumulate(offset)
-    return pd.DataFrame(
-        {
-            "time": np.concatenate([[0.0], time]),
-            "baseline_cumhaz": np.concatenate([[0.0], cumhaz]),
-            "baseline_survival": np.concatenate([[1.0], np.exp(-cumhaz)]),
-        }
-    )
+    if strata_arr is None:
+        return pd.DataFrame(
+            {
+                "time": np.concatenate([[0.0], time]),
+                "baseline_cumhaz": np.concatenate([[0.0], cumhaz]),
+                "baseline_survival": np.concatenate([[1.0], np.exp(-cumhaz)]),
+            }
+        )
+    # the kernel factorises the strata in sorted order
+    levels = pd.factorize(np.asarray(strata_arr), sort=True)[1]
+    parts = []
+    for c in np.unique(code):
+        keep = code == c
+        parts.append(
+            pd.DataFrame(
+                {
+                    "strata": levels[int(c)],
+                    "time": np.concatenate([[0.0], time[keep]]),
+                    "baseline_cumhaz": np.concatenate([[0.0], cumhaz[keep]]),
+                    "baseline_survival": np.concatenate([[1.0], np.exp(-cumhaz[keep])]),
+                }
+            )
+        )
+    return pd.concat(parts, ignore_index=True)
 
 
 def _concordance_index(
@@ -1179,6 +1526,8 @@ def cox(
     ssc: Optional[str] = None,
     weights_as: Optional[str] = None,
     design: Optional[Any] = None,
+    tvc: Optional[Union[str, List[str]]] = None,
+    texp: Optional[Any] = None,
 ) -> CoxResult:
     """
     Cox Proportional Hazards model via partial likelihood.
@@ -1187,7 +1536,11 @@ def cox(
     ----------
     formula : str, optional
         Formula of the form ``'duration ~ x1 + x2'``.  If given,
-        ``duration`` is inferred from the LHS.
+        ``duration`` is inferred from the LHS.  The left-hand side can
+        also name the event, ``'duration + event ~ x1 + x2'`` (as in
+        :func:`sp.aft` and :func:`sp.cox_frailty`) or R's
+        ``'Surv(duration, event) ~ x1 + x2'``, and the entry time,
+        ``'Surv(start, stop, event) ~ x1 + x2'``.
     data : pd.DataFrame
         Input data.
     duration : str, optional
@@ -1197,11 +1550,24 @@ def cox(
     x : list of str, optional
         Covariate column names (overrides formula RHS).
     ties : str, default ``'efron'``
-        Tie-handling method: ``'efron'`` or ``'breslow'``.
+        Tie-handling method: ``'efron'``, ``'breslow'`` or ``'exact'``.
+        ``'exact'`` maximises the exact partial likelihood, the
+        conditional probability that the subjects who failed at a tied
+        time are the ones that failed (R ``coxph(ties = "exact")``, Stata
+        ``stcox, exactp``). It is the rule to use when time is recorded
+        coarsely and many failures share a time; Efron and Breslow
+        approximate it and all three coincide without ties. It accepts
+        ``strata=`` and ``start=`` and is refused with ``weights=``,
+        ``robust=``, ``cluster=``, ``design=`` and ``tvc=``; ``ph_test()`` is not
+        available after it, and the baseline hazard uses Breslow
+        increments at the exact estimates (R ``basehaz``).
     strata : str, optional
         Column name for stratification variable.
     robust : str, default ``'nonrobust'``
-        ``'hc0'`` for sandwich SE.
+        ``'hc0'`` (or ``'robust'`` / ``True``) for the sandwich SE of R
+        ``coxph(robust = TRUE)``; with ``ssc='stata'`` it carries Stata's
+        ``N/(N-1)``. Other values raise (``'cluster'`` only together with
+        ``cluster=``).
     cluster : str, optional
         Column name for cluster-robust SE.
     hazard_ratio : bool, default True
@@ -1254,6 +1620,21 @@ def cox(
         too: the estimator is refitted with every replicate's weights
         and the replicate variance replaces the linearisation (R
         ``svrepdesign`` / Stata ``svy brr`` / ``svy jackknife``).
+    tvc : str or list of str, optional
+        Covariates whose log hazard ratio varies with time, as Stata
+        ``stcox, tvc(varlist)``: each adds the regressor ``z * g(t)``,
+        reported as ``tvc:z`` (Stata's ``tvc`` equation; the other
+        coefficients keep their names). A ``tvc`` variable need not be among
+        ``x``. Estimated exactly by splitting every row at the failure times
+        of its stratum and fitting the counting-process likelihood, as
+        ``stcox`` and R ``coxph(tt=)`` do; the robust variance treats each
+        input row as the unit. ``ph_test()`` is refused on such fits.
+    texp : str or callable, optional
+        The function ``g`` of analysis time multiplying the ``tvc``
+        covariates, Stata ``texp()``; default ``'_t'``. A string is a Stata
+        expression in ``_t`` (``'ln(_t)'``, ``'_t^2'``, ``'_t > 5'``,
+        ``'min(_t, 10)'``); a callable maps an array of times to an array.
+        It must be finite at every failure time.
 
     Returns
     -------
@@ -1289,6 +1670,18 @@ def cox(
     >>> bool(isinstance(res.summary(), str))
     True
     """
+    if texp is not None and tvc is None:
+        raise MethodIncompatibility(
+            "sp.cox: texp= requires tvc= (Stata: texp() only with tvc()).",
+            recovery_hint="Pass tvc=<covariates> together with texp=, or drop texp=.",
+        )
+    if tvc is not None and design is not None:
+        raise MethodIncompatibility(
+            "sp.cox: tvc= cannot be combined with design=.",
+            recovery_hint="Fit the time-varying coefficients with weights=<design "
+            "weight> and cluster=<PSU> instead, or split the data with start= and "
+            "build the z*g(t) column yourself.",
+        )
     if design is not None and getattr(design, "is_replicate_design", False):
         _args = dict(locals())
         from ..survey._replicate_refit import replicate_refit
@@ -1309,8 +1702,17 @@ def cox(
 
     # ---- Parse inputs -------------------------------------------------
     if formula is not None:
+        formula, _ev, _st = _survival_lhs(formula, "cox")
+        event = _agree(event, _ev, "event", "cox")
+        start = _agree(start, _st, "start", "cox")
         dur_name, x_names = _parse_formula(formula)
-        if x is None and any(name not in data for name in x_names):
+        from ..core.utils import label_columns
+
+        # a text / category covariate is a factor (C(name)); it used to be
+        # cast to float and fitted as one number
+        if x is None and (
+            any(name not in data for name in x_names) or label_columns(data, x_names)
+        ):
             # C(site), a*b, I(x^2): built as columns, the way sp.regress
             # and sp.qreg read the same right-hand side
             from ..core.utils import formula_to_columns
@@ -1321,8 +1723,18 @@ def cox(
         if x is None:
             x = x_names
     if duration is None or event is None or x is None:
-        raise ValueError("Provide (formula + event) or (duration, event, x).")
+        raise MethodIncompatibility(
+            "cox: the duration, the event indicator and the covariates are "
+            "all needed.",
+            recovery_hint="Pass formula='time ~ x1 + x2' with event='status', "
+            "or name the event in the formula ('time + status ~ x1 + x2', "
+            "'Surv(time, status) ~ x1 + x2'), or pass duration=, event= and "
+            "x=.",
+        )
 
+    from ..core.utils import refuse_label_columns
+
+    refuse_label_columns(data, list(x), function="cox")
     cols_needed = [duration, event] + x
     if strata is not None:
         cols_needed.append(strata)
@@ -1332,6 +1744,12 @@ def cox(
         cols_needed.append(weights)
     if start is not None:
         cols_needed.append(start)
+    tvc_cols: Optional[List[str]] = None
+    if tvc is not None:
+        from ._cox_tvc import resolve_tvc
+
+        tvc_cols = resolve_tvc(tvc, data)
+        cols_needed += [c for c in tvc_cols if c not in cols_needed]
     from ._validate import check_duration_event, warn_missing_weights
 
     warn_missing_weights(data, weights, "sp.cox")
@@ -1348,6 +1766,25 @@ def cox(
         entry="sp.cox",
     )
     ssc = resolve_cox_ssc(ssc)
+    if robust is True:
+        robust = "hc0"  # R coxph(robust = TRUE)
+    elif robust is False:
+        robust = "nonrobust"
+    if robust is not None and not (
+        str(robust).lower() in ("nonrobust", "hc0", "robust")
+        or (str(robust).lower() == "cluster" and cluster is not None)
+    ):
+        # Until 1.40.2 any other value ('hc1', 'HC3', 'cluster' without
+        # cluster=) silently gave the model-based variance.
+        raise MethodIncompatibility(
+            f"sp.cox: robust={robust!r} is not available.",
+            recovery_hint=(
+                "Use robust='hc0' (R coxph(robust=TRUE)); add ssc='stata' for "
+                "Stata's stcox, vce(robust) (the HC1-type N/(N-1)); pass "
+                "cluster=<column> for the clustered variance."
+            ),
+            diagnostics={"robust": robust},
+        )
     if weights_as == "sampling" and cluster is None and robust in ("nonrobust", None):
         robust = "hc0"
 
@@ -1378,25 +1815,64 @@ def cox(
     strata_arr = data[strata].values if strata else None
     cluster_arr = data[cluster].values if cluster else None
 
+    n_input = n
+    tvc_origin: Optional[np.ndarray] = None
+    texp_label: Optional[str] = None
+    if tvc_cols is not None:
+        from ._cox_tvc import resolve_texp, split_at_failures, tvc_labels
+
+        g_fun, texp_label = resolve_texp(texp)
+        split = split_at_failures(T, E, start_arr, strata_arr, g_fun, texp_label)
+        tvc_origin = split.origin
+        Z = data[tvc_cols].values.astype(float)[tvc_origin] * split.g[:, None]
+        X = np.column_stack([X[tvc_origin], Z])
+        x = list(x) + tvc_labels(tvc_cols)
+        T, E, start_arr = split.stop, split.event, split.start
+        if w_arr is not None:
+            w_arr = w_arr[tvc_origin]
+        if strata_arr is not None:
+            strata_arr = strata_arr[tvc_origin]
+        if cluster_arr is not None:
+            cluster_arr = cluster_arr[tvc_origin]
+        n, p = X.shape
+
     # ---- Optimization (Newton-Raphson) --------------------------------
     beta0 = np.zeros(p)
 
-    if ties not in ("efron", "breslow"):
-        raise ValueError(f"ties must be 'efron' or 'breslow', got {ties!r}")
+    if ties not in ("efron", "breslow", "exact"):
+        raise ValueError(f"ties must be 'efron', 'breslow' or 'exact', got {ties!r}")
 
-    breslow = ties == "breslow"
+    # After an exact fit the per-subject quantities use Breslow increments
+    # (R basehaz does the same).
+    breslow = ties in ("breslow", "exact")
 
     # The risk sets are sorted once and shared by every evaluation below.
     kern = CoxKernel(
         X, T, E, strata_arr, breslow=breslow, weights=w_arr, start=start_arr
     )
-    neg_logpl = kern.neg_loglik
+    # ``fit_kern`` is the likelihood that is maximised. With ties='exact' it
+    # is the exact partial likelihood; ``kern`` (Breslow increments) then
+    # only serves the quantities that are defined per subject at the
+    # estimate (baseline hazard, Schoenfeld residuals).
+    fit_kern: Any = kern
+    if ties == "exact":
+        from ._cox_exact import ExactCoxKernel, check_exact_options
+
+        check_exact_options(
+            weights=weights,
+            robust=robust,
+            cluster=cluster,
+            design=design,
+            tvc=tvc_cols,
+        )
+        fit_kern = ExactCoxKernel(X, T, E, strata_arr, start=start_arr)
+    neg_logpl = fit_kern.neg_loglik
 
     # Newton-Raphson with fallback to L-BFGS-B
     beta = beta0.copy()
     converged = False
     for iteration in range(50):
-        score, hessian = kern.score_hessian(beta)
+        score, hessian = fit_kern.score_hessian(beta)
         neg_H = -hessian
         # Check if Hessian is positive definite
         try:
@@ -1410,27 +1886,76 @@ def cox(
         except np.linalg.LinAlgError:
             step = np.linalg.lstsq(neg_H, score, rcond=None)[0]
 
-        # Step-halving line search
+        # Converged when the Newton step itself is below 1e-9; that step is
+        # not taken, which is where R coxph stops too (the R parity of the
+        # weighted / counting-process fits is to ~1e-15 on this rule).
+        if np.max(np.abs(step)) < 1e-9:
+            converged = True
+            break
+
+        # Step-halving line search. A larger step may still leave the
+        # likelihood flat to rounding: near the optimum a Newton step of
+        # 1e-7 changes it by ~1e-12. Requiring a decrease of 1e-10 used to
+        # exhaust the search on such a step, and the 2^-20-damped step then
+        # passed the convergence test, so the fit stopped one Newton step
+        # short (up to ~1e-6 on the coefficients, depending on where the
+        # iterates fell).
         step_size = 1.0
         current_nll = neg_logpl(beta)
+        slack = 1e-12 * max(1.0, abs(current_nll))
         for _ in range(20):
             candidate = beta + step_size * step
-            if neg_logpl(candidate) < current_nll - 1e-10:
+            if neg_logpl(candidate) <= current_nll + slack:
                 break
             step_size *= 0.5
         beta = beta + step_size * step
-
-        if np.max(np.abs(step_size * step)) < 1e-9:
-            converged = True
-            break
 
     if not converged:
         # Fallback to scipy optimizer
         result = optimize.minimize(neg_logpl, beta, method="L-BFGS-B")
         beta = result.x
 
+    # Monotone partial likelihood: a covariate that separates the failures
+    # (the Cox analogue of separation in logit) sends its coefficient to
+    # +/- infinity while the likelihood flattens. Newton then either fails
+    # to converge or "converges" through the regularised step once the
+    # information has vanished. Until 1.40.2 both were silent; R coxph
+    # warns "coefficient may be infinite". The check compares each
+    # coefficient's information at the estimate with its information at
+    # zero (scale-free); a collapse by eight orders of magnitude is not
+    # reached by an interior maximum.
+    convergence_note: Optional[str] = None
+    _, _hess_hat = fit_kern.score_hessian(beta)
+    _score_zero, _hess_zero = fit_kern.score_hessian(np.zeros(p))
+    _info_hat = -np.diag(_hess_hat)
+    _info_zero = -np.diag(_hess_zero)
+    runaway = [
+        x[j]
+        for j in range(p)
+        if _info_zero[j] > 0 and _info_hat[j] < 1e-8 * _info_zero[j]
+    ]
+    if runaway or not converged:
+        convergence_note = (
+            (
+                f"the partial likelihood is monotone in {runaway}: the "
+                "coefficient may be infinite (a covariate separates the "
+                "failures). Estimates and standard errors are not "
+                "meaningful for it."
+            )
+            if runaway
+            else (
+                "Newton-Raphson did not converge in 50 iterations; the "
+                "estimates come from an L-BFGS-B fallback."
+            )
+        )
+        import warnings
+
+        from ..exceptions import ConvergenceWarning
+
+        warnings.warn("sp.cox: " + convergence_note, ConvergenceWarning, stacklevel=2)
+
     # ---- Variance estimation ------------------------------------------
-    _, hessian = kern.score_hessian(beta)
+    hessian = _hess_hat
     neg_H = -hessian
     try:
         info_inv = np.linalg.inv(neg_H)
@@ -1446,12 +1971,18 @@ def cox(
         score_i = kern.score_residuals(beta) * w_arr[:, None]
         var_beta = info_inv @ design_vcov(score_i, svy, svy_rows) @ info_inv
         svy_df = design_df(svy, svy_rows)
-    elif cluster is not None or robust in ("hc0", "HC0", "robust"):
+    elif cluster is not None or str(robust).lower() in ("hc0", "robust"):
         from ._cox_inputs import cox_robust_vcov
 
         score_i = kern.score_residuals(beta)
         if w_arr is not None:
             score_i = score_i * w_arr[:, None]
+        if tvc_origin is not None and cluster_arr is None:
+            # the unit of the robust variance is the input row, not the
+            # episode: sum each row's pieces (N in N/(N-1) counts rows)
+            by_row = np.zeros((n_input, score_i.shape[1]))
+            np.add.at(by_row, tvc_origin, score_i)
+            score_i = by_row
         var_beta = cox_robust_vcov(info_inv, score_i, cluster_arr, ssc)
     else:
         var_beta = info_inv
@@ -1462,7 +1993,7 @@ def cox(
     loglik = -neg_logpl(beta)
     loglik0 = -neg_logpl(np.zeros(p))
     bh_df = _breslow_baseline_hazard(beta, X, T, E, strata_arr, _kernel=kern)
-    if w_arr is None and start_arr is None:
+    if w_arr is None and start_arr is None and strata_arr is None:
         c_index = _concordance_index(beta, X, T, E)
     else:
         from ._cox_inputs import risk_set_concordance
@@ -1485,6 +2016,7 @@ def cox(
         "model_type": "Cox Proportional Hazards",
         "method": f"Partial likelihood ({ties})",
         "ties": ties,
+        "hazard_ratio": bool(hazard_ratio),
         "robust": robust if cluster is None else f"cluster({cluster})",
     }
     if strata:
@@ -1496,6 +2028,9 @@ def cox(
         model_info["start"] = start
     if ssc is not None:
         model_info["ssc"] = ssc
+    if tvc_cols is not None:
+        model_info["tvc"] = list(tvc_cols)
+        model_info["texp"] = texp_label
     if svy is not None:
         from ..survey.linearization import design_info
 
@@ -1507,7 +2042,7 @@ def cox(
         model_info["survey_design"] = design_info(svy, svy_df)
 
     data_info = {
-        "nobs": n,
+        "nobs": n_input,
         "n_events": int(E.sum()),
         "dependent_var": duration,
         "event_var": event,
@@ -1518,6 +2053,8 @@ def cox(
     }
     if svy_df is not None:
         data_info["df_inference"] = svy_df
+    if tvc_origin is not None:
+        data_info["n_episodes"] = n
 
     # The other two tests of beta = 0 that survival::coxph prints. The Wald
     # statistic uses the reported covariance (robust when one was asked
@@ -1527,7 +2064,7 @@ def cox(
         wald = float(beta @ np.linalg.solve(var_beta, beta))
     except np.linalg.LinAlgError:
         wald = float("nan")
-    score0, hess0 = kern.score_hessian(np.zeros(p))
+    score0, hess0 = _score_zero, _hess_zero
     try:
         score_stat = float(score0 @ np.linalg.solve(-hess0, score0))
     except np.linalg.LinAlgError:
@@ -1549,6 +2086,9 @@ def cox(
     if w_arr is not None:
         # the model-based Wald / score / LR tests assume frequency weights
         diagnostics["Sum of weights"] = float(w_arr.sum())
+    if convergence_note is not None:
+        diagnostics["Converged"] = False
+        model_info["convergence_warning"] = convergence_note
 
     model_info["alpha"] = alpha
     _result = CoxResult(
@@ -1604,6 +2144,8 @@ def cox(
                 "ssc": ssc,
                 "weights_as": weights_as,
                 "design": None if design is None else repr(design),
+                "tvc": tvc_cols,
+                "texp": texp_label,
             },
             data=data,
             overwrite=False,
@@ -1728,7 +2270,9 @@ def survreg(
     Parameters
     ----------
     formula : str, optional
-        Formula ``'duration ~ x1 + x2'``.
+        Formula ``'duration ~ x1 + x2'``, or with the event on the
+        left-hand side: ``'duration + event ~ x1 + x2'`` /
+        ``'Surv(duration, event) ~ x1 + x2'``.
     data : pd.DataFrame
     duration : str, optional
         Follow-up time column (or formula LHS).
@@ -1764,7 +2308,9 @@ def survreg(
         the likelihood of the durations, as R ``survival::survreg``
         reports it; ``model_info['ll_log_time']`` is the likelihood of the
         log durations, which is what Stata's ``streg`` prints (the two
-        differ by the sum of ``log(t)`` over the events).
+        differ by the sum of ``log(t)`` over the events), and what
+        :func:`sp.aft` reports for the same fit. ``model_info
+        ['ll_scale']`` names the convention of ``'Log-likelihood'``.
 
     Examples
     --------
@@ -1798,13 +2344,33 @@ def survreg(
         # data first, as in sp.tobit and sp.qreg
         formula, data = (data if isinstance(data, str) else None), formula
     if formula is not None:
+        formula, _ev, _st = _survival_lhs(formula, "survreg")
+        if _st is not None:
+            raise MethodIncompatibility(
+                "survreg: delayed entry (Surv(start, stop, event)) is not "
+                "supported.",
+                recovery_hint="Use 'Surv(time, event) ~ x'; sp.cox takes "
+                "counting-process rows.",
+            )
+        event = _agree(event, _ev, "event", "survreg")
         dur_name, x_names = _parse_formula(formula)
         if duration is None:
             duration = dur_name
         if x is None:
             x = x_names
+    if x is not None:
+        from ..core.utils import refuse_label_columns
+
+        refuse_label_columns(data, list(x), function="survreg")
     if duration is None or event is None or x is None:
-        raise ValueError("Provide (formula + event) or (duration, event, x).")
+        raise MethodIncompatibility(
+            "survreg: the duration, the event indicator and the covariates are "
+            "all needed.",
+            recovery_hint="Pass formula='time ~ x1 + x2' with event='status', "
+            "or name the event in the formula ('time + status ~ x1 + x2', "
+            "'Surv(time, status) ~ x1 + x2'), or pass duration=, event= and "
+            "x=.",
+        )
     se_req = parse_se_request(
         robust,
         cluster,
@@ -1824,7 +2390,6 @@ def survreg(
     data = data.dropna(subset=cols_needed).copy()
 
     T = data[duration].values.astype(float)
-    E = data[event].values.astype(float)
     if np.any(T <= 0):
         raise MethodIncompatibility(
             f"survreg: {int(np.sum(T <= 0))} durations are zero or negative; "
@@ -1832,6 +2397,12 @@ def survreg(
             "rows or shift the time origin.",
             diagnostics={"n_nonpositive": int(np.sum(T <= 0))},
         )
+    from ._validate import check_duration_event
+
+    # 0/1 only, as sp.cox / sp.kaplan_meier: until 1.40.2 any positive code
+    # was read as an event (Stata's rule, the opposite of R's 1/2 coding)
+    check_duration_event(data[duration], data[event], "survreg")
+    E = data[event].values.astype(float)
     # Design matrix with intercept
     X = np.column_stack([np.ones(len(T)), data[x].values.astype(float)])
     n, p = X.shape  # p includes intercept
@@ -1958,6 +2529,7 @@ def survreg(
         "cluster": cluster if se_kind == "cluster" else None,
         "ll": loglik_val,
         "ll_log_time": float(loglik_val + np.sum(log_t[events])),
+        "ll_scale": "duration t (R survreg); ll_log_time is Stata streg's",
         "gradient_norm": grad_norm,
         "converged": bool(grad_norm < 1e-5 * max(1.0, n**0.5)),
         **frailty_info,

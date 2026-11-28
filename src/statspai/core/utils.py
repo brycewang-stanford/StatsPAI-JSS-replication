@@ -9,7 +9,12 @@ import numpy as np
 import pandas as pd
 from patsy import dmatrices
 
-from ._formula_dtypes import float_generated_term_columns, warn_wrapped_integer_columns
+from ._formula_dtypes import (
+    coerce_formula_value_columns,
+    float_generated_term_columns,
+    formula_factor_codes,
+    warn_wrapped_integer_columns,
+)
 
 _BARE_NAME_RE = re.compile(r"^[A-Za-z_]\w*$")
 
@@ -345,6 +350,71 @@ def evaluate_formula_expression(expr: str, data: pd.DataFrame) -> pd.Series:
     return design.iloc[:, 0].astype(float).reindex(data.index)
 
 
+def label_columns(data: Any, names: Any) -> List[str]:
+    """Regressor names whose column holds category labels, not numbers.
+
+    Text, object and ``category`` columns. An estimator that builds its
+    design with ``data[v].astype(float)`` read a column of digit labels
+    (Fama-French industry ``"1"`` ... ``"48"``, SIC codes kept as text) as
+    one continuous regressor without a word, and failed on letters. patsy,
+    statsmodels and R expand such a column into indicators; so do the
+    estimators that route it through their formula path. Booleans are 0/1
+    and are not listed.
+    """
+    if not isinstance(data, pd.DataFrame):
+        return []
+    out: List[str] = []
+    for v in names or []:
+        if not isinstance(v, str) or v not in data.columns:
+            continue
+        col = data[v]
+        if isinstance(col, pd.DataFrame):
+            continue
+        dtype = col.dtype
+        if pd.api.types.is_bool_dtype(dtype) or pd.api.types.is_numeric_dtype(dtype):
+            continue
+        if isinstance(dtype, pd.CategoricalDtype):
+            out.append(v)
+        elif pd.api.types.is_object_dtype(dtype) or pd.api.types.is_string_dtype(dtype):
+            # an object column of plain numbers keeps its numeric reading
+            kind = pd.api.types.infer_dtype(col, skipna=True)
+            if kind not in (
+                "integer",
+                "floating",
+                "mixed-integer-float",
+                "decimal",
+                "boolean",
+                "empty",
+            ):
+                out.append(v)
+    return out
+
+
+def refuse_label_columns(data: Any, names: Any, *, function: str) -> None:
+    """Raise when a regressor list names a column of category labels.
+
+    For the column-list entry points (``y=`` / ``x=``) that have no factor
+    expansion: casting the labels to float would fit an industry code as a
+    number.
+    """
+    found = label_columns(data, names)
+    if not found:
+        return
+    from ..exceptions import MethodIncompatibility
+
+    raise MethodIncompatibility(
+        f"{function}: regressor column(s) {found} hold category labels "
+        "(text or category dtype), not numbers; reading them as one "
+        "numeric regressor would treat the codes as quantities.",
+        recovery_hint=(
+            "Pass a formula with C(name) to expand the column into "
+            "indicators, add the indicators yourself (pd.get_dummies), or "
+            "convert the column to numbers if it really is a quantity."
+        ),
+        diagnostics={"label_columns": found},
+    )
+
+
 def formula_to_columns(
     formula: str, data: pd.DataFrame
 ) -> Tuple[pd.DataFrame, str, List[str]]:
@@ -374,11 +444,12 @@ def _split_additive_formula_terms(part: str) -> List[str]:
         if not term:
             continue
         compact = re.sub(r"\s+", "", term)
-        if compact in {"1", "+1"}:
+        # ``- 0`` removes "no intercept", i.e. it is ``+ 1`` (R, patsy)
+        if compact in {"1", "+1", "-0"}:
             terms.append("1")
         elif compact == "-1":
             terms.append("-1")
-        elif compact in {"0", "+0", "-0"}:
+        elif compact in {"0", "+0"}:
             terms.append("0")
         else:
             terms.append(term)
@@ -425,9 +496,12 @@ def _try_simple_numeric_design_matrices(
     seen = set()
     for term in rhs_terms:
         term = re.sub(r"\s+", "", term)
-        if term in {"1", "+1"}:
+        # read left to right, as R and patsy do: ``x - 1 + 1`` keeps the
+        # intercept, ``1 + x - 1`` drops it, and ``- 0`` means ``+ 1``
+        if term in {"1", "+1", "-0"}:
+            intercept = True
             continue
-        if term in {"0", "+0", "-0", "-1"}:
+        if term in {"0", "+0", "-1"}:
             intercept = False
             continue
         if term.startswith("-"):
@@ -553,14 +627,16 @@ def parse_formula(formula: str) -> Dict[str, Any]:
     remaining_vars = _split_additive_formula_terms(independent_part)
     result["exogenous"].extend(remaining_vars)
 
-    # Check for constant term
-    if "1" in result["exogenous"]:
-        result["exogenous"] = [var for var in result["exogenous"] if var != "1"]
-    if "-1" in result["exogenous"] or "0" in result["exogenous"]:
-        result["has_constant"] = False
-        result["exogenous"] = [
-            var for var in result["exogenous"] if var not in ["-1", "0"]
-        ]
+    # Check for constant term: the last of ``1`` / ``-1`` / ``0`` decides,
+    # as in R and patsy (``x - 1 + 1`` keeps the intercept)
+    for var in result["exogenous"]:
+        if var == "1":
+            result["has_constant"] = True
+        elif var in ("-1", "0"):
+            result["has_constant"] = False
+    result["exogenous"] = [
+        var for var in result["exogenous"] if var not in ("1", "-1", "0")
+    ]
 
     return result
 
@@ -808,8 +884,19 @@ def create_design_matrices(
     formula = expand_dot(formula, data)
     formula = r_formula_idioms(formula)
     warn_wrapped_integer_columns(data, formula)
+    # Decimal / Python-int object columns are numbers, not 200-level
+    # factors; int64 beyond 2**53 is flagged before float64 rounds it
+    if any(
+        t == object or (t.kind in "iu" and t.itemsize == 8)
+        for t in data.dtypes
+        if isinstance(t, np.dtype)
+    ):
+        data = coerce_formula_value_columns(
+            data, formula_factor_codes(formula), stacklevel=4
+        )
     fast = _try_simple_numeric_design_matrices(formula, data, return_type)
     if fast is not None:
+        _refuse_infinite_design(fast[0], fast[1], formula)
         return fast
 
     data = _coerce_string_extension_dtypes(data, formula)
@@ -827,7 +914,6 @@ def create_design_matrices(
             for frame in (y, X):
                 frame.columns = [_unalias(str(c), aliases) for c in frame.columns]
         y = _logical_outcome_as_indicator(y, return_type)
-        return y, X
     except Exception as patsy_error:
         # A misspelled column is the common failure: name it, with a
         # did-you-mean, before the manual-parse fallback below.
@@ -853,6 +939,30 @@ def create_design_matrices(
                 diagnostics={"formula": formula, "unknown_terms": unknown},
             ) from patsy_error
 
+        # The manual parser recognises a fixed-effect block (``| fe``) and an
+        # IV block (``(d ~ z)``), but the design below holds only the plain
+        # regressors. Until 2026-10 both blocks were dropped without a word:
+        # sp.regress("y ~ d + x | fe") fitted pooled OLS (2.63 against the
+        # within estimate 0.71), and "y ~ x + (d ~ z)" left d out.
+        dropped = {
+            "fixed effects": [v.strip() for v in parsed["fixed_effects"] if v.strip()],
+            "endogenous regressors": parsed["endogenous"],
+        }
+        dropped = {k: v for k, v in dropped.items() if v}
+        if dropped:
+            from ..exceptions import MethodIncompatibility
+
+            raise MethodIncompatibility(
+                f"The formula {formula!r} has "
+                + " and ".join(f"{k} {v}" for k, v in dropped.items())
+                + ", which this estimator's design matrix cannot hold.",
+                recovery_hint=(
+                    "Absorb fixed effects with sp.feols('y ~ x | fe') or "
+                    "sp.hdfe_ols, and fit IV blocks with sp.iv / sp.ivreg."
+                ),
+                diagnostics={"formula": formula, **dropped},
+            ) from patsy_error
+
         y = data[parsed["dependent"]].values
         if return_type == "dataframe":
             y = pd.DataFrame(
@@ -875,7 +985,43 @@ def create_design_matrices(
         if return_type == "dataframe":
             X = pd.DataFrame(X, columns=X_cols, index=data.index)
 
+        _refuse_infinite_design(y, X, formula)
         return y, X
+    _refuse_infinite_design(y, X, formula)
+    return y, X
+
+
+def _refuse_infinite_design(y: Any, X: Any, formula: str) -> None:
+    """Refuse a design whose outcome or regressor columns hold ``inf``.
+
+    Missing values are dropped before this point (patsy's listwise deletion);
+    an infinite value is not missing, and passed on it gives a NaN or
+    meaningless fit (``sp.logit`` returned NaN coefficients, ``sp.glm`` an
+    unconverged NaN fit). Shared by every estimator that builds its design
+    here, so the same data are refused the same way; see
+    :func:`statspai._input_validation.require_finite` for the policy.
+    """
+    from .._input_validation import raise_infinite
+
+    counts: Dict[str, int] = {}
+    for label, block in (("y", y), ("X", X)):
+        try:
+            arr = np.asarray(block, dtype=float)
+        except (TypeError, ValueError):
+            continue  # object columns: the estimator's own checks apply
+        if arr.size == 0 or not np.isinf(arr).any():
+            continue
+        arr2 = arr.reshape(arr.shape[0], -1) if arr.ndim > 1 else arr[:, None]
+        names = (
+            [str(c) for c in block.columns]
+            if isinstance(block, pd.DataFrame)
+            else [f"{label}[{j}]" for j in range(arr2.shape[1])]
+        )
+        per_col = np.isinf(arr2).sum(axis=0)
+        for name, n_inf in zip(names, per_col):
+            if n_inf:
+                counts[name] = int(n_inf)
+    raise_infinite(counts, function=f"formula {formula!r}")
 
 
 def prepare_data(

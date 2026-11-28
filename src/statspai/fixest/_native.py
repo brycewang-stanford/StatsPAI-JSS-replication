@@ -9,8 +9,10 @@ the native fit can answer it exactly as the delegate would, runs it, and
 reports it in the delegate's result layout.
 
 A call is native when every part of it is something the native fit
-implements: ``lhs ~ x1 + ... | fe1 + ...`` with numeric regressors and
-plain fixed-effect columns, ``vcov`` in iid / hetero / one-way CRV1, no
+implements: ``lhs ~ x1 + ... | fe1 + ...`` with numeric regressors,
+``i(factor[, var], ref=...)`` dummies, ``C(factor)`` /
+``C(factor, Treatment(ref))`` terms and their interaction with one numeric
+column (``C(factor):x`` / ``x:C(factor)``), and plain fixed-effect columns, ``vcov`` in iid / hetero / one-way CRV1, no
 ``ssc=``, no extra pyfixest keywords. Rows with a missing value in a used
 column are dropped first, as fixest does. Anything else, and a design
 whose regressors are absorbed or collinear (fixest drops those columns;
@@ -19,14 +21,17 @@ the native fit refuses them), goes to pyfixest; :func:`plan` says why.
 
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar, Union, cast
 
 import numpy as np
 import pandas as pd
 
 from ..core.results import EconometricResults
+
+_F = TypeVar("_F", bound=Callable[..., Any])
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 # fixest's i(factor, ref=v) / i(factor, var, ref=v), with an explicit
@@ -37,13 +42,68 @@ _I_TERM = re.compile(
 )
 
 
+#: ``C(factor)`` / ``C(factor, Treatment(ref))``: indicators for every level
+#: but the reference (the first level, or ``ref``): formulaic's treatment
+#: coding, what the delegate builds for the same term. Stata's ``i.year``
+#: and ``ib2003.year`` translate to these.
+_C_FACTOR = (
+    r"C\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*"
+    r"(?:,\s*Treatment\(\s*(-?\d+|\"[^\"]*\"|'[^']*')\s*\)\s*)?\)"
+)
+_C_TERM = re.compile(rf"^{_C_FACTOR}\Z")
+#: ``C(factor):x`` / ``x:C(factor)``: the factor interacted with a numeric
+#: column (Stata ``i.year#c.x``, and the interaction of ``c.x##i.year``).
+_C_BY_VAR = re.compile(rf"^(?P<c>{_C_FACTOR})\s*:\s*(?P<v>[A-Za-z_][A-Za-z0-9_]*)\Z")
+_VAR_BY_C = re.compile(rf"^(?P<v>[A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?P<c>{_C_FACTOR})\Z")
+#: ``a:b`` / ``a*b`` of two numeric or Boolean columns: their product.
+_VAR_BY_VAR = re.compile(
+    r"^(?P<a>[A-Za-z_][A-Za-z0-9_]*)\s*(?P<op>[:*])\s*(?P<b>[A-Za-z_][A-Za-z0-9_]*)\Z"
+)
+
+
+@dataclass
+class Product:
+    """``a:b``: the product of two numeric or Boolean columns."""
+
+    a: str
+    b: str
+
+    @property
+    def label(self) -> str:
+        return f"{self.a}:{self.b}"
+
+
+_Term = Union[str, "ITerm", Product]
+
+
 @dataclass
 class ITerm:
-    """An ``i(factor[, var], ref=...)`` term of the formula."""
+    """An ``i(factor[, var], ref=...)`` or ``C(factor)`` term of the formula."""
 
     factor: str
     var: Optional[str]
     ref: str
+    #: ``C(factor)``: the reference is the first level and a dummy is
+    #: reported as ``C(factor)[T.level]``
+    categorical: bool = False
+    #: ``C(...)`` as written (``C(year, Treatment(2003))``): the prefix of
+    #: the reported names
+    label: str = ""
+    #: ``x:C(factor)``: the numeric column is written first
+    var_first: bool = False
+    #: an interaction whose numeric column is not itself a regressor keeps
+    #: every level (``C(year)[2000]:w``), as formulaic codes it
+    full: bool = False
+
+
+def _c_term(text: str, factor: str, ref: Optional[str], var: Optional[str]) -> ITerm:
+    return ITerm(
+        factor,
+        var,
+        "" if ref is None else ref.strip("\"'"),
+        categorical=True,
+        label=" ".join(text.split()),
+    )
 
 
 _HETERO = ("hetero", "hc1", "robust")
@@ -86,7 +146,7 @@ class Plan:
 
 def _split_formula(
     fml: Any,
-) -> Optional[Tuple[str, List[Union[str, ITerm]], List[str]]]:
+) -> Optional[Tuple[str, List[_Term], List[str]]]:
     if not isinstance(fml, str) or fml.count("~") != 1 or fml.count("|") > 1:
         return None
     lhs, rest = (s.strip() for s in fml.split("~"))
@@ -97,15 +157,41 @@ def _split_formula(
         return None
     if fe_s and not fe_s.strip():
         return None
-    rhs: List[Union[str, ITerm]] = []
+    if any(_VAR_BY_VAR.match(t) and "*" in t for t in tokens):
+        # a*b is a + b + a:b; a main effect also written on its own
+        # appears once
+        spelled: List[str] = []
+        for t in tokens:
+            star = _VAR_BY_VAR.match(t)
+            if star and star.group("op") == "*":
+                a, b = star.group("a"), star.group("b")
+                spelled += [a, b, f"{a}:{b}"]
+            else:
+                spelled.append(t)
+        tokens = list(dict.fromkeys(spelled))
+    rhs: List[_Term] = []
     for t in tokens:
         if t == "1":
             continue
         m = _I_TERM.match(t)
+        vv = _VAR_BY_VAR.match(t)
+        c = _C_TERM.match(t)
+        cv = _C_BY_VAR.match(t) or _VAR_BY_C.match(t)
         if m:
             rhs.append(ITerm(m.group(1), m.group(2), m.group(3).strip("\"'")))
+        elif c:
+            rhs.append(_c_term(t, c.group(1), c.group(2), None))
+        elif cv:
+            inner = _C_TERM.match(cv.group("c").strip())
+            if inner is None:
+                return None
+            term = _c_term(cv.group("c"), inner.group(1), inner.group(2), cv.group("v"))
+            term.var_first = t.lstrip().startswith(cv.group("v"))
+            rhs.append(term)
         elif _NAME.match(t):
             rhs.append(t)
+        elif vv and vv.group("a") != vv.group("b"):
+            rhs.append(Product(vv.group("a"), vv.group("b")))
         else:
             return None
     if not rhs or any(not _NAME.match(t) for t in fe):
@@ -114,6 +200,29 @@ def _split_formula(
     names = [lhs] + plain + fe
     if len(set(names)) != len(names):
         return None
+    pairs = [frozenset((t.a, t.b)) for t in rhs if isinstance(t, Product)]
+    if len(set(pairs)) != len(pairs):
+        return None  # a:b and b:a
+    labels = [
+        (item.label, item.var)
+        for item in rhs
+        if isinstance(item, ITerm) and item.categorical
+    ]
+    if len(set(labels)) != len(labels):
+        return None  # the same factor term twice
+    for item in rhs:
+        if isinstance(item, ITerm) and item.categorical and item.var is not None:
+            # Reduced coding only when the numeric column is a regressor on
+            # its own; otherwise every level has its own slope.
+            item.full = item.var not in plain
+    # Main effects before interactions, each group in the order written:
+    # the column order formulaic gives the design matrix.
+    rhs.sort(
+        key=lambda item: int(
+            isinstance(item, Product)
+            or (isinstance(item, ITerm) and item.categorical and item.var is not None)
+        )
+    )
     return lhs, rhs, fe
 
 
@@ -235,18 +344,27 @@ def _split_iv(
     return lhs, exog, fe, endog, instr
 
 
-def _base_columns(rhs: List[Union[str, ITerm]]) -> List[str]:
+def _base_columns(rhs: List[_Term]) -> List[str]:
     out: List[str] = []
     for t in rhs:
-        cols = [t] if isinstance(t, str) else [t.factor] + ([t.var] if t.var else [])
+        if isinstance(t, str):
+            cols = [t]
+        elif isinstance(t, Product):
+            cols = [t.a, t.b]
+        else:
+            cols = [t.factor] + ([t.var] if t.var else [])
         out += [c for c in cols if c not in out]
     return out
 
 
+#: Marks an interaction that keeps every level of its factor.
+_NO_REFERENCE = object()
+
+
 def _expand_i_terms(
-    rhs: List[Union[str, ITerm]], work: pd.DataFrame
+    rhs: List[_Term], work: pd.DataFrame
 ) -> Union[str, Tuple[List[str], Dict[str, np.ndarray], Dict[str, str]]]:
-    """Dummy columns for the ``i()`` terms, in formula order.
+    """Dummy columns for the ``i()`` terms and products, in formula order.
 
     Levels are sorted and the reference level left out, as the delegate
     reports them; a dummy is named ``factor::level`` (``factor::level:var``
@@ -259,6 +377,14 @@ def _expand_i_terms(
         if isinstance(t, str):
             names.append(t)
             continue
+        if isinstance(t, Product):
+            internal = f"__i{len(renames)}__"
+            cols[internal] = work[t.a].to_numpy(dtype=np.float64) * work[t.b].to_numpy(
+                dtype=np.float64
+            )
+            renames[internal] = t.label
+            names.append(internal)
+            continue
         f = work[t.factor]
         if pd.api.types.is_bool_dtype(f) or not (
             pd.api.types.is_integer_dtype(f)
@@ -267,22 +393,50 @@ def _expand_i_terms(
         ):
             return f"i({t.factor}) on a column of dtype {f.dtype}"
         values = f.to_numpy()
-        try:
-            ref: Any = int(t.ref) if pd.api.types.is_integer_dtype(f) else t.ref
-        except ValueError:
-            return f"i({t.factor}, ref={t.ref}) on an integer column"
         codes, levels = pd.factorize(values, sort=True)
         level_list = list(levels)
-        if ref not in level_list:
-            return f"i({t.factor}): reference level {t.ref} not in the data"
+        ref: Any
+        if t.categorical and t.full:
+            if not level_list:
+                return f"C({t.factor}) on a column with no values"
+            ref = _NO_REFERENCE
+        elif t.categorical and t.ref == "":
+            if not level_list:
+                return f"C({t.factor}) on a column with no values"
+            ref = level_list[0]
+        elif t.categorical:
+            try:
+                ref = int(t.ref) if pd.api.types.is_integer_dtype(f) else t.ref
+            except ValueError:
+                return f"{t.label} on an integer column"
+            if ref not in level_list:
+                return f"{t.label}: reference level {t.ref} not in the data"
+        else:
+            try:
+                ref = int(t.ref) if pd.api.types.is_integer_dtype(f) else t.ref
+            except ValueError:
+                return f"i({t.factor}, ref={t.ref}) on an integer column"
+            if ref not in level_list:
+                return f"i({t.factor}): reference level {t.ref} not in the data"
         var = work[t.var].to_numpy(dtype=np.float64) if t.var else None
         for j, lev in enumerate(level_list):
-            if lev == ref:
+            if ref is not _NO_REFERENCE and lev == ref:
                 continue
             internal = f"__i{len(renames)}__"
             col = (codes == j).astype(np.float64)
             cols[internal] = col * var if var is not None else col
-            renames[internal] = f"{t.factor}::{lev}" + (f":{t.var}" if t.var else "")
+            if t.categorical:
+                level = f"{t.label}[{lev}]" if t.full else f"{t.label}[T.{lev}]"
+                if t.var is None:
+                    renames[internal] = level
+                elif t.var_first:
+                    renames[internal] = f"{t.var}:{level}"
+                else:
+                    renames[internal] = f"{level}:{t.var}"
+            else:
+                renames[internal] = f"{t.factor}::{lev}" + (
+                    f":{t.var}" if t.var else ""
+                )
             names.append(internal)
     return names, cols, renames
 
@@ -345,7 +499,7 @@ def plan(
     iv = _split_iv(fml) if iv_ok else None
     endog: List[str] = []
     instr: List[str] = []
-    rhs: List[Union[str, ITerm]]
+    rhs: List[_Term]
     if iv is not None:
         lhs, exog_names, fe, endog, instr = iv
         rhs = list(exog_names)
@@ -372,8 +526,15 @@ def plan(
         return "duplicated column names"
     factors = {t.factor for t in rhs if isinstance(t, ITerm)}
     numeric = [lhs] + [c for c in base if c not in factors]
+    # A Boolean regressor is its 0/1 indicator under its own name, as the
+    # delegate reports it; a Boolean outcome or weight is left to it.
+    booleans = [
+        c
+        for c in numeric[1:]
+        if c != lhs and c != weights and pd.api.types.is_bool_dtype(data[c])
+    ]
     for c in numeric + ([weights] if weights is not None else []):
-        if not _numeric(data[c]):
+        if c not in booleans and not _numeric(data[c]):
             return f"column {c!r} is not numeric"
     # Rows fixest drops: a missing value in any used column. A missing
     # cluster id is left to pyfixest, which reports it.
@@ -403,8 +564,10 @@ def plan(
         yb = work[lhs].to_numpy()
         if ((yb < 0) | (yb > 1)).any():
             return "binomial outcome outside [0, 1]"
+    if booleans:
+        work = work.assign(**{c: work[c].astype(np.float64) for c in booleans})
     renames: Dict[str, str] = {}
-    if factors:
+    if factors or any(isinstance(t, Product) for t in rhs):
         expanded = _expand_i_terms(rhs, work)
         if isinstance(expanded, str):
             return expanded
@@ -443,6 +606,46 @@ def _refused(exc: Exception) -> bool:
     return False
 
 
+_INTERNAL_NAME = re.compile(r"__i\d+__")
+
+
+def _user_names(value: Any, renames: Dict[str, str]) -> Any:
+    """``value`` with the internal dummy names replaced by the user's terms."""
+    if isinstance(value, str):
+        return _INTERNAL_NAME.sub(lambda m: renames.get(m.group(0), m.group(0)), value)
+    if isinstance(value, dict):
+        return {k: _user_names(v, renames) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_user_names(v, renames) for v in value)
+    return value
+
+
+def _names_user_columns(fit: _F) -> _F:
+    """Report a refused design in the user's terms.
+
+    ``i()`` and ``C()`` terms are expanded into dummy columns with internal
+    names (``__i0__``, ...). The fitted coefficients are renamed on the way
+    out; an error raised on the way has to be renamed too, or it tells the
+    user to drop columns that are not in their data.
+    """
+
+    @functools.wraps(fit)
+    def wrapped(p: "Plan", *args: Any, **kwargs: Any) -> Any:
+        from ..exceptions import StatsPAIError
+
+        try:
+            return fit(p, *args, **kwargs)
+        except StatsPAIError as exc:
+            if p.renames:
+                exc.message = _user_names(exc.message, p.renames)
+                exc.recovery_hint = _user_names(exc.recovery_hint, p.renames)
+                exc.diagnostics = _user_names(exc.diagnostics, p.renames)
+                exc.args = (exc.message,) + tuple(exc.args[1:])
+            raise
+
+    return cast(_F, wrapped)
+
+
 def _singleton_obs(codes: List[np.ndarray], cards: List[int]) -> int:
     """Rows in a level of any fixed effect that has one row."""
     if not codes:
@@ -476,6 +679,19 @@ def _model_info(p: Plan, family: str, kernel: str, fml: str) -> Dict[str, Any]:
     return info
 
 
+def _information_criteria(ll: float, n_params: int, n_obs: int) -> Dict[str, float]:
+    """AIC and BIC as fixest reports them.
+
+    ``n_params`` counts the slope coefficients and the fixed-effect
+    coefficients net of the redundant ones (fixest's ``nparams``), whatever
+    the variance estimator.
+    """
+    return {
+        "AIC": float(-2.0 * ll + 2.0 * n_params),
+        "BIC": float(-2.0 * ll + np.log(n_obs) * n_params),
+    }
+
+
 def _inference(
     params: pd.Series,
     V: np.ndarray,
@@ -504,11 +720,14 @@ def _attach_fe(
     beta: Any,
 ) -> None:
     """Keep what ``fixef()`` / ``predict(newdata)`` / margins need."""
+    keep = np.asarray(keep, dtype=bool)
+    if len(keep) == len(p.data):
+        # labels of the rows the fit used (e(sample)), in fit order
+        out.data_info.setdefault("sample_index", p.data.index[keep])
     if not p.fe:
         return
     from ._fixef import attach
 
-    keep = np.asarray(keep, dtype=bool)
     X = (
         p.data.loc[keep, cols].to_numpy(dtype=float)
         if cols
@@ -517,8 +736,16 @@ def _attach_fe(
     attach(out, p.data, keep, p.fe, np.asarray(eta, dtype=float), X, beta)
 
 
-def fit_feols(p: Plan, fml: str, *, lean: bool = False) -> EconometricResults:
-    """Fit a planned ``sp.feols`` call natively, in the delegate's layout."""
+@_names_user_columns
+def fit_feols(
+    p: Plan, fml: str, *, lean: bool = False, coef_only: bool = False
+) -> EconometricResults:
+    """Fit a planned ``sp.feols`` call natively, in the delegate's layout.
+
+    ``coef_only=True`` keeps the coefficients and leaves every inferential
+    field NaN; it is what a full-rank fit with zero residual degrees of
+    freedom (the fixed effects counted) can report.
+    """
     from ..fast.feols import _feols_fit
 
     if p.endog:
@@ -549,6 +776,25 @@ def fit_feols(p: Plan, fml: str, *, lean: bool = False) -> EconometricResults:
         G = 0
         df_k = a["df_k"]
         df_t = N - df_k
+    df_resid = N - max(k, int(a["df_k"]))
+    if df_resid <= 0 and not coef_only:
+        from .._input_validation import ZERO_DF_COEF_ONLY_HINT
+        from ..exceptions import DataInsufficient
+
+        raise DataInsufficient(
+            "sp.feols requires more observations than parameters to estimate "
+            "residual variance and standard errors: "
+            f"nobs={N}, parameters={int(a['df_k'])} (fixed effects included), "
+            f"residual df={df_resid}.",
+            recovery_hint=ZERO_DF_COEF_ONLY_HINT,
+            diagnostics={
+                "nobs": N,
+                "n_params": int(a["df_k"]),
+                "df_resid": df_resid,
+            },
+        )
+    if coef_only:
+        V = np.full((k, k), np.nan)
     se, t, pv = _inference(params, V, p, df_t, normal=False)
 
     # R-squared family, as pyfixest computes them (weighted sums of squares).
@@ -558,22 +804,34 @@ def fit_feols(p: Plan, fml: str, *, lean: bool = False) -> EconometricResults:
     ssy = float(w @ (y - np.average(y, weights=w)) ** 2)
     has_intercept = 1
     diagnostics: Dict[str, Any] = {}
+    nan = float("nan")
     if p.fe:
         k_fe = int(np.sum(np.asarray(res.fe_cardinality) - 1) + 1)
-        adj = (N - has_intercept) / (N - k - k_fe)
-        adj_within = (N - k_fe) / (N - k - k_fe)
+        df_adj = N - k - k_fe
+        adj = (N - has_intercept) / df_adj if df_adj > 0 else nan
+        adj_within = (N - k_fe) / df_adj if df_adj > 0 else nan
         y_dem = np.asarray(a["y_dem"], dtype=float)
         ssy_within = float(w @ (y_dem * y_dem))
         r2_within = 1.0 - ssu / ssy_within
         adj_r2_within = 1.0 - ssu / ssy_within * adj_within
     else:
-        adj = (N - has_intercept) / (N - k)
-        r2_within = adj_r2_within = float("nan")
+        adj = (N - has_intercept) / (N - k) if N > k else nan
+        r2_within = adj_r2_within = nan
     diagnostics["R-squared"] = 1.0 - ssu / ssy
     diagnostics["Adj. R-squared"] = 1.0 - ssu / ssy * adj
     diagnostics["R-squared (within)"] = r2_within
     diagnostics["Adj. R-squared (within)"] = adj_r2_within
-    diagnostics["RMSE"] = float(np.sqrt(ssu / N))
+    # Weighted: normalise by the weight total (fixest), so rescaling the
+    # weights leaves RMSE unchanged. Unweighted, w is all ones and this is N.
+    diagnostics["RMSE"] = float(np.sqrt(ssu / float(np.sum(w))))
+    if not weighted and ssu > 0 and df_resid > 0:
+        # Gaussian log-likelihood at sigma^2 = SSR / N; AIC and BIC count
+        # every estimated parameter, the fixed effects included (fixest's
+        # nparams). Weighted fits get none: fixest, R lm and Stata each
+        # define a different weighted likelihood.
+        ll = -0.5 * N * (np.log(2.0 * np.pi * ssu / N) + 1.0)
+        diagnostics.update(_information_criteria(ll, int(a["df_k"]), N))
+        diagnostics["Log-likelihood"] = float(ll)
 
     model_info = _model_info(p, "OLS", res.fe_kernel, fml)
     if p.fe:
@@ -582,6 +840,15 @@ def fit_feols(p: Plan, fml: str, *, lean: bool = False) -> EconometricResults:
         model_info["fe_singleton_obs"] = _singleton_obs(a["fe_codes"], a["fe_card"])
     if G:
         model_info["n_clusters"] = G
+    if coef_only:
+        model_info["coef_only"] = True
+        model_info["inference"] = "unavailable"
+        model_info["inference_reason"] = (
+            "zero residual degrees of freedom: no residual variance exists"
+            if df_resid <= 0
+            else "coef_only=True: no variance was estimated"
+        )
+        model_info["vcov_type"] = model_info["vcov_type_detail"] = "none"
     data_info: Dict[str, Any] = {
         "nobs": N,
         "df_resid": N - max(k, df_k),
@@ -644,6 +911,7 @@ def _crv(
     return meat
 
 
+@_names_user_columns
 def fit_feols_iv(p: Plan, fml: str, *, lean: bool = False) -> EconometricResults:
     """2SLS with absorbed effects, reported as ``sp.feols`` reports an IV fit.
 
@@ -656,7 +924,7 @@ def fit_feols_iv(p: Plan, fml: str, *, lean: bool = False) -> EconometricResults
     fitted design, scores ``w u x^``, fixest's small-sample factors. The
     first-stage F is the Wald statistic of the excluded instruments in the
     first-stage regression under the model's variance, divided by their
-    number, with a chi-square p-value: fixest's ``ivwald1`` (pyfixest
+    number, with its F(k, df) p-value: fixest's ``ivwald1`` (pyfixest
     clusters its first stage on the first dimension only and refits it
     with singletons dropped, so its robust value can differ).
     """
@@ -739,15 +1007,38 @@ def fit_feols_iv(p: Plan, fml: str, *, lean: bool = False) -> EconometricResults
         b_z = Pi[k_ex:, 0]
         V_zz = V1[k_ex:, k_ex:]
         wald = float(b_z @ np.linalg.pinv(V_zz) @ b_z)
-        first = (wald / k_in, float(stats.chi2.sf(wald, k_in)))
+        # An F statistic is referred to F(k_in, df), the residual degrees
+        # of freedom of the first stage under the model's variance, as
+        # fixest prints for ivwald1.
+        df1 = n - (kz + (extra1 if p.vcov == "cr1" else fe_dof))
+        first = (
+            wald / k_in,
+            float(stats.f.sf(wald / k_in, k_in, df1)) if df1 > 0 else None,
+        )
 
-    nan = float("nan")
+    # Fit statistics on the structural residuals y - X b (fixest's r2,
+    # ar2, wr2, war2 and rmse of an IV fit), same formulas as the OLS path.
+    w_obs = np.asarray(a["w"], dtype=float)
+    y_obs = np.asarray(a["y"], dtype=float)
+    ssu = float(u_s @ u_s)
+    ssy = float(w_obs @ (y_obs - np.average(y_obs, weights=w_obs)) ** 2)
+    n_all = int(res.n_kept)
+    k_fe_all = fe_dof if p.fe else 0
+    if p.fe:
+        adj = (n_all - 1) / (n_all - k - k_fe_all)
+        adj_within = (n_all - k_fe_all) / (n_all - k - k_fe_all)
+        ssy_within = float(ys @ ys)
+        r2_within = 1.0 - ssu / ssy_within
+        adj_r2_within = 1.0 - ssu / ssy_within * adj_within
+    else:
+        adj = (n_all - 1) / (n_all - k)
+        r2_within = adj_r2_within = float("nan")
     diagnostics: Dict[str, Any] = {
-        "R-squared": nan,
-        "Adj. R-squared": nan,
-        "R-squared (within)": nan,
-        "Adj. R-squared (within)": nan,
-        "RMSE": nan,
+        "R-squared": 1.0 - ssu / ssy,
+        "Adj. R-squared": 1.0 - ssu / ssy * adj,
+        "R-squared (within)": r2_within,
+        "Adj. R-squared (within)": adj_r2_within,
+        "RMSE": float(np.sqrt(ssu / float(np.sum(w_obs)))),
     }
     model_info = _model_info(p, "IV", res.fe_kernel, fml)
     if p.fe:
@@ -769,6 +1060,9 @@ def fit_feols_iv(p: Plan, fml: str, *, lean: bool = False) -> EconometricResults
         "var_cov": V,
         "residuals": u,
     }
+    if "y" in a:
+        # y - u, as the OLS path: the structural fit plus the effects
+        data_info["fitted_values"] = np.asarray(a["y"], dtype=float) - u
     if G:
         data_info["df_inference"] = G - 1
     if not lean:
@@ -820,12 +1114,16 @@ def fit_feols_iv(p: Plan, fml: str, *, lean: bool = False) -> EconometricResults
         u=u_s,
         names=names,
         endo=list(range(k_ex, k)),
-        k_total=df_k,
+        # Wu-Hausman is a classical F test: its denominator counts every
+        # absorbed effect, whatever the variance of the main fit (under
+        # clustering df_k leaves out the effects nested in the clusters).
+        k_total=k + fe_dof,
         first=first,
     )
     return out
 
 
+@_names_user_columns
 def fit_fepois(p: Plan, fml: str, *, tol: float, maxiter: int) -> EconometricResults:
     """Fit a planned ``sp.fepois`` call natively, in the delegate's layout."""
     from ..fast.fepois import _fepois_fit
@@ -862,20 +1160,38 @@ def fit_fepois(p: Plan, fml: str, *, tol: float, maxiter: int) -> EconometricRes
     y = np.asarray(a["y"], dtype=float)
     mu = np.asarray(a["mu"], dtype=float)
     nan = float("nan")
+    w_fit = np.asarray(a["w"], dtype=float)
     diagnostics: Dict[str, Any] = {
         "R-squared": nan,
         "Adj. R-squared": nan,
         "R-squared (within)": nan,
         "Adj. R-squared (within)": nan,
-        "RMSE": nan,
+        # Root mean squared response residual (fixest's rmse), weighted
+        # by the weights and normalised by their total.
+        "RMSE": float(np.sqrt(float(w_fit @ (y - mu) ** 2) / float(np.sum(w_fit)))),
         "Deviance": float(res.deviance),
         "Log-likelihood": float(res.log_likelihood),
     }
+    diagnostics.update(
+        _information_criteria(float(res.log_likelihood), int(a["df_k"]), N)
+    )
+    # McFadden's pseudo R-squared against the constant-only Poisson model
+    # on the same rows (fixest's pr2).
+    from scipy.special import gammaln, xlogy
+
+    w_obs = np.asarray(a["w"], dtype=float)
+    ybar = float(np.average(y, weights=w_obs))
+    if ybar > 0:
+        ll_null = float(np.sum(w_obs * (xlogy(y, ybar) - ybar - gammaln(y + 1.0))))
+        diagnostics["Log-likelihood (null)"] = ll_null
+        if ll_null != 0:
+            diagnostics["Pseudo R-squared"] = 1.0 - float(res.log_likelihood) / ll_null
     model_info = _model_info(p, "Poisson", res.fe_kernel, fml)
     if p.fe and not p.drop_singletons:
         model_info["fe_singleton_obs"] = _singleton_obs(a["fe_codes"], a["fe_card"])
     model_info["converged"] = bool(res.converged)
     model_info["iterations"] = int(res.iterations)
+    model_info["n_iter"] = int(res.iterations)
     if res.n_dropped_separation:
         model_info["n_dropped_separation"] = int(res.n_dropped_separation)
         import warnings
@@ -930,6 +1246,7 @@ def fit_fepois(p: Plan, fml: str, *, tol: float, maxiter: int) -> EconometricRes
     return out
 
 
+@_names_user_columns
 def fit_feglm(
     p: Plan, fml: str, *, family: str, bias_correction: bool = False
 ) -> EconometricResults:
@@ -971,6 +1288,7 @@ def fit_feglm(
     model_info["family"] = family
     model_info["converged"] = bool(res.converged)
     model_info["iterations"] = int(res.iterations)
+    model_info["n_iter"] = int(res.iterations)
     if res.n_dropped_separation:
         model_info["n_dropped_separation"] = int(res.n_dropped_separation)
         import warnings
@@ -988,6 +1306,13 @@ def fit_feglm(
         model_info["multiway_negative_eigenvalues"] = n_negative
     y = np.asarray(a["y"], dtype=float)
     mu = np.asarray(a["mu"], dtype=float)
+    if family in ("logit", "probit"):
+        # Complete separation left the fit at the optimiser's stopping
+        # point (slopes in the hundreds, SEs in the tens of thousands)
+        # without a word; sp.logit / sp.probit warn on the same event.
+        from ..regression.logit_probit import _warn_if_separated
+
+        _warn_if_separated(y, mu)
     data_info: Dict[str, Any] = {
         "nobs": N,
         "df_resid": N - max(k, df_k),

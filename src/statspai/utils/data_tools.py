@@ -6,14 +6,17 @@ Provides:
 - winsor: Winsorize variables at specified percentiles
 """
 
-from typing import List, Optional, Tuple, Union
+import math
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
 from scipy import stats
 
+from .._frame_input import returns_input_frame
 from .._input_validation import check_columns
-from ..exceptions import MethodIncompatibility
+from ..exceptions import MethodIncompatibility, StatsPAIWarning
+from ..exceptions import warn as _warn
 
 
 def pwcorr(
@@ -195,6 +198,73 @@ def _pwcorr_latex(
     return "\n".join(lines)
 
 
+def _winsor_columns(arguments: Dict[str, Any]) -> Optional[List[str]]:
+    """Columns one ``sp.winsor`` call reads, or None when it may read any.
+
+    ``vars=None`` takes every numeric column and a ``subset`` query string
+    can name any column, so those calls convert the whole frame.
+    """
+    names, by = arguments.get("vars"), arguments.get("by")
+    if names is None or isinstance(names, str):
+        return None
+    if isinstance(arguments.get("subset"), str):
+        return None
+    by_cols = [] if by is None else [by] if isinstance(by, str) else list(by)
+    return [*names, *by_cols]
+
+
+#: R's ``quantile()`` takes ``floor(n * probs * (1 + fuzz))`` (R 4.5.2).
+_R_QUANTILE_FUZZ = 4 * np.finfo(float).eps
+
+
+def _type2_cuts(
+    vals: np.ndarray, lo_pct: float, hi_pct: float, rule: str
+) -> List[float]:
+    """The type-2 percentile at two percentiles, as Stata or as R computes it.
+
+    With ``P = n p / 100`` the percentile is the ``ceil(P)``-th order
+    statistic, or the mean of the ``P``-th and the next one when ``P`` is a
+    whole number. The two programs form ``P`` differently, and so disagree
+    on whether it is whole at a few ``(n, p)``:
+
+    * ``rule='stata'`` (``_pctile``): ``(n * p) / 100``. For ``n = 100,
+      p = 7`` that is exactly 7 and the 7th and 8th values are averaged.
+    * ``rule='r'`` (``quantile(type = 2)``): ``n * (p / 100)``, whole when
+      ``floor(P * (1 + fuzz)) >= P`` with ``fuzz = 4 *
+      .Machine$double.eps`` (R 4.5.2). For ``n = 100, p = 7`` that is
+      7.000000000000001 and the 8th value.
+
+    ``np.percentile(..., method="averaged_inverted_cdf")`` is R's product
+    without the fuzz and matches neither everywhere. The order statistics
+    are picked, never interpolated, so infinite values are ordinary members
+    of the order; the mean of ``-inf`` and ``+inf`` is NaN.
+    """
+    n = int(vals.size)
+    pairs = []
+    for pct in (lo_pct, hi_pct):
+        if rule == "r":
+            pos = n * (float(pct) / 100.0)
+            whole = math.floor(pos * (1 + _R_QUANTILE_FUZZ))
+            is_whole = not pos > whole
+        else:
+            pos = n * float(pct) / 100.0
+            whole = math.floor(pos)
+            is_whole = pos == whole
+        if is_whole and 0 < whole < n:
+            pairs.append((whole - 1, whole))
+        else:
+            k = whole if is_whole else whole + 1
+            k = min(max(k, 1), n) - 1
+            pairs.append((k, k))
+    ordered = np.partition(vals, sorted({i for pair in pairs for i in pair}))
+    # Python floats: inf + -inf is a silent NaN, not a numpy RuntimeWarning.
+    return [
+        float(ordered[a]) if a == b else (float(ordered[a]) + float(ordered[b])) / 2
+        for a, b in pairs
+    ]
+
+
+@returns_input_frame(needs=_winsor_columns)
 def winsor(
     data: pd.DataFrame,
     vars: Optional[List[str]] = None,
@@ -205,6 +275,8 @@ def winsor(
     subset: Optional[Union[str, pd.Series, np.ndarray]] = None,
     by: Optional[Union[str, List[str]]] = None,
     trim: bool = False,
+    *,
+    include_infinite: bool = False,
 ) -> pd.DataFrame:
     """
     Winsorize variables at specified percentiles.
@@ -228,7 +300,10 @@ def winsor(
         Percentile definition. ``'stata'`` is Stata's ``_pctile``
         default, used by ``winsor2`` (the empirical
         quantile, averaging the two order statistics when ``n p / 100``
-        is an integer; numpy's ``'averaged_inverted_cdf'``). Any other
+        is an integer). ``'r'`` is R's ``quantile(type = 2)``, used by
+        ``farr::winsorize``: the same definition, computed as R does. The
+        two give the same cutoffs except at a few uncommon percentiles
+        (see Notes). Any other
         value is passed to :func:`numpy.percentile` as its ``method``;
         ``'linear'`` reproduces StatsPAI before 1.33.
     subset : str, boolean Series or array, optional
@@ -246,11 +321,24 @@ def winsor(
         variable at a time removes a different set of rows for each; a
         regression on several trimmed variables loses every row trimmed in
         any of them.
+    include_infinite : bool, default False
+        Count ``-inf`` and ``+inf`` as the smallest and largest values when
+        computing the cutoffs, then pull them in (or, with ``trim=True``,
+        set them to missing) like any other value, as R's
+        ``farr::winsorize()`` and ``farr::truncate()`` do. By default
+        infinite values are left out of the cutoffs and left as they are,
+        with a warning. NaN is missing either way. Needs
+        ``method='stata'`` or ``'r'``. A cutoff that is itself infinite (more
+        infinite values in a tail than the percentile cuts off) leaves
+        that tail unchanged.
 
     Returns
     -------
     pd.DataFrame
-        DataFrame with winsorized variables.
+        DataFrame with winsorized variables. A polars ``DataFrame`` or
+        ``LazyFrame`` comes back as one, with the other columns exactly as
+        they were passed and missing values as null, so the call fits a
+        chain: ``df.pipe(sp.winsor, vars=["x"], replace=True)``.
 
     Examples
     --------
@@ -278,7 +366,25 @@ def winsor(
 
     The ``'stata'`` percentile is also R's ``quantile(type = 2)``, so
     ``sp.winsor(df, [v], cuts=(1, 99))`` equals ``farr::winsorize(v, 0.01)``
-    and ``trim=True`` equals ``farr::truncate(v, 0.01)``.
+    and ``trim=True`` equals ``farr::truncate(v, 0.01)``. With ``by=``
+    it equals ``group_by(g) |> mutate(across(v, winsorize))``, with two
+    exceptions that each raise a warning: infinite values are left out
+    of the cut-offs (farr counts them and pulls them in;
+    ``include_infinite=True`` does the same), and rows with
+    a missing group key are left alone (dplyr winsorizes them as one
+    more group).
+
+    Stata and R can differ by one order statistic at a few percentiles
+    other than the usual 1, 5, 10, 90, 95 and 99: with 100 values the 7th
+    percentile is 7.5 in Stata (``100 * 7 / 100`` is exactly 7, so two
+    values are averaged) and 8 in R (``100 * 0.07`` is
+    7.000000000000001). ``method='stata'`` follows Stata and
+    ``method='r'`` follows R, where ``cuts=(lo, hi)`` is
+    ``quantile(v, c(lo, hi) / 100, type = 2)``, that is
+    ``farr::winsorize(v, p_low = lo / 100, p_high = hi / 100)``. farr's
+    one-argument form takes the upper probability as ``1 - prob``, which
+    is not always the same double as ``hi / 100`` (``1 - 0.42`` against
+    ``0.58``) and can move the upper cutoff by one more order statistic.
 
     Before 1.33 the cutoffs used numpy's linear interpolation, which
     differs from ``winsor2`` on every variable whose ``n p / 100`` is not
@@ -289,12 +395,22 @@ def winsor(
 
     if vars is None:
         vars = list(df.select_dtypes(include=[np.number]).columns)
-    np_method = "averaged_inverted_cdf" if str(method).lower() == "stata" else method
+    rule = str(method).lower() if str(method).lower() in ("stata", "r") else None
+    if include_infinite and rule is None:
+        raise MethodIncompatibility(
+            f"sp.winsor: include_infinite=True needs method='stata' or 'r', "
+            f"got method={method!r}. The other methods interpolate between "
+            "order statistics, which is undefined next to an infinite value.",
+            recovery_hint="Drop method= (the default is 'stata') or pass "
+            "method='r', or set the infinite values to NaN first.",
+        )
     if trim and suffix == "_w":
         suffix = "_tr"
 
     check_columns(df, {"vars": list(vars), "by": by}, function="sp.winsor")
     lo_pct, hi_pct = cuts
+    if rule is not None and not (0 <= lo_pct <= 100 and 0 <= hi_pct <= 100):
+        raise ValueError("Percentiles must be in the range [0, 100]")
     if subset is None:
         in_sample = np.ones(len(df), dtype=bool)
     elif isinstance(subset, str):
@@ -310,26 +426,72 @@ def winsor(
     else:
         by_cols = [by] if isinstance(by, str) else list(by)
         groups = df.groupby(by_cols, dropna=False, sort=False).ngroup().to_numpy()
-        in_sample = in_sample & df[by_cols].notna().all(axis=1).to_numpy()
+        key_missing = df[by_cols].isna().any(axis=1).to_numpy() & in_sample
+        if key_missing.any():
+            left = "keep their value" if replace else "get NaN in the new columns"
+            _warn(
+                StatsPAIWarning,
+                f"sp.winsor: {int(key_missing.sum())} row(s) have a missing "
+                f"value in by={by_cols}; they get no cut-offs and {left}, as "
+                "in Stata's winsor2 by(). dplyr's group_by() (e.g. with "
+                "farr::winsorize) treats the missing key as a group of its "
+                "own and winsorizes it.",
+                stacklevel=3,
+                recovery_hint="Drop or fill the rows with a missing group key "
+                "before calling sp.winsor.",
+                diagnostics={"rows_missing_by": int(key_missing.sum())},
+            )
+        in_sample = in_sample & ~key_missing
 
     for var in vars:
         col = df[var].values.astype(float)
-        valid = np.isfinite(col)
+        valid = ~np.isnan(col) if include_infinite else np.isfinite(col)
         use = valid & in_sample
+        n_inf = int((np.isinf(col) & in_sample).sum())
+        if n_inf and not include_infinite:
+            left = "stay infinite" if replace else f"get NaN in {var + suffix}"
+            _warn(
+                StatsPAIWarning,
+                f"sp.winsor: {var} has {n_inf} infinite value(s); they are "
+                f"left out of the cut-offs and {left}. farr::winsorize (R) "
+                "counts them in the quantile and pulls them in to the "
+                "cut-offs, which also moves the cut-offs; Stata has no "
+                "infinite values.",
+                stacklevel=3,
+                recovery_hint="Set infinite values to NaN (e.g. from a "
+                "division by zero) before winsorizing, or pass "
+                "include_infinite=True if they should count as extreme "
+                "observations, as in farr::winsorize.",
+                diagnostics={"variable": var, "n_infinite": n_inf},
+            )
 
         winsorized = col.copy()
-        for gcode in np.unique(groups[use]):
-            rows = use & (groups == gcode)
-            lo_val, hi_val = np.percentile(
-                col[rows], [lo_pct, hi_pct], method=np_method
-            )
+        # One stable sort on the group code instead of one mask per group:
+        # a mask per group is O(groups x rows) (150 s for 20,000 groups on
+        # 2 million rows). The stable sort keeps the rows of a group in
+        # data order, so each group reaches the percentile exactly as before.
+        used = np.flatnonzero(use)
+        used = used[np.argsort(groups[used], kind="stable")]
+        codes = groups[used]
+        starts = np.flatnonzero(np.r_[True, codes[1:] != codes[:-1]])[: len(used)]
+        stops = np.r_[starts[1:], len(used)]
+        for start, stop in zip(starts, stops):
+            rows = used[start:stop]
+            vals = col[rows]
+            if rule is not None:
+                lo_val, hi_val = _type2_cuts(vals, lo_pct, hi_pct, rule)
+                # Midway between -inf and +inf there is no cut-off: that
+                # tail is left alone, as R's `x[x < NaN] <- ...` does.
+                lo_val = -np.inf if lo_val != lo_val else lo_val
+                hi_val = np.inf if hi_val != hi_val else hi_val
+            else:
+                lo_val, hi_val = np.percentile(vals, [lo_pct, hi_pct], method=method)
             if trim:
-                vals = col[rows]
                 winsorized[rows] = np.where(
                     (vals < lo_val) | (vals > hi_val), np.nan, vals
                 )
             else:
-                winsorized[rows] = np.clip(col[rows], lo_val, hi_val)
+                winsorized[rows] = np.clip(vals, lo_val, hi_val)
 
         if replace:
             df[var] = winsorized

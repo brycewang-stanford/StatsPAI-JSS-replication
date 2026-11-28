@@ -378,6 +378,17 @@ def _pipeline_did(
     covariates = arguments.get("covariates") or []
     if not (y and treat and time):
         return {"error": "pipeline_did requires y / treat / time"}
+    if cohort and not unit_id:
+        # cohort= promises Callaway-Sant'Anna; without id= the pipeline used
+        # to fall back to the 2x2 did silently.
+        return {
+            "error": (
+                "pipeline_did: cohort= selects callaway_santanna, which needs "
+                "the unit id; pass id=<unit column>."
+            ),
+            "error_kind": "missing_argument",
+            "expected_argument": "id",
+        }
 
     stages: List[Dict[str, Any]] = []
     degradations: List[Dict[str, Any]] = []
@@ -1126,6 +1137,37 @@ def _pipeline_rd(
 # ----------------------------------------------------------------------
 
 
+def _with_report(out: Dict[str, Any]) -> Dict[str, Any]:
+    """Put the primary fit's ``report`` first in a pipeline payload.
+
+    A pipeline's stages list what was run; the report is the one answer
+    they add up to (``result.report()`` on the primary fit).
+    """
+    rid = out.get("result_id") if isinstance(out, dict) else None
+    if not rid or "error" in out:
+        return out
+    primary = RESULT_CACHE.get(rid)
+    reporter = getattr(primary, "report", None)
+    if not callable(reporter):
+        return out
+    try:
+        rep = reporter()
+    except Exception as exc:
+        from ..workflow._degradation import record_degradation
+
+        record_degradation(
+            out.setdefault("degradations", []), section="report", exc=exc
+        )
+        return out
+    if rep is None:
+        return out
+    from ..core.results import _to_jsonable
+
+    head = {k: out[k] for k in ("pipeline", "method") if k in out}
+    rest = {k: v for k, v in out.items() if k not in head}
+    return {**head, "report": _to_jsonable(rep), **rest}
+
+
 def execute_pipeline_tool(
     name: str,
     arguments: Dict[str, Any],
@@ -1134,26 +1176,50 @@ def execute_pipeline_tool(
     detail: str = "agent",
     as_handle: bool = False,
 ) -> Dict[str, Any]:
+    from .workflow_tools import refuse_unknown_arguments
+
+    # Each pipeline reads a fixed set of keys; anything else (cluster=,
+    # p=, weights=, robust=) used to be dropped, and the report showed the
+    # default fit as if it were the one requested.
+    refused = refuse_unknown_arguments(
+        name,
+        arguments,
+        PIPELINE_TOOL_SPECS,
+        extra={n: frozenset() for n in PIPELINE_TOOL_NAMES},
+    )
+    if refused is not None:
+        refused["hint"] = (
+            refused.get("hint", "")
+            + " For estimator options, fit with the estimator's own tool "
+            "(as_handle=true) and chain audit_result / sensitivity_from_result."
+        ).strip()
+        return refused
     if name == "pipeline_did":
-        return _pipeline_did(
-            arguments,
-            data,
-            detail=detail,
-            as_handle=as_handle,
+        return _with_report(
+            _pipeline_did(
+                arguments,
+                data,
+                detail=detail,
+                as_handle=as_handle,
+            )
         )
     if name == "pipeline_iv":
-        return _pipeline_iv(
-            arguments,
-            data,
-            detail=detail,
-            as_handle=as_handle,
+        return _with_report(
+            _pipeline_iv(
+                arguments,
+                data,
+                detail=detail,
+                as_handle=as_handle,
+            )
         )
     if name == "pipeline_rd":
-        return _pipeline_rd(
-            arguments,
-            data,
-            detail=detail,
-            as_handle=as_handle,
+        return _with_report(
+            _pipeline_rd(
+                arguments,
+                data,
+                detail=detail,
+                as_handle=as_handle,
+            )
         )
     return {
         "error": f"unknown pipeline tool: {name!r}",

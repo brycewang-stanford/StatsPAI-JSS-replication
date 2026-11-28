@@ -61,7 +61,6 @@
       "alpha",
       "n_obs",
       "citation_key",
-      "seed_injected",
       "replay",
       "result_id",
       "result_uri",
@@ -74,6 +73,7 @@
     "audit_payload_keys": [
       "method",
       "method_family",
+      "verdict",
       "checks",
       "summary",
       "coverage",

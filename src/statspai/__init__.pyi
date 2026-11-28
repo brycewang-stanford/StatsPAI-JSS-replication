@@ -50,6 +50,22 @@ from ._citation import citation as citation
 from ._doctor import doctor as doctor
 from ._routing import decision_guide as decision_guide
 from ._routing import route as route
+from .adverse_selection._results import EFCWelfareResult as EFCWelfareResult
+from .adverse_selection._results import PooledPriceRatioResult as PooledPriceRatioResult
+from .adverse_selection._results import (
+    PositiveCorrelationResult as PositiveCorrelationResult,
+)
+from .adverse_selection._results import PrivateInfoBoundResult as PrivateInfoBoundResult
+from .adverse_selection._results import (
+    RiskClassSelectionResult as RiskClassSelectionResult,
+)
+from .adverse_selection.elicitation import private_info_bound as private_info_bound
+from .adverse_selection.risk_class import risk_class_selection as risk_class_selection
+from .adverse_selection.tests import efc_welfare as efc_welfare
+from .adverse_selection.tests import (
+    positive_correlation_test as positive_correlation_test,
+)
+from .adverse_selection.unraveling import pooled_price_ratio as pooled_price_ratio
 from .agent._translation._coverage import translation_coverage as translation_coverage
 from .agent._translation._r import from_r as from_r
 from .agent._translation._stata import from_stata as from_stata
@@ -187,6 +203,9 @@ from .causal_rl.offline_safe import OfflineSafeResult as OfflineSafeResult
 from .causal_rl.offline_safe import offline_safe_policy as offline_safe_policy
 from .causal_text.llm_annotator import LLMAnnotatorResult as LLMAnnotatorResult
 from .causal_text.llm_annotator import llm_annotator_correct as llm_annotator_correct
+from .causal_text.llm_coding import LLMClientRequired as LLMClientRequired
+from .causal_text.llm_coding import LLMCodingResult as LLMCodingResult
+from .causal_text.llm_coding import llm_code_responses as llm_code_responses
 from .causal_text.text_treatment import TextTreatmentResult as TextTreatmentResult
 from .causal_text.text_treatment import text_treatment_effect as text_treatment_effect
 from .censoring.ipcw import IPCWResult as IPCWResult
@@ -237,6 +256,7 @@ from .conformal_causal.extended import (
 from .conformal_causal.extended import conformal_continuous as conformal_continuous
 from .conformal_causal.extended import conformal_interference as conformal_interference
 from .conformal_causal.regression import conformal_regression as conformal_regression
+from .core._silence import silence as silence
 from .core._spec_counter import reset_spec_counter as reset_spec_counter
 from .core.effect_summary import EffectSummary as EffectSummary
 from .core.effect_summary import effect_summary as effect_summary
@@ -310,6 +330,8 @@ from .decomposition.oaxaca import gelbach as gelbach
 from .decomposition.oaxaca import oaxaca as oaxaca
 from .decomposition.rif import rif_decomposition as rif_decomposition
 from .decomposition.rif import rifreg as rifreg
+from .decomposition.shapley_r2 import ShapleyR2Result as ShapleyR2Result
+from .decomposition.shapley_r2 import shapley_r2 as shapley_r2
 from .decomposition.yu_elwert import YuElwertResult as YuElwertResult
 from .decomposition.yu_elwert import yu_elwert_decompose as yu_elwert_decompose
 from .deepiv.deep_iv import DeepIV as DeepIV
@@ -372,6 +394,8 @@ from .did._honest_moments import honest_did_from_result as honest_did_from_resul
 from .did._staggered_rollout import staggered_cs as staggered_cs
 from .did._staggered_rollout import staggered_rollout as staggered_rollout
 from .did._staggered_rollout import staggered_sa as staggered_sa
+from .did._workflow_spec import DiDStep as DiDStep
+from .did._workflow_spec import did_protocol as did_protocol
 from .did._xtevent_smpath import xtevent_smpath as xtevent_smpath
 from .did.aggte import aggte as aggte
 from .did.analysis import DIDAnalysis as DIDAnalysis
@@ -419,6 +443,8 @@ from .did.event_study import event_study as event_study
 from .did.few_treated import did_few_treated as did_few_treated
 from .did.functional_form import distributional_did as distributional_did
 from .did.functional_form import functional_form_test as functional_form_test
+from .did.fuzzy_did import FuzzyDiDResult as FuzzyDiDResult
+from .did.fuzzy_did import fuzzy_did as fuzzy_did
 from .did.gardner_2s import gardner_did as did_2stage
 from .did.gardner_2s import gardner_did as gardner_did
 from .did.harvest import HarvestDIDResult as HarvestDIDResult
@@ -431,6 +457,7 @@ from .did.lp_did import lp_did as lp_did
 from .did.misclassified import did_misclassified as did_misclassified
 from .did.overlap_did import dl_propensity_score as dl_propensity_score
 from .did.overlap_did import overlap_weighted_did as overlap_weighted_did
+from .did.placebo_dates import assign_placebo_dates as assign_placebo_dates
 from .did.plots import bacon_plot as bacon_plot
 from .did.plots import cohort_event_study_plot as cohort_event_study_plot
 from .did.plots import did_plot as did_plot
@@ -473,6 +500,8 @@ from .did.wooldridge_did import etwfe as etwfe
 from .did.wooldridge_did import etwfe_emfx as etwfe_emfx
 from .did.wooldridge_did import twfe_decomposition as twfe_decomposition
 from .did.wooldridge_did import wooldridge_did as wooldridge_did
+from .did.workflow import DiDWorkflow as DiDWorkflow
+from .did.workflow import did_workflow as did_workflow
 from .did.xtevent import xtevent as xtevent
 from .dml._diagnostics import DMLDiagnostics as DMLDiagnostics
 from .dml._diagnostics import dml_diagnostics as dml_diagnostics
@@ -530,6 +559,8 @@ from .dtr.q_learning import QLearningResult as QLearningResult
 from .dtr.q_learning import q_learning as q_learning
 from .dtr.snmm import SNMMResult as SNMMResult
 from .dtr.snmm import snmm as snmm
+from .epi.agreement import KrippendorffAlphaResult as KrippendorffAlphaResult
+from .epi.agreement import krippendorff_alpha as krippendorff_alpha
 from .epi.bradford_hill import bradford_hill as bradford_hill
 from .epi.diagnostic import DiagnosticTestResult as DiagnosticTestResult
 from .epi.diagnostic import KappaResult as KappaResult
@@ -584,6 +615,8 @@ from .experimental.msprt import msprt as msprt
 from .experimental.msprt import msprt_lambda as msprt_lambda
 from .experimental.optimal import OptimalDesignResult as OptimalDesignResult
 from .experimental.optimal import optimal_design as optimal_design
+from .experimental.srm import SRMResult as SRMResult
+from .experimental.srm import srm_test as srm_test
 from .experimental.switchback import switchback as switchback
 from .experimental.switchback import switchback_design as switchback_design
 from .fairness.core import FairnessAudit as FairnessAudit
@@ -661,6 +694,7 @@ from .gmm.arellano_bond import xtabond as xtabond
 from .gmm.arellano_bond import xtdpdsys as xtdpdsys
 from .gmm.general_gmm import gmm as gmm
 from .gmm.lsdvc import xtlsdvc as xtlsdvc
+from .gmm.smm import smm as smm
 from .help import HelpResult as HelpResult
 from .help import help as help
 from .imputation._mi_test import mi_test as mi_test
@@ -679,11 +713,19 @@ from .inference.bitest import bitest as bitest
 from .inference.bootstrap import BootstrapResult as BootstrapResult
 from .inference.bootstrap import bootstrap as bootstrap
 from .inference.conley import conley as conley
+from .inference.conley_sensitivity import (
+    ConleySensitivityResult as ConleySensitivityResult,
+)
+from .inference.conley_sensitivity import conley_sensitivity as conley_sensitivity
 from .inference.difference_in_means import difference_in_means as difference_in_means
 from .inference.effect_size import cor_test as cor_test
 from .inference.effect_size import esize as esize
 from .inference.front_door import front_door as front_door
 from .inference.g_computation import g_computation as g_computation
+from .inference.ibragimov_mueller import (
+    IbragimovMuellerResult as IbragimovMuellerResult,
+)
+from .inference.ibragimov_mueller import ibragimov_mueller as ibragimov_mueller
 from .inference.ipw import ipw as ipw
 from .inference.iv_wild import iv_wild_bootstrap as iv_wild_bootstrap
 from .inference.jackknife import cr2_se as cr2_se
@@ -693,6 +735,10 @@ from .inference.lm_lin import lm_lin as lm_lin
 from .inference.loneway import loneway as loneway
 from .inference.meta_analysis import MetaAnalysisResult as MetaAnalysisResult
 from .inference.meta_analysis import meta_analysis as meta_analysis
+from .inference.meta_regression import MetaRegressionResult as MetaRegressionResult
+from .inference.meta_regression import TrimFillResult as TrimFillResult
+from .inference.meta_regression import meta_regression as meta_regression
+from .inference.meta_regression import trim_and_fill as trim_and_fill
 from .inference.multiway_cluster import cluster_robust_se as cluster_robust_se
 from .inference.multiway_cluster import cr3_jackknife_vcov as cr3_jackknife_vcov
 from .inference.multiway_cluster import multiway_cluster_vcov as multiway_cluster_vcov
@@ -701,6 +747,7 @@ from .inference.pate import pate as pate
 from .inference.ppi import ppi_mean as ppi_mean
 from .inference.ppi import ppi_ols as ppi_ols
 from .inference.randomization import FisherResult as FisherResult
+from .inference.randomization import RITestResult as RITestResult
 from .inference.randomization import fisher_exact as fisher_exact
 from .inference.randomization import ri_test as ri_test
 from .inference.rank_tests import ClassicTestResult as ClassicTestResult
@@ -720,6 +767,7 @@ from .inference.suest import SuestResult as SuestResult
 from .inference.suest import suest as suest
 from .inference.ttest import TTestResult as TTestResult
 from .inference.ttest import ttest as ttest
+from .inference.two_step_bootstrap import two_step_bootstrap as two_step_bootstrap
 from .inference.twoway_cluster import twoway_cluster as twoway_cluster
 from .inference.vcov_refit import vcov as vcov
 from .inference.vcov_refit import vcov_compare as vcov_compare
@@ -767,11 +815,14 @@ from .interference.spillover import spillover as spillover
 from .interference.two_stage import two_stage_interference as two_stage_interference
 from .iv.continuous_late import ContinuousLATEResult as ContinuousLATEResult
 from .iv.continuous_late import continuous_iv_late as continuous_iv_late
+from .iv.expected_instrument import ExpectedInstrumentResult as ExpectedInstrumentResult
+from .iv.expected_instrument import expected_instrument as expected_instrument
 from .iv.iv_diag import IVDiagResult as IVDiagResult
 from .iv.iv_diag import iv_compare as iv_compare
 from .iv.iv_diag import iv_diag as iv_diag
 from .iv.kernel_iv import KernelIVResult as KernelIVResult
 from .iv.kernel_iv import kernel_iv as kernel_iv
+from .iv.recentered import recentered_iv as recentered_iv
 from .iv.zero_first_stage import ZeroFirstStageResult as ZeroFirstStageResult
 from .iv.zero_first_stage import zero_first_stage as zero_first_stage
 from .longitudinal import analyze as longitudinal_analyze
@@ -875,14 +926,21 @@ from .mcmc.mprobit import bayes_mnprobit as bayes_mnprobit
 from .mcmc.mprobit import bayes_mvprobit as bayes_mvprobit
 from .mcmc.regress import BayesRegressResult as BayesRegressResult
 from .mcmc.regress import bayes_regress as bayes_regress
+from .mcmc.semiparametric import SemiparametricBayesResult as SemiparametricBayesResult
+from .mcmc.semiparametric import semiparametric_bayes as semiparametric_bayes
 from .mcmc.shrinkage import bayes_shrink as bayes_shrink
 from .mcmc.simulation import abc as abc
 from .mcmc.sur import bayes_sur as bayes_sur
 from .mcmc.sv import stochvol as stochvol
 from .mcmc.trees import BARTResult as BARTResult
 from .mcmc.trees import bart as bart
+from .measurement_error.eivreg import eivreg as eivreg
+from .measurement_error.noisy_covariates import noisy_covariates as noisy_covariates
+from .measurement_error.simex import simex as simex
 from .mediation.four_way import FourWayResult as FourWayResult
 from .mediation.four_way import four_way_decomposition as four_way_decomposition
+from .mediation.iv_mediate import IVMediateResult as IVMediateResult
+from .mediation.iv_mediate import iv_mediate as iv_mediate
 from .mediation.mediate import MediationAnalysis as MediationAnalysis
 from .mediation.mediate import mediate as mediate
 from .mediation.mediate import mediate_interventional as mediate_interventional
@@ -954,12 +1012,15 @@ from .metalearners.metalearners import SLearner as SLearner
 from .metalearners.metalearners import TLearner as TLearner
 from .metalearners.metalearners import XLearner as XLearner
 from .metalearners.metalearners import metalearner as metalearner
+from .mht.index import SummaryIndexResult as SummaryIndexResult
+from .mht.index import summary_index as summary_index
 from .mht.romano_wolf import RomanoWolfResult as RomanoWolfResult
 from .mht.romano_wolf import adjust_pvalues as adjust_pvalues
 from .mht.romano_wolf import benjamini_hochberg as benjamini_hochberg
 from .mht.romano_wolf import bonferroni as bonferroni
 from .mht.romano_wolf import holm as holm
 from .mht.romano_wolf import romano_wolf as romano_wolf
+from .mht.sharpened import sharpened_qvalues as sharpened_qvalues
 from .mht.westfall_young import westfall_young as westfall_young
 from .msm.msm import MarginalStructuralModel as MarginalStructuralModel
 from .msm.msm import msm as msm
@@ -1106,6 +1167,8 @@ from .output.sumstats import balance_table as balance_table
 from .output.sumstats import sumstats as sumstats
 from .output.tab import tab as tab
 from .panel import panel as panel
+from .panel.akm import AKMResult as AKMResult
+from .panel.akm import akm as akm
 from .panel.fama_macbeth import fama_macbeth as fama_macbeth
 from .panel.feols import FEOLSResult as FEOLSResult
 from .panel.feols import feols as hdfe_ols
@@ -1115,6 +1178,7 @@ from .panel.hdfe import SlopeSpec as SlopeSpec
 from .panel.hdfe import absorb_ols as absorb_ols
 from .panel.hdfe import demean as demean
 from .panel.interactive_fe import interactive_fe as interactive_fe
+from .panel.leave_out import leave_out_mean as leave_out_mean
 from .panel.mmqreg import mmqreg as mmqreg
 from .panel.panel_binary import panel_logit as panel_logit
 from .panel.panel_binary import panel_probit as panel_probit
@@ -1175,6 +1239,7 @@ from .postestimation.margins import margins_table as margins_table
 from .postestimation.margins import marginsplot as marginsplot
 from .postestimation.margins import pwcompare as pwcompare
 from .postestimation.nlcom import nlcom as nlcom
+from .postestimation.standardize import standardize_coefs as standardize_coefs
 from .power.design_analysis import RetrodesignResult as RetrodesignResult
 from .power.design_analysis import retrodesign as retrodesign
 from .power.power import PowerResult as PowerResult
@@ -1220,7 +1285,6 @@ from .qte.beyond_average import BeyondAverageResult as BeyondAverageResult
 from .qte.beyond_average import beyond_average_late as beyond_average_late
 from .qte.dist_iv import DistIVResult as DistIVResult
 from .qte.dist_iv import dist_iv as dist_iv
-from .qte.dist_iv import kan_dlate as kan_dlate
 from .qte.distributional import DTEResult as DTEResult
 from .qte.distributional import distributional_te as distributional_te
 from .qte.hd_panel import HDPanelQTEResult as HDPanelQTEResult
@@ -1305,6 +1369,7 @@ from .registry import function_schema as function_schema
 from .registry import list_functions as list_functions
 from .registry import search_functions as search_functions
 from .registry import support_tier as support_tier
+from .regression._fmm_result import FMMResult as FMMResult
 from .regression.advanced_iv import jive as jive
 from .regression.advanced_iv import lasso_iv as lasso_iv
 from .regression.advanced_iv import liml as liml
@@ -1316,6 +1381,7 @@ from .regression.count import poisson as poisson
 from .regression.count import ppmlhdfe as ppmlhdfe
 from .regression.count import xtnbreg as xtnbreg
 from .regression.et_count import etpoisson as etpoisson
+from .regression.fmm import fmm as fmm
 from .regression.fracreg import betareg as betareg
 from .regression.fracreg import fracreg as fracreg
 from .regression.gam import GAMResult as GAMResult
@@ -1471,6 +1537,8 @@ from .spatial.models.ml import sdm as sdm
 from .spatial.models.ml import sem as sem
 from .spatial.models.ml import slx as slx
 from .spatial.panel.estimator import spatial_panel as spatial_panel
+from .spatial.treatments import SpatialTreatmentResult as SpatialTreatmentResult
+from .spatial.treatments import spatial_treatment as spatial_treatment
 from .spatial.utils import distance_to_feature as distance_to_feature
 from .spatial.utils import line_length_in_polygon as line_length_in_polygon
 from .spatial.utils import share_within_buffer as share_within_buffer
@@ -1482,8 +1550,14 @@ from .spatial.weights.distance import distance_band as distance_band
 from .spatial.weights.distance import kernel_weights as kernel_weights
 from .spatial.weights.distance import knn_weights as knn_weights
 from .structural._blp_result import BLPResult as BLPResult
+from .structural._choo_siow_result import ChooSiowResult as ChooSiowResult
+from .structural._choo_siow_result import MatchingEquilibrium as MatchingEquilibrium
 from .structural.blp import blp as blp
 from .structural.blp import blp_instruments as blp_instruments
+from .structural.choo_siow import choo_siow as choo_siow
+from .structural.ddc._result import DDCResult as DDCResult
+from .structural.ddc.estimate import ddc as ddc
+from .structural.ddc.simulate import dgp_ddc as dgp_ddc
 from .structural.path_analysis import PathAnalysisResult as PathAnalysisResult
 from .structural.path_analysis import path_analysis as path_analysis
 from .structural.production._dispatcher import prod_fn as prod_fn
@@ -1498,7 +1572,6 @@ from .structural.production.op_lp_acf import levinsohn_petrin as levpet
 from .structural.production.op_lp_acf import olley_pakes as olley_pakes
 from .structural.production.op_lp_acf import olley_pakes as opreg
 from .structural.production.wooldridge import wooldridge_prod as wooldridge_prod
-from .surrogate.index import SurrogateResult as SurrogateResult
 from .surrogate.index import long_term_from_short as long_term_from_short
 from .surrogate.index import proximal_surrogate_index as proximal_surrogate_index
 from .surrogate.index import surrogate_index as surrogate_index
@@ -1630,6 +1703,7 @@ from .timeseries.cointegration import johansen as johansen
 from .timeseries.corrgram import corrgram as corrgram
 from .timeseries.dlm import DLMResult as DLMResult
 from .timeseries.dlm import dlm as dlm
+from .timeseries.dm_test import dm_test as dm_test
 from .timeseries.forecast_accuracy import TSCVResult as TSCVResult
 from .timeseries.forecast_accuracy import forecast_accuracy as forecast_accuracy
 from .timeseries.forecast_accuracy import tscv as tscv

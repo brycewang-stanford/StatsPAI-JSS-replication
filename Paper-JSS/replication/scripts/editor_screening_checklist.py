@@ -554,7 +554,7 @@ def _build_items(artifacts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
                 if data_summary.get("public_original_extract_csv_count") != 7
                 else "",
                 "data provenance R/Stata fixture CSV count drift"
-                if data_summary.get("same_byte_r_stata_fixture_csv_count") != 94
+                if data_summary.get("same_byte_r_stata_fixture_csv_count") != 96
                 else "",
             ],
         ),

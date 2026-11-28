@@ -125,8 +125,10 @@ def _draw(name: str, seed: int) -> dict:
     df["d"], df["y"] = d, y
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
+        # Gradient boosting was the PLR default until 1.45. Naming it keeps
+        # this arm on the learner the stored draws were run with.
         base = sp.dml(df, y="y", d="d", X=cols, model="plr", n_folds=5,
-                      random_state=seed)
+                      random_state=seed, ml_g="gbm", ml_m="gbm")
         stack = sp.dml_model_averaging(df, y="y", treat="d", covariates=cols,
                                        n_folds=5, seed=seed,
                                        weight_rule="short_stacking")

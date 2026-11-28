@@ -20,19 +20,26 @@ Causal Inference* 6(2).
 
 Notes
 -----
-This implementation performs **level-alpha** subset search using the
-two-sample mean-plus-variance test (Chow test equivalent for linear
-models). For large p, pass ``max_subset_size`` < p to keep runtime
-tractable.
+This implementation performs a **level-alpha** subset search. The
+invariance of a subset is tested on the residuals of the pooled
+regression, for equal means and equal variances across environments. Two
+versions of that test are available (``test=``): a one-way analysis of
+variance with Levene's test, the default, and the environment-against-
+the-rest t and F tests of Peters et al.'s approximate method, which is
+what R ``InvariantCausalPrediction::ICP(test = "normal")`` computes. For
+large p, pass ``max_subset_size`` < p to keep runtime tractable.
 """
 
 from __future__ import annotations
+
 from dataclasses import dataclass
 from itertools import combinations
 from typing import Any
+
 import numpy as np
 import pandas as pd
 from scipy import stats
+
 from .._result_serialize import ResultProtocolMixin
 
 
@@ -51,10 +58,13 @@ class ICPResult(ResultProtocolMixin):
     rejection_reason : dict
         Maps each rejected subset to a human-readable reason string.
     alpha : float
-        Family-wise significance level used.
+        Level at which each subset's invariance test was run.
     coefficients : dict
-        ``var -> (lo, hi)`` 95% confidence interval for each parent's
-        coefficient in the pooled OLS fit on ``parents``.
+        ``var -> (lo, hi)`` confidence interval for each parent's
+        coefficient: the union, over the accepted subsets, of the OLS
+        interval at level ``1 - alpha/2`` (normal quantile), as R
+        ``InvariantCausalPrediction::ICP`` reports ``ConfInt``. It follows
+        ``alpha``.
     method : str
         ``"linear"`` or ``"nonlinear"``.
 
@@ -85,10 +95,16 @@ class ICPResult(ResultProtocolMixin):
     method: str
 
     def summary(self) -> str:
+        if not self.accepted_subsets:
+            return (
+                f"ICP @ alpha={self.alpha}: no subset accepted, not even the "
+                "empty set; the invariance model is rejected for these data."
+            )
         if not self.parents:
             return (
-                f"ICP @ alpha={self.alpha}: no subset accepted -- the empty "
-                f"set is the only provably-causal estimate (conservative)."
+                f"ICP @ alpha={self.alpha}: {len(self.accepted_subsets)} "
+                "subsets accepted, with an empty intersection; no variable "
+                "is a provable parent (the conservative answer)."
             )
         lines = [
             f"ICP (method={self.method}, alpha={self.alpha}) -- "
@@ -116,6 +132,7 @@ def icp(
     alpha: float = 0.05,
     method: str = "linear",
     max_subset_size: int | None = None,
+    test: str = "anova",
 ) -> ICPResult:
     """Infer the direct parents of ``y`` via Invariant Causal Prediction.
 
@@ -129,13 +146,30 @@ def icp(
         Integer-coded environment label (length n). At least two
         environments required; more give stronger identification.
     alpha : float, default 0.05
-        Family-wise significance level.
+        Level of each subset's invariance test. A subset is accepted when
+        its p-value is at least ``alpha``; only the test of the true
+        parent set matters for the guarantee that ``parents`` is a subset
+        of the true parents with probability at least ``1 - alpha``, so no
+        correction for the number of subsets is applied (as in R
+        ``InvariantCausalPrediction::ICP``).
     method : {"linear", "nonlinear"}, default "linear"
         Linear uses F-test on residual distributions; ``nonlinear``
         uses a two-sample K-S test on residuals from a local linear
         fit, per Heinze-Deml et al. 2018.
     max_subset_size : int, optional
         Cap on the cardinality of subsets tested. Default: min(p, 6).
+    test : {"anova", "normal"}, default "anova"
+        Invariance test of the linear method, on the residuals of the
+        pooled least-squares fit. ``"anova"`` compares all environments at
+        once: a one-way analysis of variance for the means and Levene's
+        test for the variances, the smaller p-value doubled. ``"normal"``
+        compares each environment with the rest: Welch's t test for the
+        means and the two-sided F test for the variances, the smallest
+        p-value multiplied by ``2 * (K - 1)`` for ``K`` environments. The
+        second is the approximate test of Peters et al. (2016) as R
+        ``InvariantCausalPrediction::ICP(test = "normal")`` runs it, and
+        with it the accepted sets and the intervals are that function's.
+        Ignored by ``method="nonlinear"``.
 
     Returns
     -------
@@ -161,12 +195,32 @@ def icp(
     y = np.asarray(y, dtype=float)
     env = np.asarray(environment)
     n, p = X.shape
-    assert len(y) == n and len(env) == n
+    if len(y) != n or len(env) != n:
+        from ..exceptions import MethodIncompatibility
+
+        raise MethodIncompatibility(
+            f"icp: X has {n} rows but y has {len(y)} and environment " f"{len(env)}.",
+            recovery_hint="Pass y and environment aligned with the rows of X.",
+        )
     env_labels = np.unique(env)
     if len(env_labels) < 2:
         raise ValueError("ICP needs at least 2 environments.")
 
-    per_subset_alpha = alpha / max(1, 2**p - 1)
+    from ._data import check_alpha
+
+    check_alpha(alpha, "icp")
+    if test not in ("anova", "normal"):
+        from ..exceptions import MethodIncompatibility
+
+        raise MethodIncompatibility(
+            f"icp: test={test!r} is not available.",
+            recovery_hint="Use test='anova' or test='normal'.",
+            diagnostics={"test": test},
+        )
+    # Each subset is tested at alpha. Through 1.41 alpha was divided by
+    # 2**p - 1, so adding pure-noise predictors made the test of every
+    # subset stricter and the true parent dropped out of the intersection.
+    per_subset_alpha = alpha
 
     if max_subset_size is None:
         max_subset_size = min(p, 6)
@@ -181,13 +235,13 @@ def icp(
         for subset in combinations(cols, k):
             S = frozenset(subset)
             pval, reason = _invariance_test(
-                X[list(subset)].to_numpy(), y, env, method=method
+                X[list(subset)].to_numpy(), y, env, method=method, test=test
             )
             if pval >= per_subset_alpha:
                 accepted.append(S)
             else:
                 rejection[S] = (
-                    f"pval={pval:.4g} < alpha/m={per_subset_alpha:.2g}: " f"{reason}"
+                    f"pval={pval:.4g} < alpha={per_subset_alpha:.2g}: " f"{reason}"
                 )
 
     if not accepted:
@@ -202,23 +256,35 @@ def icp(
 
     parents = set.intersection(*(set(s) for s in accepted))
 
+    # Interval for each parent: the union over the accepted subsets of the
+    # OLS interval of that coefficient at level 1 - alpha/2 (normal
+    # quantile), which is how R InvariantCausalPrediction::ICP reports its
+    # confidence intervals. Through 1.41 this was a fixed 95% interval
+    # from the fit on the parents alone, whatever alpha was.
     coefficients: dict[str, tuple[float, float]] = {}
     if parents:
-        Xp = X[list(parents)].to_numpy()
-        Xp = np.column_stack([np.ones(n), Xp])
-        beta, *_ = np.linalg.lstsq(Xp, y, rcond=None)
-        resid = y - Xp @ beta
-        sigma2 = float(resid @ resid / max(n - Xp.shape[1], 1))
-        try:
-            xtx_inv = np.linalg.inv(Xp.T @ Xp)
-        except np.linalg.LinAlgError:
-            xtx_inv = np.linalg.pinv(Xp.T @ Xp)
-        se = np.sqrt(np.diag(sigma2 * xtx_inv))
-        for i, v in enumerate(sorted(parents), start=1):
-            coefficients[v] = (
-                float(beta[i] - 1.96 * se[i]),
-                float(beta[i] + 1.96 * se[i]),
-            )
+        z = float(stats.norm.ppf(1 - alpha / 4))
+        for S in accepted:
+            names = sorted(S)
+            Xs = np.column_stack([np.ones(n), X[names].to_numpy(dtype=float)])
+            beta, *_ = np.linalg.lstsq(Xs, y, rcond=None)
+            resid = y - Xs @ beta
+            sigma2 = float(resid @ resid / max(n - Xs.shape[1], 1))
+            try:
+                xtx_inv = np.linalg.inv(Xs.T @ Xs)
+            except np.linalg.LinAlgError:
+                xtx_inv = np.linalg.pinv(Xs.T @ Xs)
+            se = np.sqrt(np.diag(sigma2 * xtx_inv))
+            for i, v in enumerate(names, start=1):
+                if v not in parents:
+                    continue
+                lo = float(beta[i] - z * se[i])
+                hi = float(beta[i] + z * se[i])
+                if v in coefficients:
+                    lo = min(lo, coefficients[v][0])
+                    hi = max(hi, coefficients[v][1])
+                coefficients[v] = (lo, hi)
+        coefficients = {v: coefficients[v] for v in sorted(parents)}
 
     return ICPResult(
         parents=parents,
@@ -231,7 +297,7 @@ def icp(
 
 
 def _invariance_test(
-    X: np.ndarray, y: np.ndarray, env: np.ndarray, method: str
+    X: np.ndarray, y: np.ndarray, env: np.ndarray, method: str, test: str = "anova"
 ) -> tuple[float, str]:
     """Return (pvalue, reason) for the null hypothesis of invariance."""
     n = X.shape[0]
@@ -241,6 +307,24 @@ def _invariance_test(
     resid = y - X_with_const @ beta
 
     env_labels = np.unique(env)
+    if method == "linear" and test == "normal":
+        # Each environment against the rest: Welch t test for the mean of
+        # the residuals, two-sided F test for their variance; Bonferroni
+        # over the two tests and K - 1 environments.
+        smallest = 1.0
+        for e in env_labels:
+            inside = resid[env == e]
+            rest = resid[env != e]
+            if inside.size < 2 or rest.size < 2:
+                return 0.0, "environment too small"
+            p_mean = float(stats.ttest_ind(inside, rest, equal_var=False).pvalue)
+            ratio = inside.var(ddof=1) / rest.var(ddof=1)
+            tail = float(stats.f.cdf(ratio, inside.size - 1, rest.size - 1))
+            p_var = 2.0 * min(tail, 1.0 - tail)
+            smallest = min(smallest, p_mean, p_var)
+        factor = 2.0 * (len(env_labels) - 1)
+        return float(min(1.0, factor * smallest)), "mean/variance invariance"
+
     if method == "linear":
         means = []
         vars_ = []

@@ -88,9 +88,10 @@ def dispatch_registry_tool(
     if fn is None or not callable(fn):
         raise KeyError(name)
 
-    from ._default_seed import inject_default_seed
+    from ._default_seed import inject_default_seed, seed_uses, settle_injected_seed
 
     seed_injected = inject_default_seed(fn, arguments)
+    seed_marker = seed_uses()
 
     allowed = _allowed_kwargs(name, fn)
     kwargs = dict(arguments)
@@ -137,6 +138,7 @@ def dispatch_registry_tool(
     try:
         result = fn(**kwargs)
     except Exception as e:
+        settle_injected_seed(seed_injected, seed_marker, arguments, kwargs)
         envelope: Dict[str, Any] = {
             "error": f"{type(e).__name__}: {e}",
             "tool": name,
@@ -160,8 +162,16 @@ def dispatch_registry_tool(
                 }
         return envelope
 
+    # Reported only if the function seeded a generator with the filled
+    # value; otherwise it leaves the recorded arguments and the replay.
+    seed_injected = settle_injected_seed(
+        seed_injected, seed_marker, arguments, kwargs, result=result
+    )
+
     try:
-        out = _default_serializer(result, detail=detail)
+        out = _figure_payload(result, name)
+        if out is None:
+            out = _default_serializer(result, detail=detail)
     except Exception as e:
         return {
             "error": f"serializer_error: {type(e).__name__}: {e}",
@@ -171,6 +181,20 @@ def dispatch_registry_tool(
 
     if not isinstance(out, dict):
         out = {"value": out}
+    if name == "stata":
+        # Several estimation commands in one snippet: the reply is the last
+        # one's. Say how many ran and which results were not returned.
+        from ._translation._stata_run import last_stata_run
+
+        run = last_stata_run()
+        if run is not None:
+            out["n_estimation_commands"] = run["n_estimation_commands"]
+            if run["earlier_commands_not_returned"]:
+                out["earlier_commands_not_returned"] = run[
+                    "earlier_commands_not_returned"
+                ]
+                out["returned_command"] = run["returned_command"]
+                out["hint"] = run["hint"]
     if unsupported:
         out["_unsupported_args"] = unsupported
         out.setdefault(
@@ -209,9 +233,11 @@ def dispatch_registry_tool(
     ):
         from ..result_card import result_card as _result_card
         from ..workflow._degradation import record_degradation
+        from ._default_seed import reconcile_card_seed
 
         try:
             out["result_card"] = dict(_result_card(result))
+            reconcile_card_seed(out["result_card"], seed_injected)
         except Exception as e:  # noqa: BLE001 - the fit itself succeeded
             degr: list = []
             record_degradation(degr, section="result_card", exc=e, detail=name)
@@ -226,9 +252,45 @@ def dispatch_registry_tool(
         base_args={
             k: v for k, v in arguments.items() if not isinstance(v, pd.DataFrame)
         },
+        result=result,
     )
 
     return out
+
+
+def _figure_payload(result: Any, name: str) -> Optional[Dict[str, Any]]:
+    """A plotting function's return value as a PNG payload, else ``None``.
+
+    ``sp.rdplot`` / ``sp.overlap_plot`` / ``sp.balanceplot`` return a
+    matplotlib ``Figure``, ``Axes`` or ``(Figure, Axes)``. Serialised as a
+    value that was ``["Figure(1000x700)", "Axes(...)"]``: a follow-up the
+    server itself listed as ready came back with no picture. The PNG rides
+    under ``_plot_png``, which the MCP layer turns into an image block (the
+    same route ``plot_from_result`` uses).
+    """
+    import sys
+
+    if "matplotlib" not in sys.modules:
+        return None  # nothing in this process has drawn a figure
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
+
+    items = list(result) if isinstance(result, (tuple, list)) else [result]
+    if not items or not all(isinstance(x, (Figure, Axes)) for x in items):
+        return None
+    first = items[0]
+    fig = first if isinstance(first, Figure) else first.figure
+    from .workflow_tools import _figure_png
+
+    size = [float(v) for v in fig.get_size_inches()]
+    png = _figure_png(fig)
+    return {
+        "kind": name,
+        "figsize": size,
+        "mime_type": "image/png",
+        "image_bytes": len(png),
+        "_plot_png": png,
+    }
 
 
 __all__ = ["dispatch_registry_tool"]

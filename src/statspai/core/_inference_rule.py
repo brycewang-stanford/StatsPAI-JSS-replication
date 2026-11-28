@@ -30,7 +30,23 @@ def _df_value(df: float) -> Any:
 def _vcov_label(mi: Dict[str, Any]) -> str:
     for key in ("se_type", "vcov_type"):
         if isinstance(mi.get(key), str) and mi[key]:
-            return str(mi[key])
+            label = str(mi[key])
+            # sp.feols / sp.fepois record the cluster variables apart
+            # from the label: "CRV" alone does not say what was clustered.
+            cv = mi.get("clustervar")
+            if label in ("CRV", "CRV1", "CRV3") and cv:
+                names = cv if isinstance(cv, str) else ", ".join(map(str, cv))
+                g = mi.get("n_clusters")
+                multi = not isinstance(cv, str) and len(cv) > 1
+                if g is None:
+                    g_text = ""
+                elif multi:
+                    g_text = f", smallest G={int(g)}"
+                else:
+                    g_text = f", G={int(g)}"
+                detail = mi.get("vcov_type_detail") or label
+                return f"{detail}, cluster ({names}){g_text}"
+            return label
     if mi.get("gmm_vcov"):
         # GMM: robust= / cluster= pick the weight matrix, not the variance
         kind = "sandwich" if mi["gmm_vcov"] == "sandwich" else "efficient"
@@ -63,7 +79,8 @@ def _vcov_label(mi: Dict[str, Any]) -> str:
 def inference_rule(result: Any) -> Dict[str, Any]:
     """The variance, reference distribution and finite-sample convention.
 
-    Keys: ``vcov`` (label), ``distribution`` (``'t'`` or ``'z'``), ``df``
+    Keys: ``vcov`` (label), ``distribution`` (``'t'`` or ``'z'``;
+    ``'none'`` for a ``coef_only=True`` fit, which has no variance), ``df``
     (``None`` under z), ``joint_test`` (``'F(q, df)'`` or ``'chi2(q)'``),
     ``n_obs``; when recorded, ``n_clusters``, ``small`` (IV),
     ``ssc`` (panel), ``n_rows`` / ``n_groups`` (panel), and ``notes``.
@@ -81,6 +98,21 @@ def inference_rule(result: Any) -> Dict[str, Any]:
         "joint_test": "chi2(q)" if z else f"F(q, {_df_value(df)})",
         "n_obs": di.get("nobs"),
     }
+    if mi.get("inference") == "unavailable":
+        # coef_only=True, or collinear='pinv' on a rank-deficient design:
+        # no variance, so no reference distribution either
+        rule.update(
+            vcov=(
+                "not estimated (collinear='pinv', rank-deficient design)"
+                if mi.get("rank_deficient")
+                else "not estimated (coef_only=True)"
+            ),
+            distribution="none",
+            df=None,
+            joint_test="none",
+            notes=[str(mi.get("inference_reason") or "no variance was estimated")],
+        )
+        return rule
     if mi.get("n_clusters") is not None:
         rule["n_clusters"] = mi["n_clusters"]
     for key in ("n_rows", "n_groups"):
@@ -119,16 +151,21 @@ def inference_lines(rule: Dict[str, Any], width: int = 80) -> List[str]:
     """``summary()`` lines for :func:`inference_rule`."""
     import textwrap
 
-    dist = "z" if rule["distribution"] == "z" else f"t({rule['df']})"
-    lines = [
-        f"Std. errors: {rule['vcov']}",
-        f"Inference: {dist}; joint tests {rule['joint_test']}",
-    ]
+    if rule["distribution"] == "none":
+        lines = [f"Std. errors: {rule['vcov']}", "Inference: unavailable"]
+    else:
+        dist = "z" if rule["distribution"] == "z" else f"t({rule['df']})"
+        lines = [
+            f"Std. errors: {rule['vcov']}",
+            f"Inference: {dist}; joint tests {rule['joint_test']}",
+        ]
     if "n_rows" in rule and "n_groups" in rule:
         lines.append(
             f"Sample: {rule['n_rows']} observations in {rule['n_groups']} groups "
             f"(N used for degrees of freedom: {rule['n_obs']})"
         )
+    elif rule.get("n_obs") is not None:
+        lines.append(f"Observations: {int(rule['n_obs'])}")
     for note in rule.get("notes", ()):
         lines.extend(
             textwrap.wrap(

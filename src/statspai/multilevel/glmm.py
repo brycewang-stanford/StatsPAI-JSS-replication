@@ -64,6 +64,7 @@ import pandas as pd
 from scipy import special, stats
 from scipy.optimize import minimize
 
+from .._frame_input import accepts_frames
 from .._result_serialize import ResultProtocolMixin
 from ..exceptions import DataInsufficient, MethodIncompatibility
 from . import _glmm_ri as _ri
@@ -586,6 +587,45 @@ _FAMILY_ALIASES: Dict[str, str] = {
 }
 
 
+def _check_outcome(
+    family: str, name: str, y: np.ndarray, w: np.ndarray, trials: Optional[str]
+) -> None:
+    """Refuse outcomes outside the family's support (lme4 / Stata do too).
+
+    A 1/2-coded binary outcome made every log-likelihood -inf: the
+    optimiser stopped at its start values with only a Hessian warning.
+    """
+    if family == "binomial":
+        if trials and not np.all(w > 0):
+            raise MethodIncompatibility(
+                f"meglm(): trials column {trials!r} must be positive.",
+                recovery_hint="Drop rows with zero trials.",
+            )
+        bad = (y < 0) | (y > w)
+        if bad.any():
+            upper = f"its trials ({trials!r})" if trials else "1"
+            raise MethodIncompatibility(
+                f"meglm(family='binomial'): the outcome {name!r} must lie "
+                f"between 0 and {upper}; {int(bad.sum())} row(s) do not "
+                f"(range [{y.min():g}, {y.max():g}]).",
+                recovery_hint="Recode a binary outcome to 0/1 (e.g. y - 1 for "
+                "1/2 coding), or pass the number of trials with trials=.",
+                diagnostics={"n_bad": int(bad.sum())},
+            )
+    elif family in ("poisson", "nbinomial") and np.any(y < 0):
+        raise MethodIncompatibility(
+            f"meglm(family={family!r}): the outcome {name!r} has "
+            f"{int((y < 0).sum())} negative value(s); counts are >= 0.",
+            recovery_hint="Check the outcome, or use family='gaussian'.",
+        )
+    elif family == "gamma" and np.any(y <= 0):
+        raise MethodIncompatibility(
+            f"meglm(family='gamma'): the outcome {name!r} must be strictly "
+            f"positive; {int((y <= 0).sum())} value(s) are not.",
+            recovery_hint="Drop or recode non-positive outcomes.",
+        )
+
+
 def _resolve_family(name: str) -> _Family:
     name = _require_string(name, "family")
     key = name.lower()
@@ -670,6 +710,11 @@ class MEGLMResult(ResultProtocolMixin):
     _cov_type: str = field(default="unstructured", repr=False)
     _alpha: float = field(default=0.05, repr=False)
     _n_cov_params: int = field(default=0, repr=False)
+    #: Standard errors of ``variance_components`` (same keys): the delta
+    #: method on the inverse observed information of the marginal
+    #: likelihood, as Stata ``melogit`` / ``meglm`` report them. Empty when
+    #: that information is not positive definite.
+    variance_components_se: Dict[str, float] = field(default_factory=dict)
     _offset_name: Optional[str] = field(default=None, repr=False)
     _dispersion: Optional[float] = field(default=None, repr=False)
     # Ordinal-logit specific — None for non-ordinal models.
@@ -731,8 +776,11 @@ class MEGLMResult(ResultProtocolMixin):
         """Estimated dispersion (φ for gamma, α for nbinomial); None otherwise."""
         return self._dispersion
 
-    def conf_int(self, alpha: float = 0.05) -> pd.DataFrame:
-        alpha = _require_open_unit_float(alpha, "alpha")
+    def conf_int(self, alpha: Optional[float] = None) -> pd.DataFrame:
+        """Wald intervals; the level defaults to the fit's ``alpha``."""
+        alpha = _require_open_unit_float(
+            self._alpha if alpha is None else alpha, "alpha"
+        )
         z = stats.norm.ppf(1 - alpha / 2)
         lo = self.fixed_effects - z * self._se_fixed
         hi = self.fixed_effects + z * self._se_fixed
@@ -828,8 +876,14 @@ class MEGLMResult(ResultProtocolMixin):
                 lines.append(f"{name:>18s} {val:10.4f}")
         lines.append("-" * w)
         lines.append("Variance components:")
+        vc_se = self.variance_components_se or {}
+        if vc_se:
+            lines.append(f"  {'':24s}  {'Estimate':>12s}  {'Std.Err':>12s}")
         for name, val in self.variance_components.items():
-            lines.append(f"  {name:24s}  {val:.6f}")
+            if name in vc_se:
+                lines.append(f"  {name:24s}  {val:12.6f}  {vc_se[name]:12.6f}")
+            else:
+                lines.append(f"  {name:24s}  {val:.6f}")
         lines.append("=" * w)
         return "\n".join(lines)
 
@@ -990,6 +1044,7 @@ class MEGLMResult(ResultProtocolMixin):
         fig.tight_layout()
         return fig, ax
 
+    @accepts_frames
     def predict(
         self,
         data: Optional[pd.DataFrame] = None,
@@ -1736,6 +1791,9 @@ def meglm(
     observed = curvature == "observed"
 
     x_fixed = _coerce_column_list(x_fixed, "x_fixed")
+    from ..core.utils import refuse_label_columns
+
+    refuse_label_columns(data, x_fixed, function="meglm")
     x_random_cols = _coerce_optional_column_list(x_random, "x_random")
     if nAGQ > 1 and len(x_random_cols) > 0:
         raise MethodIncompatibility(
@@ -1748,6 +1806,16 @@ def meglm(
     extra_cols = []
     if trials:
         trials = _require_string(trials, "trials")
+        if fam_key != "binomial":
+            # Poisson ignored it; the other families read it as frequency
+            # weights. Neither is documented.
+            raise MethodIncompatibility(
+                f"trials= applies to family='binomial' only; got "
+                f"family={fam_key!r}.",
+                recovery_hint="Drop trials=, or use an offset (log exposure) "
+                "for a count rate model.",
+                diagnostics={"family": fam_key, "trials": trials},
+            )
         extra_cols.append(trials)
     if offset:
         offset = _require_string(offset, "offset")
@@ -1814,6 +1882,7 @@ def meglm(
     y_all = np.concatenate([b.y for b in blocks])
     w_all = np.concatenate(weights_list)
     off_all = np.concatenate(offsets_list)
+    _check_outcome(fam_key, y, y_all, w_all, trials)
     beta0 = _irls_init(X_all, y_all, w_all, off_all, fam)
 
     theta_cov0 = _initial_theta(q_random, cov_type, s2_init=0.3)
@@ -1997,6 +2066,24 @@ def meglm(
             disp_label = "phi" if fam_key == "gamma" else "alpha"
             vc[f"dispersion({disp_label})"] = float(dispersion)
 
+    vc_se: Dict[str, float] = {}
+    if cov_full is not None:
+        from ._core import variance_component_se
+
+        def _dispersion_tail(tail: np.ndarray) -> List[float]:
+            value = fam.parse_dispersion(tail) if n_disp else None
+            return [] if value is None else [float(value)]
+
+        vc_se_arr = variance_component_se(
+            theta_hat[p_fixed:],
+            cov_full[p_fixed:, p_fixed:],
+            q_random,
+            cov_type,
+            _dispersion_tail,
+        )
+        if vc_se_arr is not None:
+            vc_se = dict(zip(vc, (float(v) for v in vc_se_arr)))
+
     method = "laplace" if nAGQ == 1 else f"AGHQ(nAGQ={nAGQ})"
 
     return MEGLMResult(
@@ -2004,7 +2091,9 @@ def meglm(
         random_effects=random_effects_df,
         variance_components=vc,
         blups=blup_dict,
-        n_obs=int(np.sum(w_all) if fam_key == "binomial" and trials else len(df)),
+        # Rows, as Stata meglm e(N) and lme4 nobs() count them (also with
+        # trials=); the total number of trials made BIC too large.
+        n_obs=len(df),
         n_groups=len(blocks),
         log_likelihood=float(-fun_hat),
         family=fam_key,
@@ -2013,6 +2102,7 @@ def meglm(
         _cov_fixed=cov_beta,
         _cov_fixed_conditional=cov_beta_conditional,
         _cov_full=cov_full,
+        variance_components_se=vc_se,
         _vce_method=vce_method,
         _G=G_hat,
         _x_fixed=x_fixed,

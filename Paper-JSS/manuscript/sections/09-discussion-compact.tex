@@ -14,7 +14,7 @@ notes name an artifact, not its configuration or the outputs it compared.
 \RegistryAutoUnbacked{} stable auto-registered symbols are API-stable but not
 parity-backed (\RegistryAutoUnbackedClasslike{} class-like,
 \RegistryAutoUnbackedFunctionlike{} function-like), and the other
-\RegistryOtherApiEvidence{} symbols of the \code{api\_stable} tier carry API,
+\RegistryOtherApiEvidence{} symbols labelled \code{api\_stable} carry API,
 convention, or supplemental evidence only. \ScopedLimitationCount{} certified or
 validated functions list scoped limitations in their registry entries. Second,
 one parity row remains a disclosed disagreement, classical SCM on the calibrated
@@ -37,17 +37,14 @@ works within one family and wants every option, should use the reference.
 The unification itself has costs. A unified API
 necessarily lags its upstream references. When \pkg{did} or
 \pkg{fixest} ships a new option, \statspai{} users wait for the ported,
-parity-tested version. The validation regime that makes the port
-trustworthy is exactly what makes it slower to ship. A user who strays
+parity-tested version. A user who strays
 from the validated core onto a long-tail helper is relying on
 software-engineering guarantees, not on statistical validation, and must ask
-for the tier to learn that. Keeping \RParityModuleCount{} modules pinned
-against two external ecosystems is also ongoing work that a single-method
-package does not carry.
+for the label to learn that.
 
-Next, we aim to bound the remaining classical-SCM disagreement, to extend
-\(B=1{,}000\) coverage beyond the headline rows, and to replace the DML default
-learner (Section~\ref{sec:track-b}). We also plan scored behavioural benchmarks
+Next, we aim to bound the remaining classical-SCM disagreement and to extend
+\(B=1{,}000\) coverage beyond the headline rows and beyond one design per
+estimator, the DML default first (Section~\ref{sec:track-b}). We also plan scored behavioural benchmarks
 of the agent interface.
 
 A final limitation is institutional. A large surface is maintained by a small

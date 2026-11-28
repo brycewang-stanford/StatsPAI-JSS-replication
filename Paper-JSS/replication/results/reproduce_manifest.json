@@ -4,7 +4,7 @@
       "file": "manuscript/generated_claims.tex",
       "step": "manuscript claims (registry census)",
       "provenance": "recomputed",
-      "sha256": "22fcceee88aca9873cf21c2cb79f7b6e5892a509f0be8cffaff86066c0d389c6"
+      "sha256": "5977e7ea5137104c670f7bf50dc20350a75e5f3d8f2056b866454bfd2ea746cc"
     },
     {
       "file": "manuscript/figures/ex02_basque_gap.pdf",
@@ -19,6 +19,12 @@
       "sha256": "04657a8ab4460f0999392c26426c684cb710cdd2d396f4123f0048b6307aa33e"
     },
     {
+      "file": "replication/tables/ex03_handoff.tex",
+      "step": "ex03_csdid.py",
+      "provenance": "recomputed",
+      "sha256": "c3ed77ce9b70cd6b439e88c556c000c553e639a7a0da7585af6d4ad69f92518f"
+    },
+    {
       "file": "replication/tables/ex07_agent_trace.tex",
       "step": "ex07_agent_trace.py",
       "provenance": "recomputed",
@@ -31,6 +37,12 @@
       "sha256": "95ef8131503e8890e31d584bfcc300c63ee963b1170e2d69dd52b48a8d7b37e4"
     },
     {
+      "file": "replication/tables/ex09_validation_scope.tex",
+      "step": "ex09_validation_scope.py",
+      "provenance": "recomputed",
+      "sha256": "ea0d26e9dd011c729987e069db1c6d6338583da6783950463a8f3f87557724a3"
+    },
+    {
       "file": "manuscript/tables/track_a_cross_language_snapshot.tex",
       "step": "Track-A parity rollup",
       "provenance": "re-tabulated from frozen artifacts",
@@ -40,7 +52,7 @@
       "file": "manuscript/tables/appendix_b_parity.tex",
       "step": "gen_appendix_parity.py",
       "provenance": "re-tabulated from frozen artifacts",
-      "sha256": "05cded2610fc6755a964e525515074605c8717d622f4c7467bc3cf9c304f655c"
+      "sha256": "505c79b85ecf12742a02a0eb44ab17d90224be9c9309445d507ef16dcf3d360c"
     },
     {
       "file": "manuscript/tables/headline_parity.tex",
@@ -52,7 +64,7 @@
       "file": "manuscript/tables/track_b_monte_carlo.tex",
       "step": "generate_track_b_tables.py",
       "provenance": "re-tabulated from frozen artifacts",
-      "sha256": "5f572c27c42168d4cd2016c26d462a01bfe95b1296edd63b5bf746f78035038b"
+      "sha256": "8c1ce36e4ad1e8a349369ae9e955b02f83f1d1e4322a00ace5b0c1093b800fcd"
     },
     {
       "file": "manuscript/tables/forest_seed_mc.tex",
@@ -64,19 +76,19 @@
       "file": "manuscript/tables/dml_plr_designs.tex",
       "step": "generate_dml_designs_table.py",
       "provenance": "re-tabulated from frozen artifacts",
-      "sha256": "4502c44d9e2cb0a55a71dc106d9ffc87fa8a70b6e69b927c1c5088fdec4d0a6b"
+      "sha256": "b8426f0409fc0ddc0cefac7235a100a48571e359e2cd76d959f44cc4347b4211"
     },
     {
       "file": "manuscript/tables/track_c_perf.tex",
       "step": "Track-C performance artifacts",
       "provenance": "re-tabulated from frozen artifacts",
-      "sha256": "26e21da3f143abe67df1d80513e5d588c0442ebc380042d49d60e6ddfb41ea8e"
+      "sha256": "ad34be22a0b2ebd9ac69ca348603745422a7aaea24079dce44eff24b15a4509b"
     },
     {
       "file": "manuscript/figures/track_c_loglog.pdf",
       "step": "Track-C performance artifacts",
       "provenance": "re-tabulated from frozen artifacts",
-      "sha256": "44f993880bf304352749927f341e8002abad20a6c9f60c0f1b645eda3a92522b"
+      "sha256": "fdd1fd84a535d2ba7153a612e6bee925136185e2b04c476b4ccf60043ca9ef64"
     }
   ]
 }

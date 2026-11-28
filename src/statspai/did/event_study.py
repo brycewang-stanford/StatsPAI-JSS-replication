@@ -36,7 +36,7 @@ import pandas as pd
 from scipy import stats as sp_stats
 
 from .._aliases import accepts_aliases
-from .._input_validation import check_columns
+from .._input_validation import MissingPolicy, check_columns, checks_input
 from ..core._call_record import records_call
 from ..core._covariates import expands_categorical_covariates as _expands_categorical
 from ..core._vcov_spec import accepts_vce
@@ -231,6 +231,9 @@ def _build_bins(
     _strict=True, id="unit", controls="covariates", first_treat="treat_time"
 )
 @accepts_vce(default="cluster")
+@checks_input(
+    "event_study", outcome=("y",), nan_ok=("treat_time",), inf_ok=("treat_time",)
+)
 @_expands_categorical("covariates")
 def event_study(
     data: pd.DataFrame,
@@ -250,6 +253,8 @@ def event_study(
     absorb: Optional[Union[str, List[str]]] = None,
     parity: Optional[Literal["r", "stata"]] = None,
     crit_dist: Optional[Literal["t", "normal"]] = None,
+    *,
+    missing: MissingPolicy = "drop",
 ) -> CausalResult:
     """
     Traditional OLS event study with entity and time fixed effects.
@@ -275,7 +280,9 @@ def event_study(
         Unit identifier column.
     window : (int, int), default (-4, 4)
         Relative time window (min_lag, max_lag). Periods outside this
-        window are binned into the endpoints.
+        window are binned into the endpoints. ``summary()`` says so when
+        that happens, and ``model_info['binned_endpoints']`` counts the
+        pooled observations at each end.
     ref_period : int, (str, int) or sequence of int, default -1
         The omitted reference. Three forms are accepted:
 
@@ -315,6 +322,14 @@ def event_study(
         common shock with heterogeneous exposure. Rows with zero intensity
         are the comparison group. Estimated with ``sp.hdfe_ols`` (reghdfe's
         singleton, dof and cluster conventions).
+
+        The intensity is the unit's exposure to the event and should be
+        fixed within the unit. A dose that is zero until treatment starts
+        makes every lead regressor identically zero: the leads are left
+        out with a warning and no pre-trend can be tested. Pass the dose
+        at adoption as a unit-level column to keep them, or use
+        ``sp.did_multiplegt_dyn`` / ``sp.continuous_did`` for a dose that
+        moves over time.
     absorb : str or list of str, optional
         Fixed effects absorbed besides ``unit`` and ``time``, in
         ``sp.hdfe_ols`` syntax (``"occ"``, ``"city^time"``). Also routes the
@@ -335,12 +350,13 @@ def event_study(
     parity : {'stata', 'r'}, optional
         Critical-value convention for the p-values and confidence
         intervals (the coefficients and standard errors do not change).
-        ``None`` (default) uses the normal distribution. ``'stata'``
+        ``None`` (default) follows ``crit_dist``. ``'stata'``
         (``reghdfe ..., vce(cluster)`` followed by ``invttail(e(df_r), .)``
         or ``lincom``) and ``'r'`` (``fixest::feols`` with ``cluster =``)
         both use Student t with ``G - 1`` degrees of freedom, ``G`` the
-        number of clusters; on the castle-doctrine and divorce panels the
-        intervals then equal Stata's and fixest's to 1e-13. The headline
+        number of clusters, which is also the default (``crit_dist='t'``);
+        on the castle-doctrine and divorce panels the intervals equal
+        Stata's and fixest's to 1e-13. The headline
         ATT interval follows the same rule. The pre-trend test is a
         cluster F(q, G-1) test under every setting, as Stata's ``test``.
         The convention used is in ``model_info['conventions']``.
@@ -348,12 +364,21 @@ def event_study(
         The same choice named by convention rather than by program.
         ``'t'``: Student t with ``G - 1`` degrees of freedom (every fit
         here is cluster-robust), the critical values of ``parity='stata'``
-        / ``'r'``. ``'normal'``: the normal distribution. ``None``
-        (default) is ``'normal'`` in this release and warns
-        (``FutureWarning``): the default becomes ``'t'`` in 1.41, as in
-        Stata and fixest. Pass either value to silence the warning.
-        Coefficients, SEs and the pre-trend F test do not depend on it.
-        ``'normal'`` together with ``parity=`` raises. See MIGRATION.md.
+        / ``'r'``. ``'normal'``: the normal distribution, the default
+        before 1.41. ``None`` (default) is ``'t'``, as in Stata and fixest
+        (since 1.41). Coefficients, SEs and the pre-trend F test do not
+        depend on it. ``'normal'`` together with ``parity=`` raises. See
+        MIGRATION.md.
+    missing : {'drop', 'raise'} or dict, default 'drop'
+        Rows with a missing value in a column the call uses (outcome,
+        regressors, weights, cluster). ``'drop'`` deletes them listwise and
+        reports the count; ``'raise'`` refuses the data with a
+        ``DataInsufficient`` that names each column and its count. A
+        missing ``treat_time`` means never treated and is not counted.
+        A dict sets the rule per role, e.g. ``{'response': 'raise',
+        'predictors': 'drop'}``: ``'response'`` is the outcome,
+        ``'predictors'`` every other column the call uses (weights and
+        cluster included), and a role left out is ``'drop'``.
 
     Returns
     -------
@@ -534,6 +559,30 @@ def event_study(
         lower=min_lag,
         upper=max_lag,
     )
+    # How many observations each end point pools from beyond the window:
+    # the end coefficients are then averages over those periods too, and a
+    # reader of the table cannot tell without being told.
+    _rel_treated = df.loc[~never_treated, "__rel_time__"]
+    n_binned_lower = int((_rel_treated < min_lag).sum())
+    n_binned_upper = int((_rel_treated > max_lag).sum())
+    endpoint_notes = []
+    if n_binned_lower or n_binned_upper:
+        parts = []
+        if n_binned_lower:
+            parts.append(
+                f"e = {min_lag} also pools {n_binned_lower} observations "
+                f"at e < {min_lag}"
+            )
+        if n_binned_upper:
+            parts.append(
+                f"e = {max_lag} also pools {n_binned_upper} observations "
+                f"at e > {max_lag}"
+            )
+        endpoint_notes.append(
+            f"End points are binned (window=({min_lag}, {max_lag})): "
+            + "; ".join(parts)
+            + ". Widen the window to estimate those periods separately."
+        )
 
     # --- Create dummies (one per estimated bin) ---
     # ``rel_periods`` keeps its historical meaning -- the ordered list of
@@ -594,14 +643,39 @@ def event_study(
         dummy_cols = [c for c, k in zip(dummy_cols, keep) if k]
         est_bins = [b for b, k in zip(est_bins, keep) if k]
         rel_periods = [b[0] for b in est_bins]
-        warnings.warn(
-            "event_study: no treated observation at event time(s) "
-            f"{[b[0] if b[0] == b[1] else b for b in empty_bins]}; they are "
-            "left out of the table and of the average. Narrow `window` to "
-            "the exposure the data cover.",
-            UserWarning,
-            stacklevel=2,
+        dropped = [b[0] if b[0] == b[1] else b for b in empty_bins]
+        dose_is_zero_before = (
+            intensity is not None
+            and all(b[1] < 0 for b in empty_bins)
+            and bool((df_clean.groupby("__unit__")[intensity].nunique() > 1).any())
         )
+        if dose_is_zero_before:
+            # A dose that is zero until treatment starts has no lead
+            # regressors: intensity x 1[event time = k] is identically zero
+            # for k < 0. The exposure design this option implements needs
+            # an intensity that is fixed within the unit.
+            warnings.warn(
+                f"event_study: {intensity!r} changes within units and is zero "
+                f"before treatment, so the lead regressors at event time(s) "
+                f"{dropped} are identically zero and are left out. There is "
+                "no pre-trend coefficient to test. intensity= is the exposure "
+                "of a unit to the event and must be fixed within the unit for "
+                "leads to exist: pass the dose at adoption, e.g. "
+                f"df.groupby(unit)[{intensity!r}].transform(lambda s: "
+                "s[s > 0].iloc[0] if (s > 0).any() else 0.0). For a dose that "
+                "moves over time use sp.did_multiplegt_dyn or "
+                "sp.continuous_did.",
+                UserWarning,
+                stacklevel=2,
+            )
+        else:
+            warnings.warn(
+                "event_study: no treated observation at event time(s) "
+                f"{dropped}; they are left out of the table and of the "
+                "average. Narrow `window` to the exposure the data cover.",
+                UserWarning,
+                stacklevel=2,
+            )
 
     # Prepare weights array (before demeaning)
     if weights is not None:
@@ -627,27 +701,17 @@ def event_study(
         """Unambiguous bin label: a point period prints as-is."""
         return str(start) if start == end else f"[{start}, {end}]"
 
-    # Critical values: normal by default (t from 1.41); under
-    # parity='stata' / 'r' or crit_dist='t' the t(G - 1) of reghdfe and
-    # fixest with cluster-robust SEs (every fit here clusters, on
-    # ``cluster`` or on the unit).
+    # Critical values: the t(G - 1) of reghdfe and fixest with
+    # cluster-robust SEs by default (since 1.41; every fit here clusters,
+    # on ``cluster`` or on the unit); crit_dist='normal' keeps the normal.
     n_clusters = len(np.unique(cluster_ids))
     crit_dist, crit_df = _crit.crit_spec(
         parity,
         clustered=True,
         n_clusters=n_clusters,
         df_resid=None,
-        crit_dist=crit_arg,
+        crit_dist=_crit.resolve_crit_dist(crit_arg),
     )
-    if parity is None and crit_arg is None:
-        _crit.warn_default_change(
-            "sp.event_study",
-            old=(crit_dist, crit_df),
-            new=_crit.t_spec_or_none(
-                clustered=True, n_clusters=n_clusters, df_resid=None
-            ),
-            legacy="normal",
-        )
     t_crit = _crit.crit_value(alpha, crit_dist, crit_df)
 
     es_rows = []
@@ -804,6 +868,13 @@ def event_study(
             "bin_width": bin_width,
             "bins": [list(b) for b in est_bins],
             "window": window,
+            # Observations beyond the window that the end coefficients
+            # absorb; summary() prints the note.
+            "binned_endpoints": {
+                "lower": n_binned_lower,
+                "upper": n_binned_upper,
+            },
+            "convention_notes": endpoint_notes,
             "n_clusters": n_clusters,
             "cluster_var": cluster_var,
             "weights": weights,
@@ -872,13 +943,44 @@ def _twfe_event_fit(df_clean, y, dummy_cols, cov_cols, cluster_var, w_arr):
         Xw = X_mat
         Yw = Y
 
-    try:
-        XtX_inv = np.linalg.inv(Xw.T @ Xw)
-    except np.linalg.LinAlgError:
-        XtX_inv = np.linalg.pinv(Xw.T @ Xw)
+    # Rank is decided by a scan of the columns, not by whether np.linalg.inv
+    # raises: on a singular X'X Apple's LAPACK raises and OpenBLAS returns a
+    # numerically meaningless inverse, so a duplicated covariate gave the
+    # right event-time estimates on macOS and wrong ones on Linux. Event-time
+    # dummies come first; a covariate that adds nothing after them and the
+    # earlier covariates is omitted with a note (as Stata and fixest do), and
+    # a dependent event-time dummy is refused, as on the HDFE path.
+    from ..core._collinear import independent_columns
+    from ..exceptions import IdentificationFailure
 
-    beta = XtX_inv @ Xw.T @ Yw
-    resid = Y - X_mat @ beta  # residuals in original scale
+    keep, omitted = independent_columns(Xw, list(col_names))
+    gone = {o["variable"] for o in omitted}
+    lost_events = [c for c in dummy_cols if c in gone]
+    if lost_events:
+        raise IdentificationFailure(
+            f"event_study: event-time regressors {lost_events} are collinear "
+            "with the unit and period effects or with other event-time terms.",
+            recovery_hint="Widen the window, bin the end points, or change "
+            "ref_period so every event time is identified.",
+            diagnostics={"dropped": lost_events},
+        )
+    if omitted:
+        warnings.warn(
+            "event_study: "
+            + "; ".join(
+                f"note: {o['variable']} omitted because of collinearity "
+                f"({o['reason']})"
+                for o in omitted
+            )
+            + ". The event-time estimates are those with the remaining "
+            "covariates.",
+            UserWarning,
+            stacklevel=4,
+        )
+    Xk, Xwk = X_mat[:, keep], Xw[:, keep]
+    XtX_inv_k = np.linalg.inv(Xwk.T @ Xwk)
+    beta_k = XtX_inv_k @ Xwk.T @ Yw
+    resid = Y - Xk @ beta_k  # residuals in original scale
 
     # --- Standard errors (clustered by default) ---
     cluster_ids = df_clean[cluster_var].values
@@ -888,7 +990,14 @@ def _twfe_event_fit(df_clean, y, dummy_cols, cov_cols, cluster_var, w_arr):
     # not). This is what makes the default output match both
     # fixest::feols and reghdfe at machine precision (parity module 85).
     k_fe = _fe_dof_not_nested(df_clean, ["__unit__", "__time_num__"], cluster_var)
-    se, vcov = _cluster_se(Xw, resid, XtX_inv, cluster_ids, w=w_arr, k_fe=k_fe)
+    se_k, vcov_k = _cluster_se(Xwk, resid, XtX_inv_k, cluster_ids, w=w_arr, k_fe=k_fe)
+    # Back to every column; an omitted covariate has no estimate.
+    beta = np.full(k, np.nan)
+    se = np.full(k, np.nan)
+    vcov = np.full((k, k), np.nan)
+    beta[keep] = beta_k
+    se[keep] = se_k
+    vcov[np.ix_(keep, keep)] = vcov_k
     return beta, se, vcov, n, cluster_ids
 
 
@@ -1151,6 +1260,18 @@ def _cluster_se(
     scores = X * ((np.sqrt(w) * resid) if w is not None else resid)[:, None]
     cluster_scores = _group_sums(scores, cluster_ids)
     G = cluster_scores.shape[0]
+    if G < 2:
+        # G/(G-1) is undefined and a one-cluster sandwich is zero by
+        # construction (the scores sum to zero within the only cluster).
+        raise MethodIncompatibility(
+            f"event_study: cluster-robust SEs need at least two clusters; "
+            f"the estimation sample has G={G}.",
+            recovery_hint=(
+                "Cluster on a variable with two or more levels (the default "
+                "cluster= is the unit), or drop cluster= to cluster on the unit."
+            ),
+            diagnostics={"n_clusters": int(G)},
+        )
     meat = _outer_sum(cluster_scores)
 
     correction = (G / (G - 1)) * ((n - 1) / max(n - k - k_fe, 1))

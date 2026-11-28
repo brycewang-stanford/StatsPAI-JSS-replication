@@ -1,6 +1,6 @@
 {
   "active_archival_only_keys": [],
-  "active_cited_key_count": 102,
+  "active_cited_key_count": 106,
   "active_cited_keys": [
     "abadie2003economic",
     "abadie2010synthetic",
@@ -8,6 +8,7 @@
     "abadie2016matching",
     "ahrens2024ddml",
     "ahrens2025model",
+    "anderson1949estimation",
     "andrews2023inference",
     "angrist2009mostly",
     "arelbundock2022modelsummary",
@@ -30,6 +31,7 @@
     "calonico2015rdrobust",
     "cameron2008bootstrap",
     "card1995using",
+    "cattaneo2015randomization",
     "cattaneo2018manipulation",
     "cattaneo2020analysis",
     "cattaneo2020simple",
@@ -58,12 +60,14 @@
     "hunter2007matplotlib",
     "imai2014covariate",
     "imbens2009recent",
+    "kaul2022standard",
     "kleiber2008applied",
     "koenker2025quantreg",
     "kolesar2022shiftsharese",
     "lalonde1986evaluating",
     "lam2015numba",
     "lee2008randomized",
+    "lee2022valid",
     "li2025benchmarking",
     "liang2023helm",
     "liu2024practical",
@@ -121,6 +125,7 @@
     "manuscript/sections/05-parity-compact.tex",
     "manuscript/tables/track_a_cross_language_snapshot.tex",
     "manuscript/tables/headline_parity.tex",
+    "replication/tables/ex09_validation_scope.tex",
     "manuscript/tables/forest_seed_mc.tex",
     "manuscript/tables/dml_plr_designs.tex",
     "manuscript/tables/track_b_monte_carlo.tex",
@@ -131,7 +136,7 @@
     "manuscript/sections/appendix.tex",
     "manuscript/tables/appendix_b_parity.tex"
   ],
-  "archival_bib_entry_count": 59,
+  "archival_bib_entry_count": 58,
   "checks": [
     {
       "evidence": "missing=[]",
@@ -164,17 +169,17 @@
       "requirement": "no-DOI entries have manual verification reasons"
     },
     {
-      "evidence": "bbl_present=True; bibitems=102; active_citations=102",
+      "evidence": "bbl_present=True; bibitems=106; active_citations=106",
       "ok": true,
       "requirement": "compiled bibliography count matches active citations when main.bbl exists"
     }
   ],
   "compiled_bibliography": {
-    "bibitem_count": 102,
+    "bibitem_count": 106,
     "present": true,
-    "thebibliography_count": 102
+    "thebibliography_count": 106
   },
-  "doi_entry_count": 86,
+  "doi_entry_count": 90,
   "duplicate_keys": [],
   "expected_reserved_entry_keys": [
     "brown2020language"
@@ -182,7 +187,7 @@
   "failures": [],
   "field_failures": [],
   "generated_at_unix": 1780185600,
-  "locator_entry_count": 101,
+  "locator_entry_count": 105,
   "missing_no_doi_reasons": [],
   "no_doi_entries": [
     {
@@ -329,6 +334,6 @@
   ],
   "stale_no_doi_reasons": [],
   "status": "PASS",
-  "submission_bib_entry_count": 103,
+  "submission_bib_entry_count": 107,
   "url_entry_count": 16
 }

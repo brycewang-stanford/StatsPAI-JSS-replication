@@ -12,15 +12,16 @@ correlation), regenerates the endogenous regressor and the outcome, and refits
 
 Reads the 2SLS structure stored on the ivreg result under ``data_info['iv']``.
 Supports one or more endogenous regressors; the tested coefficient must be one
-of them (the other endogenous regressors are re-estimated by 2SLS under the
-null). Validated against ``boottest`` for both the single- and two-endogenous
-cases.
+of them (the other endogenous regressors are re-estimated by LIML under the
+null, as ``boottest`` does). With Rademacher weights enumerated over 12
+clusters the p-values equal ``boottest``'s exactly for one and two endogenous
+regressors (``tests/reference_parity/test_regcmd_stata_r_parity.py``).
 """
 
 from __future__ import annotations
 
 import warnings
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -353,6 +354,8 @@ def iv_wild_bootstrap(
     alpha: float = 0.05,
     beta0: float = 0.0,
     efficient: bool = True,
+    ci_range: float = 10.0,
+    ci_step: float = 0.25,
 ) -> Dict[str, Any]:
     """WRE wild cluster bootstrap for a single (endogenous) 2SLS coefficient.
 
@@ -373,13 +376,27 @@ def iv_wild_bootstrap(
         endogenous regressor on the instruments **and** the restricted
         structural residual, exploiting the u-v correlation). If False, use the
         plain restricted reduced form (projection on instruments only).
+    ci_range : float, default 10.0
+        Half-width, in cluster-robust standard errors around the estimate,
+        of the scan for further pieces of the confidence set. ``0`` skips
+        the scan (only the piece that contains the estimate is found).
+    ci_step : float, default 0.25
+        Grid step of that scan, in standard errors. A piece narrower than
+        the step, or a gap between pieces narrower than it, can be missed.
 
     Returns
     -------
     dict
         ``beta_hat``, ``se_cluster``, ``t_stat``, ``p_boot`` (symmetric,
         strict inequality as in ``boottest``), ``ci_boot`` (the test-inversion
-        confidence set), ``t_distribution``, ``n_clusters``, ``n_obs``,
+        confidence interval: the connected part of ``{beta0 : p(beta0) >
+        alpha}`` that contains the estimate), ``ci_set`` (every piece of
+        that set found by a grid scan over ``beta_hat +- ci_range`` SEs with
+        each edge refined by bisection, sorted; a piece that reaches the end
+        of the scan is followed outward, to ``+-inf`` if it does not close;
+        with weak instruments the set can be a union of disjoint
+        intervals), ``ci_disjoint`` (more than one piece),
+        ``t_distribution``, ``n_clusters``, ``n_obs``,
         ``n_boot`` (``2**G`` when the Rademacher grid is enumerated),
         ``enumerated``, ``weight_type`` and ``method`` (``'WRE'`` /
         ``'WUR'``).
@@ -411,6 +428,12 @@ def iv_wild_bootstrap(
     ----------
     roodman2019fast
     """
+    if not (np.isfinite(ci_range) and ci_range >= 0) or not ci_step > 0:
+        raise MethodIncompatibility(
+            "iv_wild_bootstrap: ci_range must be >= 0 and ci_step > 0; got "
+            f"{ci_range!r} and {ci_step!r}.",
+            recovery_hint="ci_range=0 skips the scan for further pieces.",
+        )
     iv = getattr(result, "data_info", {}).get("iv")
     _reject_weighted(iv)
     if iv is None:
@@ -462,10 +485,17 @@ def iv_wild_bootstrap(
     absorb = _absorber(iv.get("fe_codes"))
 
     # --- projection / 2SLS bread (instruments are fixed across bootstrap) ---
-    P_W = W @ np.linalg.solve(W.T @ W, W.T)  # A = P_W for kappa = 1 (2SLS)
+    # A = P_W for kappa = 1 (2SLS), applied through an orthonormal basis of
+    # the instruments rather than as an n x n matrix: each refit costs
+    # O(n r k) instead of O(n^2 k).
+    Q_w, _ = np.linalg.qr(W)
+
+    def _proj(M: np.ndarray) -> np.ndarray:
+        out: np.ndarray = Q_w @ (Q_w.T @ M)
+        return out
 
     def _fit(Xmat: np.ndarray, yvec: np.ndarray) -> Any:
-        AX = P_W @ Xmat
+        AX = _proj(Xmat)
         bread = np.linalg.inv(Xmat.T @ AX)
         beta = bread @ (AX.T @ yvec)
         resid = yvec - Xmat @ beta
@@ -477,7 +507,7 @@ def iv_wild_bootstrap(
     t_obs = (beta_hat[test_idx] - beta0) / se if se > 0 else 0.0
     other = [j for j in range(k) if j != test_idx]
     Xo = X[:, other]
-    AXo = P_W @ Xo
+    AXo = _proj(Xo)
     n_w = W.shape[1]
 
     # With Rademacher weights and 2**G <= n_boot every sign vector is used
@@ -486,13 +516,40 @@ def iv_wild_bootstrap(
     # draws serve every null value, as in boottest's test inversion.
     weights, enumerated = _wild_weight_matrix(n_clusters, n_boot, weight_type, rng)
 
+    other_endog = [j for j in endog_cols if j != test_idx]
+    exog_cols = [j for j in range(n_exog)]
+
+    def _annihilate(B: np.ndarray, M: np.ndarray) -> np.ndarray:
+        if M.shape[1] == 0:
+            return B
+        return B - M @ np.linalg.lstsq(M, B, rcond=None)[0]
+
+    MW_Xo = _annihilate(Xo, W)
+
     def _restricted(b0: float) -> Any:
-        # Fix the tested coefficient and re-estimate the rest by 2SLS (the
-        # *other* endogenous regressors stay endogenous), giving the
-        # restricted structural residual u_tilde; then the (efficient)
-        # restricted reduced form of every endogenous regressor.
+        # Fix the tested coefficient and re-estimate the rest under the null,
+        # giving the restricted structural residual u_tilde; then the
+        # (efficient) restricted reduced form of every endogenous regressor.
+        # When other endogenous regressors remain, the restricted model is
+        # estimated by LIML, as boottest does: with 2SLS there the
+        # enumerated p-values differ from boottest's (by 16 of 4,096 sign
+        # vectors on the test fixture), with LIML they are identical. With
+        # no other endogenous regressor every k-class estimator is OLS.
         y_tilde = y - b0 * X[:, test_idx]
-        g = np.linalg.solve(Xo.T @ AXo, AXo.T @ y_tilde)
+        if other_endog:
+            Yr = np.column_stack([y_tilde, X[:, other_endog]])
+            m1 = _annihilate(Yr, X[:, exog_cols])
+            mw = _annihilate(Yr, W)
+            kappa = float(
+                np.min(
+                    np.real(np.linalg.eigvals(np.linalg.solve(mw.T @ mw, m1.T @ m1)))
+                )
+            )
+            lhs = Xo.T @ Xo - kappa * (MW_Xo.T @ MW_Xo)
+            rhs = Xo.T @ y_tilde - kappa * (MW_Xo.T @ _annihilate(y_tilde, W))
+            g = np.linalg.solve(lhs, rhs)
+        else:
+            g = np.linalg.solve(Xo.T @ AXo, AXo.T @ y_tilde)
         u_tilde = y_tilde - Xo @ g
         wd = np.column_stack([W, u_tilde]) if efficient else W
         base, rres = {}, {}
@@ -501,7 +558,7 @@ def iv_wild_bootstrap(
                 coef = np.linalg.lstsq(wd, X[:, e], rcond=None)[0]
                 d_base = W @ coef[:n_w]
             else:
-                d_base = P_W @ X[:, e]
+                d_base = _proj(X[:, e])
             base[e] = d_base
             rres[e] = X[:, e] - d_base
         return g, u_tilde, base, rres
@@ -512,11 +569,11 @@ def iv_wild_bootstrap(
     # draw, so the draws are processed as matrices.
     single = len(endog_cols) == 1 and np.allclose(AXo, Xo, atol=1e-9)
     corr = (n_clusters / (n_clusters - 1)) * ((n - 1) / (n - k))
+    onehot_all = np.zeros((n_clusters, n))
+    onehot_all[cl_codes, np.arange(n)] = 1.0
     if single:
-        Q_w, _ = np.linalg.qr(W)
         ZtZi_Zt = np.linalg.solve(Xo.T @ Xo, Xo.T)
-        onehot = np.zeros((n_clusters, n))
-        onehot[cl_codes, np.arange(n)] = 1.0
+        onehot = onehot_all
 
     def _t_boot(b0: float) -> np.ndarray:
         g, u_tilde, base, rres = _restricted(b0)
@@ -540,24 +597,49 @@ def iv_wild_bootstrap(
                 with np.errstate(divide="ignore", invalid="ignore"):
                     out[lo : lo + 512] = np.where(se_s > 0, (bs - b0) / se_s, 0.0)
             return out
+        # General path: every draw refits the full 2SLS. The draws are
+        # processed in blocks as stacked (n, k, C) designs -- the same
+        # algebra as ``_fit`` per draw, batched with einsum.
         out = np.empty(weights.shape[0])
-        for b, w_g in enumerate(weights):
-            eps = w_g[cl_codes]
-            x_star = X.copy()
+        for lo in range(0, weights.shape[0], 256):
+            eps = weights[lo : lo + 256][:, cl_codes].T  # (n, C)
+            C = eps.shape[1]
+            xs = np.repeat(X[:, :, None], C, axis=2)  # (n, k, C)
             for e in endog_cols:
-                x_star[:, e] = base[e] + eps * rres[e]
-            y_star = b0 * x_star[:, test_idx] + x_star[:, other] @ g + eps * u_tilde
-            x_star = absorb(x_star)
-            y_star = absorb(y_star[:, None])[:, 0]
-            beta_s, V_s = _fit(x_star, y_star)
-            se_s = float(np.sqrt(max(V_s[test_idx, test_idx], 1e-20)))
-            out[b] = (beta_s[test_idx] - b0) / se_s if se_s > 0 else 0.0
+                xs[:, e, :] = base[e][:, None] + eps * rres[e][:, None]
+            ys = (
+                b0 * xs[:, test_idx, :]
+                + np.einsum("nkc,k->nc", xs[:, other, :], g)
+                + eps * u_tilde[:, None]
+            )
+            if iv.get("fe_codes"):
+                xs = absorb(xs.reshape(n, k * C)).reshape(n, k, C)
+                ys = absorb(ys)
+            ax = np.einsum("nr,rkc->nkc", Q_w, np.einsum("nr,nkc->rkc", Q_w, xs))
+            xtax = np.einsum("nkc,nlc->ckl", xs, ax)
+            bread_s = np.linalg.inv(xtax)
+            beta_s = np.einsum("ckl,lc->ck", bread_s, np.einsum("nkc,nc->kc", ax, ys))
+            resid = ys - np.einsum("nkc,ck->nc", xs, beta_s)
+            sc = np.einsum("gn,nkc->cgk", onehot_all, ax * resid[:, None, :])
+            row = bread_s[:, test_idx, :]  # (C, k)
+            proj = np.einsum("ck,cgk->cg", row, sc)
+            v_s = corr * np.sum(proj**2, axis=1)
+            se_s = np.sqrt(np.maximum(v_s, 1e-20))
+            out[lo : lo + C] = np.where(
+                se_s > 0, (beta_s[:, test_idx] - b0) / se_s, 0.0
+            )
         return out
 
+    p_cache: Dict[float, float] = {}
+
     def _pvalue(b0: float) -> float:
-        t0 = (beta_hat[test_idx] - b0) / se
-        # Symmetric two-sided p with a strict inequality, as boottest counts it.
-        return float(np.mean(np.abs(_t_boot(b0)) > abs(t0) * (1 + 1e-10)))
+        b0 = float(b0)
+        if b0 not in p_cache:
+            t0 = (beta_hat[test_idx] - b0) / se
+            # Symmetric two-sided p with a strict inequality, as boottest
+            # counts it.
+            p_cache[b0] = float(np.mean(np.abs(_t_boot(b0)) > abs(t0) * (1 + 1e-10)))
+        return p_cache[b0]
 
     t_boot = _t_boot(beta0)
     p_boot = float(np.mean(np.abs(t_boot) > np.abs(t_obs) * (1 + 1e-10)))
@@ -566,28 +648,73 @@ def iv_wild_bootstrap(
     # the beta0-imposed bootstrap-t quantiles placed around beta_hat -- is
     # valid only at beta0 itself (ADH, AER 2013: [-0.496, -0.078] against
     # boottest's [-0.580, -0.112]).
-    def _bound(direction: float) -> float:
-        step = 2.0 * se
-        inside = float(beta_hat[test_idx])
-        outside = inside + direction * step
-        for _ in range(40):
-            if _pvalue(outside) <= alpha:
+    b_hat = float(beta_hat[test_idx])
+    tol = 1e-6 * max(se, 1e-12)
+
+    def _edge(inside: float, outside: float) -> float:
+        # bisect a bracket with p(inside) > alpha >= p(outside)
+        for _ in range(200):
+            if abs(outside - inside) < tol:
                 break
-            inside, outside = outside, outside + direction * step
-            step *= 2
-        else:
-            return float(direction * np.inf)
-        for _ in range(60):
             mid = 0.5 * (inside + outside)
             if _pvalue(mid) > alpha:
                 inside = mid
             else:
                 outside = mid
-            if abs(outside - inside) < 1e-6 * max(se, 1e-12):
-                break
         return 0.5 * (inside + outside)
 
-    ci = (_bound(-1.0), _bound(1.0))
+    def _march(inside: float, direction: float) -> Tuple[float, float]:
+        # from a point inside the set, step outward (doubling) to a point
+        # outside it; (inside, inf) when none is found
+        # Twenty doublings reach two million standard errors. A rejection
+        # first found farther out than that is rounding in the statistic,
+        # not an end of the set: the set is unbounded on this side.
+        step = 2.0 * se
+        outside = inside + direction * step
+        for _ in range(20):
+            if _pvalue(outside) <= alpha:
+                return inside, outside
+            inside, outside = outside, outside + direction * step
+            step *= 2
+        return inside, direction * np.inf
+
+    def _bound(direction: float) -> Tuple[float, float]:
+        inside, outside = _march(b_hat, direction)
+        if not np.isfinite(outside):
+            return float(outside), float(outside)
+        return _edge(inside, outside), outside
+
+    (lo, lo_out), (hi, hi_out) = _bound(-1.0), _bound(1.0)
+    ci = (lo, hi)
+    pieces: List[Tuple[float, float]] = [ci]
+    for direction, start in ((1.0, hi_out), (-1.0, lo_out)):
+        if not np.isfinite(start):
+            continue
+        end = b_hat + direction * ci_range * se
+        if (end - start) * direction <= 0:
+            continue
+        n_pts = int(np.ceil(abs(end - start) / (ci_step * se)))
+        grid = start + direction * ci_step * se * np.arange(1, n_pts + 1)
+        prev, j = start, 0  # prev: a point outside the set
+        while j < len(grid):
+            if _pvalue(grid[j]) <= alpha:
+                prev, j = grid[j], j + 1
+                continue
+            first_in = _edge(grid[j], prev)
+            k = j
+            while k + 1 < len(grid) and _pvalue(grid[k + 1]) > alpha:
+                k += 1
+            if k + 1 < len(grid):
+                last_in = _edge(grid[k], grid[k + 1])
+                prev, j = grid[k + 1], k + 2
+            else:
+                inside, outside = _march(grid[k], direction)
+                last_in = (
+                    _edge(inside, outside) if np.isfinite(outside) else float(outside)
+                )
+                j = len(grid)
+            pieces.append(tuple(sorted((first_in, last_in))))  # type: ignore[arg-type]
+    pieces.sort()
 
     return {
         "beta_hat": float(beta_hat[test_idx]),
@@ -595,6 +722,8 @@ def iv_wild_bootstrap(
         "t_stat": float(t_obs),
         "p_boot": p_boot,
         "ci_boot": ci,
+        "ci_set": pieces,
+        "ci_disjoint": len(pieces) > 1,
         "t_distribution": t_boot,
         "n_clusters": n_clusters,
         "n_obs": n,

@@ -5,116 +5,122 @@
 \scriptsize
 \setlength{\tabcolsep}{2pt}
 \setlength{\LTcapwidth}{\linewidth}
-\begin{longtable}{@{}L{0.04\linewidth}L{0.44\linewidth}L{0.19\linewidth}L{0.19\linewidth}L{0.07\linewidth}@{}}
+\begin{longtable}{@{}L{0.035\linewidth}L{0.31\linewidth}L{0.15\linewidth}L{0.15\linewidth}L{0.235\linewidth}L{0.06\linewidth}@{}}
 \toprule
-ID & Method & Worst diff vs \proglang{R} & Worst diff vs \proglang{Stata} & Verdict \\
+ID & Method & Estimate vs \proglang{R} & Estimate vs \proglang{Stata} & SE vs \proglang{R}; \proglang{Stata} & Verdict \\
 \midrule
 \endfirsthead
-\multicolumn{5}{c}{\textit{(Table \ref{tab:track-a-parity} continued)}}\\
+\multicolumn{6}{c}{\textit{(Table \ref{tab:track-a-parity} continued)}}\\
 \toprule
-ID & Method & Worst diff vs \proglang{R} & Worst diff vs \proglang{Stata} & Verdict \\
+ID & Method & Estimate vs \proglang{R} & Estimate vs \proglang{Stata} & SE vs \proglang{R}; \proglang{Stata} & Verdict \\
 \midrule
 \endhead
 \midrule
-\multicolumn{5}{r}{\textit{(continued on the next page)}}\\
+\multicolumn{6}{r}{\textit{(continued on the next page)}}\\
 \endfoot
 \bottomrule
 \caption{Every parity module, at \statspai{}~\StatsPAIVersion{}.
 The \code{ID} is the module's two-digit prefix in \code{tests/r\_parity/}.
-The difference columns report the worst observed gap across that module's
-headline rows, point estimates only. ``none'' means no \proglang{Stata}
+The estimate columns report the worst observed gap across that module's
+headline rows. The SE column reports the worst relative gap over every row of
+the module in which both sides report a standard error, against \proglang{R}
+and then against \proglang{Stata}; ``---'' means no such row. An SE gap above
+\(10^{-6}\) in a passing module is registered with its mechanism
+(Section~\ref{sec:adjudication}). ``none'' means no \proglang{Stata}
 reference exists, for a reason recorded in the archive. S marks a stochastic
 screen, one draw per engine.}
 \label{tab:track-a-parity}\\
 \endlastfoot
-\code{01} & OLS + HC1 SE & rel $\le \ensuremath{1.1\times 10^{-12}}$ & rel $\le \ensuremath{1.3\times 10^{-12}}$ & \textbf{PASS} \\
-\code{02} & 2SLS + HC1 SE & rel $\le \ensuremath{1.1\times 10^{-11}}$ & rel $\le \ensuremath{1.1\times 10^{-11}}$ & \textbf{PASS} \\
-\code{03} & HDFE 2-way FE & rel $\le \ensuremath{5.2\times 10^{-15}}$ & rel $\le \ensuremath{2.9\times 10^{-15}}$ & \textbf{PASS} \\
-\code{04} & CS-DiD simple ATT & rel $\le \ensuremath{1.3\times 10^{-15}}$ & rel $\le \ensuremath{1.3\times 10^{-15}}$ & \textbf{PASS} \\
-\code{05} & Sun--Abraham event study & rel $\le \ensuremath{4\times 10^{-11}}$ & rel $\le \ensuremath{3.9\times 10^{-11}}$ & \textbf{PASS} \\
-\code{06} & RD CCT bias-corrected & rel $\le \ensuremath{5.7\times 10^{-14}}$ & rel $\le \ensuremath{9.4\times 10^{-11}}$ & \textbf{PASS} \\
-\code{07} & Classical SCM, Basque replica & rel $\le 0.024$ & rel $\le 0.00042$ & \textit{GAP} \\
-\code{08} & DML PLR & rel $\le 0$ & rel $\le \ensuremath{3.7\times 10^{-15}}$ & \textbf{PASS} \\
-\code{09} & RD density & rel $\le \ensuremath{9.3\times 10^{-12}}$ & rel $\le \ensuremath{1.8\times 10^{-11}}$ & \textbf{PASS} \\
-\code{10} & Honest-DiD bounds & abs $\le \ensuremath{1.41\times 10^{-8}}$ & abs $\le \ensuremath{9.38\times 10^{-9}}$ & \textbf{PASS} \\
-\code{11} & PSM 1:1 NN & rel $\le \ensuremath{1.2\times 10^{-15}}$ & rel $\le \ensuremath{2\times 10^{-16}}$ & \textbf{PASS} \\
-\code{12} & Synthetic DID & rel $\le \ensuremath{7.8\times 10^{-16}}$ & rel $\le \ensuremath{1.1\times 10^{-15}}$ & \textbf{PASS} \\
-\code{13} & Causal forest & rel $\le 0.00081$ & none & \textbf{S} \\
-\code{14} & OLS + cluster-robust SE & rel $\le \ensuremath{3\times 10^{-14}}$ & rel $\le \ensuremath{2.2\times 10^{-14}}$ & \textbf{PASS} \\
-\code{15} & HDFE + cluster SE & rel $\le \ensuremath{5.2\times 10^{-15}}$ & rel $\le \ensuremath{2.9\times 10^{-15}}$ & \textbf{PASS} \\
-\code{16} & BJS imputation & rel $\le \ensuremath{4.8\times 10^{-8}}$ & rel $\le \ensuremath{3.5\times 10^{-7}}$ & \textbf{PASS} \\
-\code{17} & Wooldridge ETWFE & rel $\le \ensuremath{1.8\times 10^{-13}}$ & rel $\le \ensuremath{3.9\times 10^{-14}}$ & \textbf{PASS} \\
-\code{18} & Augmented SCM & rel $\le \ensuremath{7.9\times 10^{-6}}$ & rel $\le \ensuremath{9.4\times 10^{-13}}$ & \textbf{PASS} \\
-\code{19} & Generalized SCM & rel $\le \ensuremath{7.7\times 10^{-14}}$ & rel $\le \ensuremath{2.2\times 10^{-15}}$ & \textbf{PASS} \\
-\code{20} & Goodman--Bacon decomposition & rel $\le \ensuremath{5.6\times 10^{-16}}$ & rel $\le \ensuremath{9.6\times 10^{-9}}$ & \textbf{PASS} \\
-\code{21} & Honest-DiD relative-mags & abs $\le \ensuremath{4.44\times 10^{-16}}$ & abs $\le \ensuremath{5.55\times 10^{-17}}$ & \textbf{PASS} \\
-\code{22} & sensemakr robustness & rel $\le \ensuremath{5.8\times 10^{-13}}$ & rel $\le \ensuremath{6.6\times 10^{-13}}$ & \textbf{PASS} \\
-\code{23} & E-value & rel $\le \ensuremath{5.8\times 10^{-14}}$ & rel $\le \ensuremath{1.2\times 10^{-16}}$ & \textbf{PASS} \\
-\code{24} & Cox proportional hazards & rel $\le \ensuremath{8.4\times 10^{-16}}$ & rel $\le \ensuremath{2.1\times 10^{-10}}$ & \textbf{PASS} \\
-\code{25} & Linear mixed model & rel $\le \ensuremath{2.6\times 10^{-12}}$ & rel $\le \ensuremath{8.3\times 10^{-11}}$ & \textbf{PASS} \\
-\code{26} & GLMM logit, Laplace & rel $\le 0.00017$ & rel $\le \ensuremath{1.4\times 10^{-8}}$ & \textbf{PASS} \\
-\code{27} & GLMM logit, adaptive quadrature & rel $\le \ensuremath{1.7\times 10^{-7}}$ & rel $\le \ensuremath{9.8\times 10^{-7}}$ & \textbf{PASS} \\
-\code{28} & Stochastic frontier & rel $\le \ensuremath{1.6\times 10^{-9}}$ & rel $\le \ensuremath{1.1\times 10^{-9}}$ & \textbf{PASS} \\
-\code{29} & Panel SFA & rel $\le \ensuremath{9.7\times 10^{-7}}$ & rel $\le \ensuremath{5.9\times 10^{-12}}$ & \textbf{PASS} \\
-\code{30} & Blinder--Oaxaca decomposition & rel $\le \ensuremath{2.6\times 10^{-15}}$ & rel $\le \ensuremath{2.1\times 10^{-15}}$ & \textbf{PASS} \\
-\code{31} & DFL reweighting & rel $\le \ensuremath{1.2\times 10^{-9}}$ & rel $\le \ensuremath{1.8\times 10^{-13}}$ & \textbf{PASS} \\
-\code{32} & RIF / UQR & rel $\le \ensuremath{2.2\times 10^{-15}}$ & rel $\le \ensuremath{1.4\times 10^{-16}}$ & \textbf{PASS} \\
-\code{33} & VAR & rel $\le \ensuremath{3.1\times 10^{-15}}$ & rel $\le \ensuremath{6.6\times 10^{-15}}$ & \textbf{PASS} \\
-\code{34} & Local projections & rel $\le \ensuremath{5\times 10^{-15}}$ & rel $\le \ensuremath{4.4\times 10^{-15}}$ & \textbf{PASS} \\
-\code{35} & Panel FE/RE + Hausman$^{\dagger}$ & rel $\le \ensuremath{4.7\times 10^{-14}}$ & rel $\le \ensuremath{1.5\times 10^{-15}}$ & \textbf{PASS} \\
-\code{36} & Causal mediation & rel $\le \ensuremath{6.7\times 10^{-15}}$ & rel $\le \ensuremath{3.6\times 10^{-15}}$ & \textbf{PASS} \\
-\code{37} & PPML + HDFE & rel $\le \ensuremath{4.9\times 10^{-13}}$ & rel $\le \ensuremath{2.2\times 10^{-15}}$ & \textbf{PASS} \\
-\code{38} & DR-DID & rel $\le \ensuremath{2.6\times 10^{-15}}$ & rel $\le \ensuremath{2.2\times 10^{-16}}$ & \textbf{PASS} \\
-\code{39} & ARIMA$^{\dagger}$ & rel $\le \ensuremath{7.6\times 10^{-7}}$ & rel $\le \ensuremath{1.4\times 10^{-8}}$ & \textbf{PASS} \\
-\code{40} & Quantile reg & rel $\le \ensuremath{1\times 10^{-15}}$ & rel $\le \ensuremath{5.6\times 10^{-16}}$ & \textbf{PASS} \\
-\code{41} & Tobit & rel $\le \ensuremath{1.1\times 10^{-13}}$ & rel $\le \ensuremath{4.6\times 10^{-12}}$ & \textbf{PASS} \\
-\code{42} & Negative binomial & rel $\le \ensuremath{1\times 10^{-13}}$ & rel $\le \ensuremath{1\times 10^{-11}}$ & \textbf{PASS} \\
-\code{43} & Heckman 2-step & rel $\le \ensuremath{1\times 10^{-11}}$ & rel $\le \ensuremath{1\times 10^{-11}}$ & \textbf{PASS} \\
-\code{44} & Multinomial logit & rel $\le \ensuremath{2.6\times 10^{-7}}$ & rel $\le \ensuremath{1.5\times 10^{-11}}$ & \textbf{PASS} \\
-\code{45} & Ordered logit & rel $\le \ensuremath{1.5\times 10^{-7}}$ & rel $\le \ensuremath{3.4\times 10^{-7}}$ & \textbf{PASS} \\
-\code{46} & Conditional logit & rel $\le \ensuremath{2\times 10^{-13}}$ & rel $\le \ensuremath{1.2\times 10^{-10}}$ & \textbf{PASS} \\
-\code{47} & PPML + 3-way HDFE & rel $\le \ensuremath{1.2\times 10^{-15}}$ & rel $\le \ensuremath{1.2\times 10^{-16}}$ & \textbf{PASS} \\
-\code{48} & Binary probit & rel $\le \ensuremath{9.8\times 10^{-10}}$ & rel $\le \ensuremath{1.6\times 10^{-8}}$ & \textbf{PASS} \\
-\code{49} & Ordered probit & rel $\le \ensuremath{3.7\times 10^{-7}}$ & rel $\le \ensuremath{2.1\times 10^{-10}}$ & \textbf{PASS} \\
-\code{50} & Arellano-Bond GMM & rel $\le \ensuremath{9\times 10^{-16}}$ & rel $\le \ensuremath{1.4\times 10^{-15}}$ & \textbf{PASS} \\
-\code{51} & Newey-West HAC OLS & rel $\le \ensuremath{1.4\times 10^{-15}}$ & rel $\le \ensuremath{1.8\times 10^{-16}}$ & \textbf{PASS} \\
-\code{52} & Classical SCM, unique solution & rel $\le \ensuremath{4.1\times 10^{-10}}$ & rel $\le \ensuremath{2\times 10^{-15}}$ & \textbf{PASS} \\
-\code{53} & Cluster-robust CR2 / CR3 SE & abs $\le \ensuremath{1.84\times 10^{-8}}$ & abs $\le \ensuremath{5.93\times 10^{-9}}$ & \textbf{PASS} \\
-\code{54} & Two-way cluster-robust SE & abs $\le \ensuremath{7.84\times 10^{-16}}$ & abs $\le \ensuremath{1.33\times 10^{-15}}$ & \textbf{PASS} \\
-\code{55} & HC2 / HC3 robust SE & abs $\le \ensuremath{6.39\times 10^{-9}}$ & abs $\le \ensuremath{4.01\times 10^{-13}}$ & \textbf{PASS} \\
-\code{56} & Three-way cluster-robust SE & abs $\le \ensuremath{2.09\times 10^{-15}}$ & abs $\le \ensuremath{7.77\times 10^{-16}}$ & \textbf{PASS} \\
-\code{57} & Binary logit ML & rel $\le \ensuremath{2.7\times 10^{-11}}$ & rel $\le \ensuremath{2.7\times 10^{-11}}$ & \textbf{PASS} \\
-\code{58} & Poisson ML & rel $\le \ensuremath{9.2\times 10^{-15}}$ & rel $\le \ensuremath{8.7\times 10^{-12}}$ & \textbf{PASS} \\
-\code{59} & LIML k-class IV & rel $\le \ensuremath{1.7\times 10^{-15}}$ & rel $\le \ensuremath{9.7\times 10^{-16}}$ & \textbf{PASS} \\
-\code{60} & SUR one-step FGLS & rel $\le \ensuremath{1.5\times 10^{-14}}$ & rel $\le \ensuremath{1.5\times 10^{-15}}$ & \textbf{PASS} \\
-\code{61} & Beta regression ML & rel $\le \ensuremath{3.1\times 10^{-8}}$ & rel $\le \ensuremath{2.1\times 10^{-8}}$ & \textbf{PASS} \\
-\code{62} & Truncated regression ML & rel $\le \ensuremath{3.5\times 10^{-10}}$ & rel $\le \ensuremath{7.9\times 10^{-8}}$ & \textbf{PASS} \\
-\code{63} & Zero-inflated Poisson & rel $\le \ensuremath{1.2\times 10^{-7}}$ & rel $\le \ensuremath{2.8\times 10^{-8}}$ & \textbf{PASS} \\
-\code{64} & Zero-inflated NB & rel $\le \ensuremath{9.5\times 10^{-7}}$ & rel $\le \ensuremath{4.5\times 10^{-11}}$ & \textbf{PASS} \\
-\code{65} & Spatial ML & rel $\le \ensuremath{4.1\times 10^{-8}}$ & rel $\le \ensuremath{3.6\times 10^{-8}}$ & \textbf{PASS} \\
-\code{66} & Spatial GMM & rel $\le \ensuremath{4.6\times 10^{-8}}$ & rel $\le \ensuremath{7.3\times 10^{-16}}$ & \textbf{PASS} \\
-\code{67} & Panel GLM & rel $\le \ensuremath{3.8\times 10^{-15}}$ & rel $\le \ensuremath{1.8\times 10^{-9}}$ & \textbf{PASS} \\
-\code{68} & Within transformation & rel $\le \ensuremath{3.5\times 10^{-15}}$ & rel $\le \ensuremath{8.8\times 10^{-15}}$ & \textbf{PASS} \\
-\code{69} & Panel balance filter & rel $\le 0$ & rel $\le 0$ & \textbf{PASS} \\
-\code{70} & Policy tree & rel $\le \ensuremath{9.6\times 10^{-16}}$ & rel $\le \ensuremath{1.4\times 10^{-16}}$ & \textbf{PASS} \\
-\code{71} & DML family & rel $\le \ensuremath{9.1\times 10^{-11}}$ & rel $\le \ensuremath{6.9\times 10^{-7}}$ & \textbf{PASS} \\
-\code{72} & TMLE & rel $\le \ensuremath{1.9\times 10^{-9}}$ & rel $\le \ensuremath{1.9\times 10^{-9}}$ & \textbf{PASS} \\
-\code{73} & Gardner two-stage DiD & rel $\le \ensuremath{4.8\times 10^{-8}}$ & rel $\le \ensuremath{2.4\times 10^{-12}}$ & \textbf{PASS} \\
-\code{74} & Changes-in-Changes & rel $\le \ensuremath{2.4\times 10^{-15}}$ & rel $\le 0.006$ & \textbf{PASS} \\
-\code{75} & Stacked DiD & rel $\le \ensuremath{3.6\times 10^{-13}}$ & rel $\le \ensuremath{7.4\times 10^{-13}}$ & \textbf{PASS} \\
-\code{76} & Pre-trends power & rel $\le \ensuremath{1.6\times 10^{-8}}$ & see text & \textbf{PASS} \\
-\code{77} & Triple differences ATT & rel $\le \ensuremath{5.7\times 10^{-15}}$ & none & \textbf{PASS} \\
-\code{78} & dCDH intertemporal event study & rel $\le \ensuremath{3.3\times 10^{-15}}$ & rel $\le \ensuremath{2.1\times 10^{-15}}$ & \textbf{PASS} \\
-\code{79} & Functional-form test & rel $\le \ensuremath{1.3\times 10^{-14}}$ & none & \textbf{PASS} \\
-\code{80} & Continuous-treatment DiD & rel $\le \ensuremath{2.4\times 10^{-14}}$ & none & \textbf{PASS} \\
-\code{81} & dCDH (2020) DID\(_M\) & rel $\le \ensuremath{3.9\times 10^{-15}}$ & rel $\le \ensuremath{3.2\times 10^{-15}}$ & \textbf{PASS} \\
-\code{82} & Design-based staggered rollout & rel $\le \ensuremath{9.1\times 10^{-16}}$ & rel $\le \ensuremath{5.7\times 10^{-16}}$ & \textbf{PASS} \\
-\code{83} & LP-DiD event study & rel $\le \ensuremath{5\times 10^{-15}}$ & rel $\le \ensuremath{2.5\times 10^{-15}}$ & \textbf{PASS} \\
-\code{84} & BJS pre-treatment lead vector & rel $\le \ensuremath{5.1\times 10^{-8}}$ & rel $\le \ensuremath{5.1\times 10^{-10}}$ & \textbf{PASS} \\
-\code{85} & Dynamic TWFE event study & rel $\le \ensuremath{3.2\times 10^{-13}}$ & rel $\le \ensuremath{1.5\times 10^{-14}}$ & \textbf{PASS} \\
-\code{86} & fect counterfactual estimators & rel $\le \ensuremath{1.8\times 10^{-13}}$ & rel $\le \ensuremath{9.8\times 10^{-10}}$ & \textbf{PASS} \\
-\code{87} & interflex marginal effects & rel $\le \ensuremath{4\times 10^{-15}}$ & rel $\le \ensuremath{1.5\times 10^{-14}}$ & \textbf{PASS} \\
-\code{88} & RD bandwidth selection & rel $\le \ensuremath{9.4\times 10^{-13}}$ & rel $\le \ensuremath{3.5\times 10^{-9}}$ & \textbf{PASS} \\
-\code{89} & Multi-score / geographic RD at boundary points & rel $\le \ensuremath{1.2\times 10^{-12}}$ & rel $\le \ensuremath{5.4\times 10^{-10}}$ & \textbf{PASS} \\
+\code{01} & OLS + HC1 SE & rel $\le \ensuremath{1.1\times 10^{-12}}$ & rel $\le \ensuremath{1.3\times 10^{-12}}$ & \(7.0\times10^{-14}\); \(1.0\times10^{-13}\) & \textbf{PASS} \\
+\code{02} & 2SLS + HC1 SE & rel $\le \ensuremath{1.1\times 10^{-11}}$ & rel $\le \ensuremath{1.1\times 10^{-11}}$ & \(8.0\times10^{-12}\); \(7.6\times10^{-12}\) & \textbf{PASS} \\
+\code{03} & HDFE 2-way FE & rel $\le \ensuremath{5.2\times 10^{-15}}$ & rel $\le \ensuremath{2.9\times 10^{-15}}$ & \(3.3\times10^{-15}\); \(8.4\times10^{-15}\) & \textbf{PASS} \\
+\code{04} & CS-DiD simple ATT & rel $\le \ensuremath{1.3\times 10^{-15}}$ & rel $\le \ensuremath{1.3\times 10^{-15}}$ & \(4.3\times10^{-15}\); \(2.7\times10^{-3}\) & \textbf{PASS} \\
+\code{05} & Sun--Abraham event study & rel $\le \ensuremath{4\times 10^{-11}}$ & rel $\le \ensuremath{3.9\times 10^{-11}}$ & \(9.3\times10^{-3}\); \(7.6\times10^{-12}\) & \textbf{PASS} \\
+\code{06} & RD CCT bias-corrected & rel $\le \ensuremath{5.7\times 10^{-14}}$ & rel $\le \ensuremath{9.4\times 10^{-11}}$ & \(1.0\times10^{-13}\); \(1.6\times10^{-10}\) & \textbf{PASS} \\
+\code{07} & Classical SCM, Basque replica & rel $\le 0.024$ & rel $\le 0.00042$ & ---; --- & \textit{GAP} \\
+\code{08} & DML PLR & rel $\le 0$ & rel $\le \ensuremath{3.7\times 10^{-15}}$ & 0; \(6.9\times10^{-15}\) & \textbf{PASS} \\
+\code{09} & RD density & rel $\le \ensuremath{9.3\times 10^{-12}}$ & rel $\le \ensuremath{1.8\times 10^{-11}}$ & ---; --- & \textbf{PASS} \\
+\code{10} & Honest-DiD bounds & abs $\le \ensuremath{1.41\times 10^{-8}}$ & abs $\le \ensuremath{9.38\times 10^{-9}}$ & ---; --- & \textbf{PASS} \\
+\code{11} & PSM 1:1 NN & rel $\le \ensuremath{1.2\times 10^{-15}}$ & rel $\le \ensuremath{2\times 10^{-16}}$ & ---; --- & \textbf{PASS} \\
+\code{12} & Synthetic DID & rel $\le \ensuremath{7.8\times 10^{-16}}$ & rel $\le \ensuremath{1.1\times 10^{-15}}$ & ---; --- & \textbf{PASS} \\
+\code{13} & Causal forest & rel $\le 0.00081$ & none & \(7.2\times10^{-3}\); --- & \textbf{S} \\
+\code{14} & OLS + cluster-robust SE & rel $\le \ensuremath{3\times 10^{-14}}$ & rel $\le \ensuremath{2.2\times 10^{-14}}$ & \(2.4\times10^{-9}\); \(9.6\times10^{-9}\) & \textbf{PASS} \\
+\code{15} & HDFE + cluster SE & rel $\le \ensuremath{5.2\times 10^{-15}}$ & rel $\le \ensuremath{2.9\times 10^{-15}}$ & \(1.2\times10^{-11}\); \(3.7\times10^{-12}\) & \textbf{PASS} \\
+\code{16} & BJS imputation & rel $\le \ensuremath{4.8\times 10^{-8}}$ & rel $\le \ensuremath{3.5\times 10^{-7}}$ & ---; --- & \textbf{PASS} \\
+\code{17} & Wooldridge ETWFE & rel $\le \ensuremath{1.8\times 10^{-13}}$ & rel $\le \ensuremath{3.9\times 10^{-14}}$ & \(5.5\times10^{-6}\); \(6.0\times10^{-4}\) & \textbf{PASS} \\
+\code{18} & Augmented SCM & rel $\le \ensuremath{7.9\times 10^{-6}}$ & rel $\le \ensuremath{9.4\times 10^{-13}}$ & ---; --- & \textbf{PASS} \\
+\code{19} & Generalized SCM & rel $\le \ensuremath{7.7\times 10^{-14}}$ & rel $\le \ensuremath{2.2\times 10^{-15}}$ & ---; --- & \textbf{PASS} \\
+\code{20} & Goodman--Bacon decomposition & rel $\le \ensuremath{5.6\times 10^{-16}}$ & rel $\le \ensuremath{9.6\times 10^{-9}}$ & ---; --- & \textbf{PASS} \\
+\code{21} & Honest-DiD relative-mags & abs $\le \ensuremath{4.44\times 10^{-16}}$ & abs $\le \ensuremath{5.55\times 10^{-17}}$ & ---; --- & \textbf{PASS} \\
+\code{22} & sensemakr robustness & rel $\le \ensuremath{5.8\times 10^{-13}}$ & rel $\le \ensuremath{6.6\times 10^{-13}}$ & \(2.1\times10^{-15}\); \(5.0\times10^{-14}\) & \textbf{PASS} \\
+\code{23} & E-value & rel $\le \ensuremath{5.8\times 10^{-14}}$ & rel $\le \ensuremath{1.2\times 10^{-16}}$ & ---; --- & \textbf{PASS} \\
+\code{24} & Cox proportional hazards & rel $\le \ensuremath{8.4\times 10^{-16}}$ & rel $\le \ensuremath{2.1\times 10^{-10}}$ & \(2.6\times10^{-15}\); \(1.2\times10^{-15}\) & \textbf{PASS} \\
+\code{25} & Linear mixed model & rel $\le \ensuremath{2.6\times 10^{-12}}$ & rel $\le \ensuremath{8.3\times 10^{-11}}$ & \(6.2\times10^{-9}\); \(2.0\times10^{-7}\) & \textbf{PASS} \\
+\code{26} & GLMM logit, Laplace & rel $\le 0.00017$ & rel $\le \ensuremath{1.4\times 10^{-8}}$ & \(2.7\times10^{-3}\); \(1.6\times10^{-7}\) & \textbf{PASS} \\
+\code{27} & GLMM logit, adaptive quadrature & rel $\le \ensuremath{1.7\times 10^{-7}}$ & rel $\le \ensuremath{9.8\times 10^{-7}}$ & \(4.4\times10^{-7}\); \(4.3\times10^{-6}\) & \textbf{PASS} \\
+\code{28} & Stochastic frontier & rel $\le \ensuremath{1.6\times 10^{-9}}$ & rel $\le \ensuremath{1.1\times 10^{-9}}$ & \(1.6\times10^{-9}\); \(1.3\times10^{-8}\) & \textbf{PASS} \\
+\code{29} & Panel SFA & rel $\le \ensuremath{9.7\times 10^{-7}}$ & rel $\le \ensuremath{5.9\times 10^{-12}}$ & \(1.8\times10^{-2}\); \(8.2\times10^{-10}\) & \textbf{PASS} \\
+\code{30} & Blinder--Oaxaca decomposition & rel $\le \ensuremath{2.6\times 10^{-15}}$ & rel $\le \ensuremath{2.1\times 10^{-15}}$ & \(1.2\times10^{-2}\); \(1.2\times10^{-2}\) & \textbf{PASS} \\
+\code{31} & DFL reweighting & rel $\le \ensuremath{1.2\times 10^{-9}}$ & rel $\le \ensuremath{1.8\times 10^{-13}}$ & ---; --- & \textbf{PASS} \\
+\code{32} & RIF / UQR & rel $\le \ensuremath{2.2\times 10^{-15}}$ & rel $\le \ensuremath{1.4\times 10^{-16}}$ & ---; --- & \textbf{PASS} \\
+\code{33} & VAR & rel $\le \ensuremath{3.1\times 10^{-15}}$ & rel $\le \ensuremath{6.6\times 10^{-15}}$ & \(1.1\times10^{-15}\); \(1.3\times10^{-15}\) & \textbf{PASS} \\
+\code{34} & Local projections & rel $\le \ensuremath{5\times 10^{-15}}$ & rel $\le \ensuremath{4.4\times 10^{-15}}$ & \(6.4\times10^{-16}\); --- & \textbf{PASS} \\
+\code{35} & Panel FE/RE + Hausman$^{\dagger}$ & rel $\le \ensuremath{4.7\times 10^{-14}}$ & rel $\le \ensuremath{1.5\times 10^{-15}}$ & \(1.5\times10^{-15}\); \(1.5\times10^{-15}\) & \textbf{PASS} \\
+\code{36} & Causal mediation & rel $\le \ensuremath{6.7\times 10^{-15}}$ & rel $\le \ensuremath{3.6\times 10^{-15}}$ & \(7.0\times10^{-2}\); \(3.2\times10^{-2}\) & \textbf{PASS} \\
+\code{37} & PPML + HDFE & rel $\le \ensuremath{4.9\times 10^{-13}}$ & rel $\le \ensuremath{2.2\times 10^{-15}}$ & \(4.6\times10^{-7}\); \(1.3\times10^{-11}\) & \textbf{PASS} \\
+\code{38} & DR-DID & rel $\le \ensuremath{2.6\times 10^{-15}}$ & rel $\le \ensuremath{2.2\times 10^{-16}}$ & \(1.1\times10^{-11}\); \(6.1\times10^{-12}\) & \textbf{PASS} \\
+\code{39} & ARIMA$^{\dagger}$ & rel $\le \ensuremath{7.6\times 10^{-7}}$ & rel $\le \ensuremath{1.4\times 10^{-8}}$ & ---; --- & \textbf{PASS} \\
+\code{40} & Quantile reg & rel $\le \ensuremath{1\times 10^{-15}}$ & rel $\le \ensuremath{5.6\times 10^{-16}}$ & \(9.8\times10^{-16}\); \(2.1\times10^{-8}\) & \textbf{PASS} \\
+\code{41} & Tobit & rel $\le \ensuremath{1.1\times 10^{-13}}$ & rel $\le \ensuremath{4.6\times 10^{-12}}$ & \(3.4\times10^{-11}\); \(1.1\times10^{-11}\) & \textbf{PASS} \\
+\code{42} & Negative binomial & rel $\le \ensuremath{1\times 10^{-13}}$ & rel $\le \ensuremath{1\times 10^{-11}}$ & \(1.4\times10^{-3}\); \(3.3\times10^{-11}\) & \textbf{PASS} \\
+\code{43} & Heckman 2-step & rel $\le \ensuremath{1\times 10^{-11}}$ & rel $\le \ensuremath{1\times 10^{-11}}$ & \(7.9\times10^{-11}\); \(4.3\times10^{-9}\) & \textbf{PASS} \\
+\code{44} & Multinomial logit & rel $\le \ensuremath{2.6\times 10^{-7}}$ & rel $\le \ensuremath{1.5\times 10^{-11}}$ & \(4.0\times10^{-9}\); \(8.2\times10^{-13}\) & \textbf{PASS} \\
+\code{45} & Ordered logit & rel $\le \ensuremath{1.5\times 10^{-7}}$ & rel $\le \ensuremath{3.4\times 10^{-7}}$ & \(3.0\times10^{-8}\); \(7.3\times10^{-8}\) & \textbf{PASS} \\
+\code{46} & Conditional logit & rel $\le \ensuremath{2\times 10^{-13}}$ & rel $\le \ensuremath{1.2\times 10^{-10}}$ & \(1.0\times10^{-13}\); \(5.9\times10^{-11}\) & \textbf{PASS} \\
+\code{47} & PPML + 3-way HDFE & rel $\le \ensuremath{1.2\times 10^{-15}}$ & rel $\le \ensuremath{1.2\times 10^{-16}}$ & \(1.1\times10^{-8}\); \(2.5\times10^{-12}\) & \textbf{PASS} \\
+\code{48} & Binary probit & rel $\le \ensuremath{9.8\times 10^{-10}}$ & rel $\le \ensuremath{1.6\times 10^{-8}}$ & \(3.4\times10^{-3}\); \(3.5\times10^{-9}\) & \textbf{PASS} \\
+\code{49} & Ordered probit & rel $\le \ensuremath{3.7\times 10^{-7}}$ & rel $\le \ensuremath{2.1\times 10^{-10}}$ & \(1.3\times10^{-7}\); \(3.4\times10^{-11}\) & \textbf{PASS} \\
+\code{50} & Arellano-Bond GMM & rel $\le \ensuremath{9\times 10^{-16}}$ & rel $\le \ensuremath{1.4\times 10^{-15}}$ & \(7.5\times10^{-16}\); \(7.5\times10^{-16}\) & \textbf{PASS} \\
+\code{51} & Newey-West HAC OLS & rel $\le \ensuremath{1.4\times 10^{-15}}$ & rel $\le \ensuremath{1.8\times 10^{-16}}$ & \(4.2\times10^{-15}\); \(5.0\times10^{-3}\) & \textbf{PASS} \\
+\code{52} & Classical SCM, unique solution & rel $\le \ensuremath{4.1\times 10^{-10}}$ & rel $\le \ensuremath{2\times 10^{-15}}$ & ---; --- & \textbf{PASS} \\
+\code{53} & Cluster-robust CR2 / CR3 SE & abs $\le \ensuremath{1.84\times 10^{-8}}$ & abs $\le \ensuremath{5.93\times 10^{-9}}$ & \(1.8\times10^{-8}\); \(2.2\times10^{-8}\) & \textbf{PASS} \\
+\code{54} & Two-way cluster-robust SE & abs $\le \ensuremath{7.84\times 10^{-16}}$ & abs $\le \ensuremath{1.33\times 10^{-15}}$ & \(7.8\times10^{-16}\); \(7.8\times10^{-16}\) & \textbf{PASS} \\
+\code{55} & HC2 / HC3 robust SE & abs $\le \ensuremath{6.39\times 10^{-9}}$ & abs $\le \ensuremath{4.01\times 10^{-13}}$ & \(6.4\times10^{-9}\); \(7.8\times10^{-9}\) & \textbf{PASS} \\
+\code{56} & Three-way cluster-robust SE & abs $\le \ensuremath{2.09\times 10^{-15}}$ & abs $\le \ensuremath{7.77\times 10^{-16}}$ & \(2.1\times10^{-15}\); \(2.1\times10^{-15}\) & \textbf{PASS} \\
+\code{57} & Binary logit ML & rel $\le \ensuremath{2.7\times 10^{-11}}$ & rel $\le \ensuremath{2.7\times 10^{-11}}$ & \(7.2\times10^{-9}\); \(9.7\times10^{-12}\) & \textbf{PASS} \\
+\code{58} & Poisson ML & rel $\le \ensuremath{9.2\times 10^{-15}}$ & rel $\le \ensuremath{8.7\times 10^{-12}}$ & \(6.5\times10^{-12}\); \(8.0\times10^{-13}\) & \textbf{PASS} \\
+\code{59} & LIML k-class IV & rel $\le \ensuremath{1.7\times 10^{-15}}$ & rel $\le \ensuremath{9.7\times 10^{-16}}$ & \(2.2\times10^{-15}\); \(3.1\times10^{-15}\) & \textbf{PASS} \\
+\code{60} & SUR one-step FGLS & rel $\le \ensuremath{1.5\times 10^{-14}}$ & rel $\le \ensuremath{1.5\times 10^{-15}}$ & \(1.0\times10^{-14}\); \(1.7\times10^{-15}\) & \textbf{PASS} \\
+\code{61} & Beta regression ML & rel $\le \ensuremath{3.1\times 10^{-8}}$ & rel $\le \ensuremath{2.1\times 10^{-8}}$ & \(6.7\times10^{-3}\); \(6.6\times10^{-9}\) & \textbf{PASS} \\
+\code{62} & Truncated regression ML & rel $\le \ensuremath{3.5\times 10^{-10}}$ & rel $\le \ensuremath{7.9\times 10^{-8}}$ & \(5.4\times10^{-10}\); \(2.4\times10^{-7}\) & \textbf{PASS} \\
+\code{63} & Zero-inflated Poisson & rel $\le \ensuremath{1.2\times 10^{-7}}$ & rel $\le \ensuremath{2.8\times 10^{-8}}$ & \(2.4\times10^{-7}\); \(1.6\times10^{-8}\) & \textbf{PASS} \\
+\code{64} & Zero-inflated NB & rel $\le \ensuremath{9.5\times 10^{-7}}$ & rel $\le \ensuremath{4.5\times 10^{-11}}$ & \(3.3\times10^{-7}\); \(2.0\times10^{-10}\) & \textbf{PASS} \\
+\code{65} & Spatial ML & rel $\le \ensuremath{4.1\times 10^{-8}}$ & rel $\le \ensuremath{3.6\times 10^{-8}}$ & \(1.6\times10^{-8}\); --- & \textbf{PASS} \\
+\code{66} & Spatial GMM & rel $\le \ensuremath{4.6\times 10^{-8}}$ & rel $\le \ensuremath{7.3\times 10^{-16}}$ & \(1.8\times10^{-15}\); \(8.1\times10^{-16}\) & \textbf{PASS} \\
+\code{67} & Panel GLM & rel $\le \ensuremath{3.8\times 10^{-15}}$ & rel $\le \ensuremath{1.8\times 10^{-9}}$ & \(1.1\times10^{-7}\); --- & \textbf{PASS} \\
+\code{68} & Within transformation & rel $\le \ensuremath{3.5\times 10^{-15}}$ & rel $\le \ensuremath{8.8\times 10^{-15}}$ & ---; --- & \textbf{PASS} \\
+\code{69} & Panel balance filter & rel $\le 0$ & rel $\le 0$ & ---; --- & \textbf{PASS} \\
+\code{70} & Policy tree & rel $\le \ensuremath{9.6\times 10^{-16}}$ & rel $\le \ensuremath{1.4\times 10^{-16}}$ & ---; --- & \textbf{PASS} \\
+\code{71} & DML family & rel $\le \ensuremath{9.1\times 10^{-11}}$ & rel $\le \ensuremath{6.9\times 10^{-7}}$ & \(1.1\times10^{-10}\); \(5.0\times10^{-4}\) & \textbf{PASS} \\
+\code{72} & TMLE & rel $\le \ensuremath{1.9\times 10^{-9}}$ & rel $\le \ensuremath{1.9\times 10^{-9}}$ & \(1.4\times10^{-11}\); \(1.4\times10^{-11}\) & \textbf{PASS} \\
+\code{73} & Gardner two-stage DiD & rel $\le \ensuremath{4.8\times 10^{-8}}$ & rel $\le \ensuremath{2.4\times 10^{-12}}$ & \(2.7\times10^{-10}\); \(1.3\times10^{-14}\) & \textbf{PASS} \\
+\code{74} & Changes-in-Changes & rel $\le \ensuremath{2.4\times 10^{-15}}$ & rel $\le 0.006$ & ---; --- & \textbf{PASS} \\
+\code{75} & Stacked DiD & rel $\le \ensuremath{3.6\times 10^{-13}}$ & rel $\le \ensuremath{7.4\times 10^{-13}}$ & \(9.4\times10^{-14}\); \(3.2\times10^{-15}\) & \textbf{PASS} \\
+\code{76} & Pre-trends power & rel $\le \ensuremath{5.8\times 10^{-8}}$ & see text & ---; --- & \textbf{PASS} \\
+\code{77} & Triple differences ATT & rel $\le \ensuremath{5.7\times 10^{-15}}$ & none & \(3.6\times10^{-13}\); --- & \textbf{PASS} \\
+\code{78} & dCDH intertemporal event study & rel $\le \ensuremath{3.3\times 10^{-15}}$ & rel $\le \ensuremath{2.1\times 10^{-15}}$ & ---; --- & \textbf{PASS} \\
+\code{79} & Functional-form test & rel $\le \ensuremath{1.3\times 10^{-14}}$ & none & ---; --- & \textbf{PASS} \\
+\code{80} & Continuous-treatment DiD & rel $\le \ensuremath{2.4\times 10^{-14}}$ & none & ---; --- & \textbf{PASS} \\
+\code{81} & dCDH (2020) DID\(_M\) & rel $\le \ensuremath{3.9\times 10^{-15}}$ & rel $\le \ensuremath{3.2\times 10^{-15}}$ & ---; --- & \textbf{PASS} \\
+\code{82} & Design-based staggered rollout & rel $\le \ensuremath{9.1\times 10^{-16}}$ & rel $\le \ensuremath{5.7\times 10^{-16}}$ & ---; --- & \textbf{PASS} \\
+\code{83} & LP-DiD event study & rel $\le \ensuremath{5\times 10^{-15}}$ & rel $\le \ensuremath{2.5\times 10^{-15}}$ & \(3.7\times10^{-15}\); \(2.1\times10^{-15}\) & \textbf{PASS} \\
+\code{84} & BJS pre-treatment lead vector & rel $\le \ensuremath{5.1\times 10^{-8}}$ & rel $\le \ensuremath{5.1\times 10^{-10}}$ & \(3.0\times10^{-8}\); \(2.7\times10^{-8}\) & \textbf{PASS} \\
+\code{85} & Dynamic TWFE event study & rel $\le \ensuremath{3.2\times 10^{-13}}$ & rel $\le \ensuremath{1.5\times 10^{-14}}$ & \(8.6\times10^{-14}\); \(2.6\times10^{-15}\) & \textbf{PASS} \\
+\code{86} & fect counterfactual estimators & rel $\le \ensuremath{1.8\times 10^{-13}}$ & rel $\le \ensuremath{9.8\times 10^{-10}}$ & ---; --- & \textbf{PASS} \\
+\code{87} & interflex marginal effects & rel $\le \ensuremath{4\times 10^{-15}}$ & rel $\le \ensuremath{1.5\times 10^{-14}}$ & \(4.2\times10^{-15}\); \(1.4\times10^{-14}\) & \textbf{PASS} \\
+\code{88} & RD bandwidth selection & rel $\le \ensuremath{9.4\times 10^{-13}}$ & rel $\le \ensuremath{3.5\times 10^{-9}}$ & ---; --- & \textbf{PASS} \\
+\code{89} & Multi-score / geographic RD at boundary points & rel $\le \ensuremath{1.2\times 10^{-12}}$ & rel $\le \ensuremath{5.4\times 10^{-10}}$ & \(7.2\times10^{-12}\); \(3.2\times10^{-9}\) & \textbf{PASS} \\
+\code{90} & Errors-in-variables regression & rel $\le \ensuremath{3.2\times 10^{-15}}$ & rel $\le \ensuremath{4.7\times 10^{-15}}$ & \(6.7\times10^{-15}\); \(6.7\times10^{-15}\) & \textbf{PASS} \\
+\code{91} & Bivariate probit & rel $\le \ensuremath{1.4\times 10^{-7}}$ & rel $\le \ensuremath{3.1\times 10^{-16}}$ & \(4.7\times10^{-7}\); \(6.8\times10^{-12}\) & \textbf{PASS} \\
 \end{longtable}
 \endgroup

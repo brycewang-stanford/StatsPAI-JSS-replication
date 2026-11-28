@@ -1,18 +1,18 @@
 # StatsPAI JSS Source Snapshot Manifest
 
-Package metadata version: `1.40.2`
-Source `__version__`: `1.40.2`
-Committed schema-bundle version: `1.40.2`
-Package-source git commit: `25a9407ee`
+Package metadata version: `1.46.7`
+Source `__version__`: `1.46.7`
+Committed schema-bundle version: `1.46.7`
+Package-source git commit: `b19703981`
 Package-source branch: `detached-or-unknown`
-Paper git commit: `472856f`
-Paper branch: `main`
-Package-source tags at HEAD: `v1.40.2`
+Paper git commit: `8ac55e5`
+Paper branch: `jss-improve-2026-11`
+Package-source tags at HEAD: `v1.46.7`
 Clean working tree: `False`
 Version-consistent inside source: `True`
 Ready for final publication release: `False`
 Unreleased CHANGELOG nonempty: `False`
-Final-publication gate blocker paths: `1` (source=1, paper=0, generated=33)
+Final-publication gate blocker paths: `3` (source=0, paper=3, generated=32)
 
 Interpretation:
 Source snapshot evidence; synchronize with a tagged release before final publication or keep these rows explicitly labelled as source-snapshot evidence.
@@ -24,41 +24,42 @@ Display path redactions:
 Active external-review filenames are omitted from the JSS source-snapshot gate, and retired external-review filenames are displayed under retired-external aliases.
 
 Final publication checklist:
-- FAIL `clean_combined_worktree` -- 1 hand-edited final-publication gate paths; 33 generated dirty paths
-- PASS `package_tag_at_head` -- v1.40.2
+- FAIL `clean_combined_worktree` -- 3 hand-edited final-publication gate paths; 32 generated dirty paths
+- PASS `package_tag_at_head` -- v1.46.7
 - PASS `versions_consistent` -- pyproject, __version__, and schema bundle agree
 - PASS `unreleased_changelog_finalized` -- 0 non-empty lines across 0 headings; 0 MIGRATION.md Unreleased sections
-- FAIL `source_paths_finalized` -- 1 source/test/docs paths still dirty
-- PASS `paper_paths_finalized` -- 0 Paper-JSS paths still dirty
+- PASS `source_paths_finalized` -- 0 source/test/docs paths still dirty
+- FAIL `paper_paths_finalized` -- 3 Paper-JSS paths still dirty
 
 Final-publication gate blocker breakdown:
-- Hand-edited status counts: `{'M': 1}`
-- Generated status counts: `{'M': 33}`
+- Hand-edited status counts: `{'M': 3}`
+- Generated status counts: `{'M': 32}`
 - Package code/script paths: `0`
 - Package docs paths: `0`
-- Validation test/data paths: `1`
+- Validation test/data paths: `0`
 - Paper manuscript paths: `0`
-- Paper replication paths: `0`
-- Paper other paths: `0`
+- Paper replication paths: `2`
+- Paper other paths: `1`
 
 Final-publication gate source paths:
-- `M tests/perf/compare_perf.py`
-
-Final-publication gate Paper-JSS paths:
 - none
 
+Final-publication gate Paper-JSS paths:
+- `M Paper-JSS/README.md`
+- `M Paper-JSS/replication/scripts/build_arxiv.py`
+- `M Paper-JSS/replication/scripts/listings_execute_audit.py`
+
 Generated dirty paths:
-- `M Paper-JSS/manuscript/main.pdf`
 - `M Paper-JSS/replication/results/data_provenance_audit.json`
 - `M Paper-JSS/replication/results/editor_screening_checklist.json`
 - `M Paper-JSS/replication/results/editor_screening_checklist.md`
+- `M Paper-JSS/replication/results/experiment_triage.json`
+- `M Paper-JSS/replication/results/experiment_triage.md`
 - `M Paper-JSS/replication/results/jss_formal_compliance_audit.json`
 - `M Paper-JSS/replication/results/jss_formal_compliance_audit.md`
 - `M Paper-JSS/replication/results/jss_full_audit.json`
 - `M Paper-JSS/replication/results/jss_full_audit.md`
-- `M Paper-JSS/replication/results/pdf_render_audit.json`
-- `M Paper-JSS/replication/results/pdf_visual_check_protocol.json`
-- `M Paper-JSS/replication/results/pdf_visual_check_protocol.md`
+- `M Paper-JSS/replication/results/listings_execute_audit.json`
 - `M Paper-JSS/replication/results/release_boundary_audit.json`
 - `M Paper-JSS/replication/results/release_boundary_audit.md`
 - `M Paper-JSS/replication/results/reproduce_tier1_output.txt`

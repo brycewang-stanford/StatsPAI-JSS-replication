@@ -45,13 +45,7 @@ from ..exceptions import (
     MethodIncompatibility,
 )
 from ._cre import fit_cre, fit_re, within_rank_deficient
-from ._ssc import (
-    SSCInference,
-    default_change_applies,
-    panel_ssc_inference,
-    resolve_ssc,
-    warn_default_change,
-)
+from ._ssc import SSCInference, default_change_applies, panel_ssc_inference, resolve_ssc
 
 _PANEL_ALTERNATIVES = ["sp.panel", "sp.panel_compare", "sp.feols"]
 
@@ -898,11 +892,13 @@ def _dispatch_panel_impl(
     twostep : bool, default False
         Two-step GMM (for ``'ab'``/``'system'``).
     ssc : {'stata', 'fixest', 'linearmodels'}, optional
-        Small-sample convention for the standard errors. By default the
-        linearmodels scaling is kept, and a fit whose standard errors or
-        p-values would differ under ``'stata'`` warns (``FutureWarning``):
-        from 1.42 the default is ``'stata'`` wherever it is defined.
-        ``'linearmodels'`` keeps today's numbers without the warning.
+        Small-sample convention for the standard errors. The default
+        (``None``) is ``'stata'`` wherever it is defined and differs from
+        linearmodels' scaling (one-way clustering, ``robust='robust'`` after
+        ``fe`` / ``twoway`` / ``re``, the random-effects family), and
+        linearmodels' scaling elsewhere, where the two give the same number
+        or Stata has no counterpart. Before 1.42 the default was
+        linearmodels' throughout; ``'linearmodels'`` keeps those numbers.
         ``'stata'`` reproduces the command each method corresponds to --
         ``xtreg, fe`` / ``xtreg ... i.t, fe`` / ``regress`` /
         ``regress D.y D.x, nocons`` / ``xtreg, re`` / ``xtreg, be`` --
@@ -1062,15 +1058,47 @@ def _dispatch_panel_impl(
                 alternative_functions=_PANEL_ALTERNATIVES,
             )
 
-    # --- Regressors the fixed effects absorb ---
-    if canonical in ("fe", "twoway"):
+    # --- Between estimator: one row per unit, conventional SEs only ---
+    if canonical == "be" and cluster is not None:
+        raise MethodIncompatibility(
+            "sp.panel(method='be') has no clustered standard errors: the "
+            "between regression has one row per unit, and Stata's xtreg, be "
+            "reports conventional standard errors only.",
+            recovery_hint="Drop cluster= for method='be' (robust='robust' "
+            "gives heteroskedasticity-robust SEs across units).",
+            diagnostics={"method": canonical, "cluster": cluster},
+            alternative_functions=_PANEL_ALTERNATIVES,
+        )
+
+    # --- Regressors the fixed effects (or first differences) absorb ---
+    if canonical in ("fe", "twoway", "fd"):
         kept, omitted = _drop_absorbed_regressors(
             data, dep_var, indep_vars, entity, time, canonical
         )
+        absorber = (
+            "the first differences remove"
+            if canonical == "fd"
+            else "the fixed effects absorb"
+        )
+        if omitted and not kept:
+            # Every slope is absorbed. The fit used to go ahead and report
+            # the constant linearmodels adds back (the grand mean of y)
+            # under the regressor's name (fd: a singular matrix).
+            raise MethodIncompatibility(
+                f"sp.panel(method={canonical!r}): every regressor {omitted} "
+                f"is absorbed ({absorber} them: no variation left within "
+                f"{'units and periods' if canonical == 'twoway' else 'units'}"
+                "), so no slope is identified.",
+                recovery_hint="Use regressors that vary within units, or a "
+                "random-effects / correlated-random-effects fit "
+                "(method='re' or 'cre') for time-invariant variables.",
+                diagnostics={"omitted": list(omitted), "method": canonical},
+                alternative_functions=_PANEL_ALTERNATIVES,
+            )
         if omitted and kept:
             warnings.warn(
                 f"sp.panel(method={canonical!r}): {omitted} omitted because "
-                "the fixed effects absorb them (no variation left within "
+                f"{absorber} them (no variation left within "
                 f"{'units and periods' if canonical == 'twoway' else 'units'}"
                 ", or collinear with the other regressors).",
                 UserWarning,
@@ -1140,10 +1168,10 @@ def _dispatch_panel_impl(
         and _vce_l not in _PANEL_BR_VCE
         and default_change_applies(canonical, robust, cluster)
     ):
-        from ..did._crit import _external_stacklevel
-
-        # +1: the warning is issued one frame down, in warn_default_change
-        warn_default_change(canonical, stacklevel=_external_stacklevel() + 1)
+        # 1.42: the default is Stata's convention wherever it is defined and
+        # differs from linearmodels'; elsewhere the two are the same number
+        # or Stata has no counterpart, and linearmodels' scaling is kept
+        ssc_key = "stata"
     _refuse_unusable_panel_keys(data, entity, time, canonical, cluster, ssc_key)
     if _vce_l in _PANEL_BR_VCE or _cluster_is_pair:
         return _panel_bias_reduced(
@@ -1534,10 +1562,13 @@ def _fit_linearmodels(
                 "another time-varying variable.",
             )
         cov_kwargs = _build_cov_kwargs(robust, cluster, panel_data, entity, time)
-    if method == "re" and within_rank_deficient(exog):
+    # the design as linearmodels built it: a text / category regressor is
+    # already expanded into indicators (``g.10``), as in the other methods
+    re_exog = lm_model.exog.dataframe if method == "re" else None
+    if re_exog is not None and within_rank_deficient(re_exog):
         # a regressor constant within unit: linearmodels' variance
         # components count it as a within parameter (see _cre)
-        lm_result = fit_re(dep, add_constant(exog), cov_kwargs)
+        lm_result = fit_re(dep, re_exog, cov_kwargs)
     else:
         lm_result = lm_model.fit(**cov_kwargs)
     ssc_inf = None
@@ -1892,9 +1923,10 @@ def _maybe_warn_few_clusters(
             recovery_hint=(
                 FEW_CLUSTERS_HINT
                 + (
-                    " The default small-sample convention applies no "
-                    "G/(G-1) factor and refers tests to N - K degrees of "
-                    "freedom; ssc='stata' uses xtreg's factor and t(G-1)."
+                    " linearmodels' small-sample convention, used here, "
+                    "applies no G/(G-1) factor and refers tests to N - K "
+                    "degrees of freedom; ssc='stata' uses xtreg's factor "
+                    "and t(G-1)."
                     if default_convention
                     else ""
                 )
@@ -1907,6 +1939,26 @@ def _maybe_warn_few_clusters(
         ),
         stacklevel=2,
     )
+
+
+def _rows_in_fit_order(
+    raw_data: pd.DataFrame, fit_index: Any, entity: str, time: str
+) -> Optional[pd.Index]:
+    """Row labels of ``raw_data`` for each (entity, time) of a linearmodels
+    result, in the result's order; ``None`` when the result is not indexed
+    by (entity, time) pairs (the between estimator) or a pair is not found
+    exactly once."""
+    if not isinstance(fit_index, pd.MultiIndex) or fit_index.nlevels != 2:
+        return None
+    if entity not in raw_data.columns or time not in raw_data.columns:
+        return None
+    keys = pd.MultiIndex.from_arrays([raw_data[entity], raw_data[time]])
+    if not keys.is_unique:
+        return None
+    pos = keys.get_indexer(fit_index)
+    if (pos < 0).any():
+        return None
+    return raw_data.index[pos]
 
 
 def _convert_lm_result(
@@ -1946,6 +1998,8 @@ def _convert_lm_result(
         # re / be to Stata's xtreg definitions (_use_xtreg_rsquared)
         "r2_convention": "linearmodels",
     }
+    if isinstance(formula, str):
+        model_info["formula"] = formula
 
     # Record the binding number of clusters so few-cluster inference risk is
     # machine-readable (``result.violations()``), and warn loudly at fit time
@@ -2004,6 +2058,10 @@ def _convert_lm_result(
         "residuals": lm_result.resids.values.ravel(),
         "vcov": vcov,
     }
+    _rows = _rows_in_fit_order(raw_data, lm_result.resids.index, entity, time)
+    if _rows is not None and len(_rows) == len(data_info["residuals"]):
+        # labels of the data rows behind each residual (e(sample))
+        data_info["sample_index"] = _rows
     # Rows and groups beside the N the degrees of freedom use: the between
     # estimator's N is the number of groups, where xtreg, be reports rows.
     try:
@@ -2400,6 +2458,14 @@ def _panel_bias_reduced(
         res.conf_int_upper = pd.Series(
             [wild_ci[v][1] for v in indep_vars], index=list(indep_vars)
         )
+        # conf_int() / summary() report these, not estimate +/- t x SE
+        res.data_info = dict(
+            res.data_info or {},
+            stored_ci={
+                "alpha": float(alpha),
+                "method": "wild cluster bootstrap percentile-t intervals",
+            },
+        )
     return res
 
 
@@ -2521,6 +2587,12 @@ def _fit_cre(
         data,
         ssc_inf=ssc_inf,
     )
+    if weights is None:
+        # A CRE fit is ``xtreg y x xbar, re``: report xtreg's within /
+        # between / overall R-squared of the whole design, as after
+        # method='re' (linearmodels' 1 - SSR/SST versions go to
+        # model_info['r2_linearmodels']).
+        _use_xtreg_rsquared(result, df, dep_var, list(all_exog), entity)
 
     # Test: are the Mundlak terms jointly significant?
     # (equivalent to Hausman test)

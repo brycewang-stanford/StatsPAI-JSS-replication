@@ -23,7 +23,12 @@ from scipy import sparse, stats
 from scipy.sparse.linalg import lsqr
 
 from .._aliases import accepts_aliases
-from .._input_validation import check_columns, missing_named_columns
+from .._input_validation import (
+    MissingPolicy,
+    check_columns,
+    checks_input,
+    missing_named_columns,
+)
 from ..core._bootstrap import bootstrap_se as _bootstrap_se
 from ..core._call_record import records_call
 from ..core._covariates import expands_categorical_covariates as _expands_categorical
@@ -44,6 +49,7 @@ from ._core import normalize_se_method as _normalize_se_method
 from ._validate import duplicate_unit_period_rows as _duplicate_unit_period_rows
 from ._validate import require_constant_cohort as _require_constant_cohort
 from ._validate import warn_few_treated_clusters as _warn_few_treated_clusters
+from ._validate import warn_zero_cohort_is_a_period as _warn_zero_cohort_is_a_period
 
 
 def _didimp_cluster_bootstrap(
@@ -130,6 +136,9 @@ def _raise_missing(df: pd.DataFrame, columns: Dict[str, Any], what: str) -> None
     g="first_treat",
     seed="boot_seed",
 )
+@checks_input(
+    "did_imputation", outcome=("y",), nan_ok=("first_treat",), inf_ok=("first_treat",)
+)
 @_calendar_time_aware(time="time", cohort="first_treat")
 @_expands_categorical("controls")
 def did_imputation(
@@ -160,6 +169,8 @@ def did_imputation(
     weights: Optional[str] = None,
     autosample: bool = False,
     shift: int = 0,
+    *,
+    missing: MissingPolicy = "drop",
 ) -> CausalResult:
     """
     Borusyak, Jaravel & Spiess (2024) imputation DID estimator.
@@ -384,6 +395,16 @@ def did_imputation(
         residuals ``y - ŷ⁰`` in ``model_info['residuals']`` (aligned
         with the rows of ``data``; ``NaN`` on treated rows, whose
         ``y - ŷ⁰`` is the treatment effect, not a residual).
+    missing : {'drop', 'raise'} or dict, default 'drop'
+        Rows with a missing value in a column the call uses (outcome,
+        regressors, weights, cluster). ``'drop'`` deletes them listwise and
+        reports the count; ``'raise'`` refuses the data with a
+        ``DataInsufficient`` that names each column and its count. A
+        missing ``first_treat`` means never treated and is not counted.
+        A dict sets the rule per role, e.g. ``{'response': 'raise',
+        'predictors': 'drop'}``: ``'response'`` is the outcome,
+        ``'predictors'`` every other column the call uses (weights and
+        cluster included), and a role left out is ``'drop'``.
 
     Returns
     -------
@@ -510,6 +531,9 @@ def did_imputation(
         df, unit=group, cohort=first_treat, function="did_imputation"
     )
     _duplicate_unit_period_rows(df, unit=group, time=time, function="did_imputation")
+    _warn_zero_cohort_is_a_period(
+        df, time=time, cohort=first_treat, unit=group, function="did_imputation"
+    )
     if isinstance(shift, bool) or not isinstance(shift, (int, np.integer)):
         raise MethodIncompatibility(
             f"shift must be a non-negative int, got {shift!r}.",

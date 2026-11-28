@@ -16,9 +16,11 @@ nested in the cluster excluded, as ``e(sdofminus)``), ``K`` the regressors,
   or ``s² = rss/(N-K-sdof)`` (iid); t reference ``G-1`` or ``N-K-sdof``;
 * first-stage Wald tests of the excluded instruments on the included ones
   partialled out: ``chi2`` without, ``F`` with the first-stage ``q``
-  (``N-L-sdof`` in place of ``N-K-sdof``) -- the Sanderson-Windmeijer /
-  Angrist-Pischke F, which for one endogenous regressor is also the
-  Kleibergen-Paap rk Wald F (``e(rkf)``);
+  (``N-L-sdof`` in place of ``N-K-sdof``); for one endogenous regressor
+  this is also the Kleibergen-Paap rk Wald F (``e(rkf)``);
+* the Sanderson-Windmeijer conditional first-stage F / chi2 of each
+  endogenous regressor (``sw_F``, ``sw_chi2``; ``_iv_sw.py``), which equal
+  the plain first-stage statistics when there is one;
 * Kleibergen-Paap rk LM (``e(idstat)``): the score test of the excluded
   instruments in the first stage, variance under the null; Anderson's
   canonical-correlation LM ``N·R²`` under iid;
@@ -51,14 +53,34 @@ from .hdfe import Absorber, _absorbed_total_dof, _cluster_effective_fe_dof
 
 
 def _meat(A: np.ndarray, e: np.ndarray, groups: Optional[np.ndarray]) -> np.ndarray:
-    """``Σ_g (A_g'e_g)(A_g'e_g)'`` (``groups=None``: one row per group)."""
-    U = A * e[:, None]
+    """``Σ_g (A_g'e_g)(A_g'e_g)'`` (``groups=None``: one row per group).
+
+    ``groups`` are raw cluster labels; they are factorised here. Callers
+    that already hold the codes use :func:`_meat_codes`.
+    """
     if groups is None:
+        return _meat_codes(A, e, None)
+    return _meat_codes(A, e, pd.factorize(groups)[0])
+
+
+def _meat_codes(
+    A: np.ndarray, e: np.ndarray, codes: Optional[np.ndarray]
+) -> np.ndarray:
+    """:func:`_meat` on cluster codes factorised once per fit.
+
+    ``codes`` is ``pd.factorize(groups)[0]`` (first-appearance order), so
+    the cluster sums come out in the order they always have.
+    """
+    U = A * e[:, None]
+    if codes is None:
         M: np.ndarray = U.T @ U
         return M
-    codes = pd.factorize(groups)[0]
-    S = np.zeros((codes.max() + 1, A.shape[1]))
-    np.add.at(S, codes, U)
+    G = int(codes.max()) + 1
+    # bincount adds each cluster's rows in row order -- the same sequence
+    # of additions as the np.add.at it replaces (bit-identical), ~10x faster
+    S = np.empty((G, U.shape[1]))
+    for j in range(U.shape[1]):
+        S[:, j] = np.bincount(codes, weights=U[:, j], minlength=G)
     return S.T @ S
 
 
@@ -171,7 +193,11 @@ def hdfe_iv(
     )
     k_ex = exog.shape[1]
     stacked = np.column_stack([y, endog, exog, inst])
-    M = ab.demean(stacked)
+    # demean() selects the kept rows by boolean mask -- always a fresh
+    # array -- so the sweep can run in place on it (copy=True would copy it
+    # a second time); the unswept stack is not needed afterwards
+    M = ab.demean(stacked, copy=False)
+    del stacked
     keep = ab.keep_mask
     yt = M[:, 0]
     D = M[:, 1 : 1 + K1]
@@ -198,10 +224,16 @@ def hdfe_iv(
         dof_fe_cl, nested = _cluster_effective_fe_dof(
             ab.fe_codes, list(ab.n_fe), groups, ab.slope_ops
         )
-        sdof = dof_fe_cl - 1 if any(nested) else dof_fe_cl
+        # ivreghdfe charges at least the constant: with every absorbed FE
+        # nested in the cluster reghdfe's e(df_a) is 0 and e(sdofminus) is 1
+        # (Stata 18, ivreghdfe 1.1.4; until 1.41 this was 0 here, SEs too
+        # small by ~1/(2N) relative -- test_hdfe_iv_ivreghdfe.py)
+        sdof = max(dof_fe_cl - 1, 1) if any(nested) else dof_fe_cl
     else:
         sdof = dof_fe
-    n_clusters = int(pd.Series(groups).nunique()) if groups is not None else None
+    # factorised once: every cluster sum below reuses these codes
+    gcodes = pd.factorize(groups)[0] if groups is not None else None
+    n_clusters = int(gcodes.max()) + 1 if gcodes is not None else None
     G = n_clusters if n_clusters is not None else 0  # used only when clustered
 
     # --- 2SLS ------------------------------------------------------------
@@ -213,10 +245,10 @@ def hdfe_iv(
     B = np.linalg.inv(Xhat.T @ Xhat)
     dfr = N - K - sdof
     if groups is not None:
-        V = B @ _meat(Xhat, e, groups) @ B * ((N - 1) / dfr * G / (G - 1))
+        V = B @ _meat_codes(Xhat, e, gcodes) @ B * ((N - 1) / dfr * G / (G - 1))
         se_type = "cluster"
     elif vce is not None:
-        V = B @ _meat(Xhat, e, None) @ B * (N / dfr)
+        V = B @ _meat_codes(Xhat, e, None) @ B * (N / dfr)
         se_type = "hc_robust (ivreg2 small)"
     else:
         V = B * (rss / dfr)
@@ -252,7 +284,7 @@ def hdfe_iv(
             chi2 = float(pi @ (Zt.T @ Zt) @ pi) / s2n
             F = float(pi @ (Zt.T @ Zt) @ pi) / L1 / (float(u @ u) / dfr_fs)
             return pi, u, chi2, F
-        Vn = ZtZt_inv @ _meat(Zt, u, groups) @ ZtZt_inv
+        Vn = ZtZt_inv @ _meat_codes(Zt, u, gcodes) @ ZtZt_inv
         chi2 = _wald(pi, Vn)
         return pi, u, chi2, chi2 / L1 / q_fs
 
@@ -267,6 +299,16 @@ def hdfe_iv(
             "chi2": chi2,
             "partial_r2": float(1 - (u @ u) / (Dt[:, j] @ Dt[:, j])),
         }
+    # Sanderson-Windmeijer conditional first stage (ivreg2's SW F / chi2);
+    # equals the entries above when there is one endogenous regressor
+    from ._iv_sw import sw_first_stage
+
+    _sw = sw_first_stage(
+        Dt, Zt, list(endog_names), groups=groups, robust=vce is not None,
+        n_obs=N, n_instruments_total=L, sdof=sdof,
+    )  # fmt: skip
+    for nm in endog_names:
+        first_stage[nm].update(_sw[nm])
 
     nan = float("nan")
     kp_f = kp_lm = cd_f = nan
@@ -283,7 +325,7 @@ def hdfe_iv(
         else:
             kp_f = F
             s = Zt.T @ d1
-            kp_lm = _wald(s, _meat(Zt, d1, groups))
+            kp_lm = _wald(s, _meat_codes(Zt, d1, gcodes))
     lm_df = L1 - K1 + 1
 
     # Anderson-Rubin: excluded instruments in the reduced form of y
@@ -296,7 +338,7 @@ def hdfe_iv(
             Pe = Zf @ np.linalg.solve(ZtZ, Zf.T @ e)
             j_stat = N * float(e @ Pe) / rss
         else:
-            Winv = np.linalg.inv(_meat(Zf, e, groups))
+            Winv = np.linalg.inv(_meat_codes(Zf, e, gcodes))
             A = X.T @ Zf @ Winv
             b2 = np.linalg.solve(A @ Zf.T @ X, A @ Zf.T @ yt)
             g2 = Zf.T @ (yt - X @ b2)

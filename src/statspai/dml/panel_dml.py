@@ -75,6 +75,7 @@ from scipy import stats
 from .._aliases import accepts_aliases
 from .._input_validation import missing_named_columns
 from .._result_serialize import ResultProtocolMixin
+from ..core._covariates import expands_categorical_covariates as _expands_categorical
 from ..exceptions import (
     ColumnNotFound,
     DataInsufficient,
@@ -328,6 +329,7 @@ def _cluster_se_from_psi(
 
 
 @accepts_aliases(id="unit", weights="sample_weight")
+@_expands_categorical("covariates")
 def dml_panel(
     data: pd.DataFrame,
     y: str,
@@ -458,7 +460,7 @@ def dml_panel(
     # ---- Input validation & bookkeeping --------------------------------
     if not isinstance(data, pd.DataFrame):
         raise MethodIncompatibility(
-            "`data` must be a pandas DataFrame",
+            "sp.dml_panel: `data` must be a pandas DataFrame",
             recovery_hint="Pass a long-format panel DataFrame.",
             diagnostics={"type": type(data).__name__},
         )
@@ -473,7 +475,7 @@ def dml_panel(
         )
     if not np.isfinite(alpha) or not 0 < alpha < 1:
         raise MethodIncompatibility(
-            "alpha must be between 0 and 1",
+            f"sp.dml_panel: alpha must be between 0 and 1; got {alpha!r}.",
             recovery_hint="Pass a significance level such as alpha=0.05.",
             diagnostics={"alpha": alpha},
         )
@@ -584,6 +586,7 @@ def dml_panel(
     n = len(df)
     if n == 0:
         raise DataInsufficient(
+            "sp.dml_panel: "
             "No complete observations remain after dropping missing values",
             recovery_hint="Impute or remove missing values before calling dml_panel.",
             diagnostics={"required_columns": required},
@@ -706,7 +709,7 @@ def dml_panel(
         n_folds = len(codes)
         if n_folds < 2:
             raise MethodIncompatibility(
-                "fold_indices must define at least two folds.",
+                "sp.dml_panel: fold_indices must define at least two folds.",
                 recovery_hint="Pass a fold label per row with >= 2 distinct values.",
             )
         if pd.Series(obs_fold).groupby(unit_ids).nunique().max() > 1:

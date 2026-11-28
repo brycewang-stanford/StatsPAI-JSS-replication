@@ -1,11 +1,11 @@
 # Stata Bridge Audit
 
 Status: PASS
-Stata modules: 85
-R-joined Stata modules: 85
+Stata modules: 87
+R-joined Stata modules: 87
 Py-Stata-only migration modules: none
 Pending scripted bridges: none
-Reproducibility-report modules: 85
+Reproducibility-report modules: 87
 
 This audit does not require Stata. It verifies the frozen Stata bridge:
 each `_Stata.json` must have a matching `.do` file, non-empty rows,
@@ -100,6 +100,8 @@ separate Stata license.
 | `87_interflex` | 17 | R+Stata | 18 MP | interflex Y D X Z1, type(linear\|binning\|kernel) vce(robust) neval(5) cutoffs(0.3 1.7) bw(1) |
 | `88_rdbwselect` | 64 | R+Stata | 18 MP | rdbwselect y x, c(0) bwselect(mserd) |
 | `89_rdms` | 15 | R+Stata | 18 MP | rdms y x1 x2 z, cvar(Cvar C2var) |
+| `90_eivreg` | 8 | R+Stata | 18 MP | eivreg y x1 x2 z [aw=w], r(x1 .8 x2 .7) |
+| `91_biprobit` | 10 | R+Stata | 18 MP | biprobit (y1 = x1 x3) (y2 = x2 x3), tolerance(1e-12) ltolerance(1e-14) nrtolerance(1e-14) |
 
 ## Warnings
 

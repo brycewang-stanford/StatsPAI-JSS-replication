@@ -11,16 +11,24 @@ from .basic_tests import ci, prtest, sktest, swilk
 from .bitest import BiTestResult, bitest
 from .bootstrap import BootstrapResult, bootstrap
 from .conley import conley
+from .conley_sensitivity import ConleySensitivityResult, conley_sensitivity
 from .difference_in_means import difference_in_means
 from .effect_size import cor_test, esize
 from .front_door import front_door
 from .g_computation import g_computation
+from .ibragimov_mueller import IbragimovMuellerResult, ibragimov_mueller
 from .ipw import ipw
 from .iv_wild import iv_wild_bootstrap
 from .jackknife import cr2_se, jackknife_se, wild_cluster_boot
 from .lm_lin import lm_lin
 from .loneway import loneway
 from .meta_analysis import MetaAnalysisResult, meta_analysis
+from .meta_regression import (
+    MetaRegressionResult,
+    TrimFillResult,
+    meta_regression,
+    trim_and_fill,
+)
 from .multiway_cluster import (
     cluster_robust_se,
     cr3_jackknife_vcov,
@@ -28,7 +36,7 @@ from .multiway_cluster import (
 )
 from .pate import PATEEstimator, pate
 from .ppi import ppi_mean, ppi_ols
-from .randomization import FisherResult, fisher_exact, ri_test
+from .randomization import FisherResult, RITestResult, fisher_exact, ri_test
 from .rank_tests import (
     ClassicTestResult,
     ksmirnov,
@@ -58,6 +66,7 @@ __all__ = [
     "SuestResult",
     "fisher_exact",
     "FisherResult",
+    "RITestResult",
     "ipw",
     "g_computation",
     "front_door",
@@ -67,6 +76,10 @@ __all__ = [
     "vcov",
     "vcov_compare",
     "conley",
+    "conley_sensitivity",
+    "ConleySensitivityResult",
+    "ibragimov_mueller",
+    "IbragimovMuellerResult",
     "pate",
     "PATEEstimator",
     "jackknife_se",
@@ -79,6 +92,10 @@ __all__ = [
     "cr3_jackknife_vcov",
     "meta_analysis",
     "MetaAnalysisResult",
+    "meta_regression",
+    "MetaRegressionResult",
+    "trim_and_fill",
+    "TrimFillResult",
     "ppi_mean",
     "ppi_ols",
     "ttest",

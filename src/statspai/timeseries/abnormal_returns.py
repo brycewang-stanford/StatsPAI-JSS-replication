@@ -42,6 +42,7 @@ from typing import Any, ClassVar, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
+from .._frame_input import reads_part
 from .._input_validation import missing_named_columns
 from .._result_serialize import ResultProtocolMixin
 from ..exceptions import ColumnNotFound, DataInsufficient, MethodIncompatibility
@@ -57,12 +58,17 @@ class AbnormalReturnsResult(ResultProtocolMixin):
     events : pd.DataFrame
         One row per event: ``id``, ``event_date`` as given, ``event_day``
         (the trading day used as day 0), ``n_est`` (estimation
-        observations), ``car``, its standard error ``se``, ``t``,
+        observations), ``window_days`` (trading days in the event
+        window), ``n_days`` (those of them with a return), ``raw`` (the
+        sum of the returns themselves over the event window), ``car``,
+        its standard error ``se``, ``t``,
         ``pvalue``, the standardised CAR ``scar``, and the residual
         variance ``resid_var`` with its degrees of freedom ``dof``.
     ar : pd.DataFrame
         Abnormal returns in the event window; rows are relative days,
         columns are events (the index of ``events``).
+    returns : pd.DataFrame
+        The returns themselves on the same days, in the same layout.
     aar : pd.DataFrame
         By relative day: the average abnormal return ``aar``, the number
         of events ``n`` and the running sum ``caar``.
@@ -78,6 +84,10 @@ class AbnormalReturnsResult(ResultProtocolMixin):
         the quantity behind the Kolari-Pynnonen adjustments.
     skipped : list
         Events left out, each with the reason.
+    inference : bool
+        False for a result of ``inference=False``: ``events`` then holds
+        the CARs only, ``tests`` is empty, and ``se``, ``pvalue`` and
+        ``mean_correlation`` are NaN.
 
     Examples
     --------
@@ -106,11 +116,14 @@ class AbnormalReturnsResult(ResultProtocolMixin):
         correlation: str,
         skipped: List[Dict[str, Any]],
         alpha: float,
+        inference: bool = True,
+        returns: Optional[pd.DataFrame] = None,
     ) -> None:
         self.method = f"Event study ({model} model)"
         self.estimand = "mean cumulative abnormal return"
         self.events = events
         self.ar = ar
+        self.returns = returns
         self.aar = aar
         self.tests = tests
         self.model = model
@@ -124,12 +137,29 @@ class AbnormalReturnsResult(ResultProtocolMixin):
         self.n_obs = self.n_events
         self.caar = float(events["car"].mean())
         self.estimate = self.caar
+        self.inference = bool(inference)
+        if not self.inference:
+            self.se = float("nan")
+            self.pvalue = float("nan")
+            return
         row = tests.loc["cross_sectional"]
         self.se = float(self.caar / row["statistic"]) if row["statistic"] else np.nan
         self.pvalue = float(row["pvalue"])
 
     def summary(self) -> str:
         lo, hi = self.event_window
+        if not self.inference:
+            lines = [
+                self.method,
+                "=" * len(self.method),
+                f"Events: {self.n_events}   event window: [{lo}, {hi}]",
+                f"Mean CAR: {self.caar:.6f}",
+                "",
+                "Returns only (inference=False): no standard errors or tests.",
+            ]
+            if self.skipped:
+                lines.append(f"Events left out: {len(self.skipped)}")
+            return "\n".join(lines)
         lines = [
             self.method,
             "=" * len(self.method),
@@ -152,6 +182,11 @@ class AbnormalReturnsResult(ResultProtocolMixin):
         return "\n".join(lines)
 
     def __repr__(self) -> str:
+        if not self.inference:
+            return (
+                f"AbnormalReturnsResult(n_events={self.n_events}, "
+                f"caar={self.caar:.5g}, inference=False)"
+            )
         return (
             f"AbnormalReturnsResult(n_events={self.n_events}, "
             f"caar={self.caar:.5g}, p={self.pvalue:.4g})"
@@ -239,19 +274,92 @@ def _sign_rank(car: np.ndarray) -> Tuple[float, float]:
     return float(res.statistic), float(res.pvalue)
 
 
-def _mean_correlation(residuals: Dict[Any, pd.Series]) -> float:
+def _mean_correlation(
+    residuals: Dict[Any, pd.Series], units: Optional[Sequence[Any]] = None
+) -> float:
     """Average pairwise correlation of the residual series, over the
-    index values each pair shares."""
+    index values each pair shares.
+
+    ``units`` (one per series, calendar pairing only) leaves out the pairs
+    that belong to one security. Two events of the same security share
+    their estimation days, and on those days the two "series" are one
+    return series fitted twice: a correlation of one that measures no
+    dependence between securities. NaN when no pair of different
+    securities is left.
+    """
     frame = pd.DataFrame(residuals)
     if frame.shape[1] < 2:
         return 0.0
     corr = frame.corr(min_periods=3).to_numpy()
     off = ~np.eye(corr.shape[0], dtype=bool)
+    if units is not None:
+        codes = pd.factorize(pd.Series(list(units), dtype=object))[0]
+        off &= codes[:, None] != codes[None, :]
+        if not off.any():
+            return float("nan")
     values = corr[off]
     values = values[np.isfinite(values)]
     return float(values.mean()) if values.size else 0.0
 
 
+def _part_read(arguments: Dict[str, Any]) -> Any:
+    """Columns of ``data`` a call reads, and the securities it reads them
+    for: those of ``events`` (see ``_frame_input.reads_part``)."""
+    names = [arguments.get(k) for k in ("id", "date", "ret")]
+    key = str(arguments.get("model")).lower()
+    if key in ("market", "market_adjusted"):
+        names.append(arguments.get("market"))
+    elif key == "factor":
+        factors = arguments.get("factors")
+        if not isinstance(factors, (list, tuple)):
+            return None
+        names += list(factors)
+    if not all(isinstance(c, str) for c in names):
+        return None
+    unit = arguments["id"]
+    rows: Tuple[Any, ...] = (unit, arguments.get("events"), unit)
+    calendar = arguments.get("calendar", "market")
+    if isinstance(calendar, str) and calendar.lower() == "market":
+        # the trading days are the dates of the whole file: one row of
+        # each date is read along with the rows of the event securities
+        rows += (arguments["date"],)
+    return list(dict.fromkeys(names)), rows
+
+
+_INCOMPLETE = ("skip", "sum", "zero")
+
+
+def _trading_days(calendar: Any, data: pd.DataFrame, date: str) -> Optional[Any]:
+    """The trading calendar as a sorted ``DatetimeIndex``; None for
+    ``calendar='security'`` (each security's own rows)."""
+    if isinstance(calendar, str):
+        key = calendar.lower()
+        if key == "security":
+            return None
+        if key != "market":
+            raise MethodIncompatibility(
+                "abnormal_returns: calendar must be 'market', 'security' or "
+                f"a sequence of trading dates, got {calendar!r}.",
+                recovery_hint="calendar='market' counts the dates of data; "
+                "a sequence such as the date column of an index file gives "
+                "the trading days directly.",
+            )
+        values: Any = pd.unique(data[date])
+    else:
+        values = calendar.to_numpy() if hasattr(calendar, "to_numpy") else calendar
+        values = np.asarray(list(values) if not hasattr(values, "ndim") else values)
+        if values.ndim != 1 or values.size == 0:
+            raise MethodIncompatibility(
+                "abnormal_returns: calendar must be 'market', 'security' or "
+                "a one-dimensional sequence of trading dates.",
+                recovery_hint="Pass one column of dates, for example the "
+                "date column of the market index file.",
+            )
+    days = pd.DatetimeIndex(pd.to_datetime(values))
+    return days[~days.isna()].unique().sort_values()
+
+
+@reads_part(_part_read)
 def abnormal_returns(
     data: pd.DataFrame,
     events: pd.DataFrame,
@@ -260,6 +368,7 @@ def abnormal_returns(
     date: str = "date",
     ret: str = "ret",
     event_date: str = "event_date",
+    event_end: Optional[str] = None,
     model: str = "market",
     market: Optional[str] = None,
     factors: Optional[Sequence[str]] = None,
@@ -268,6 +377,9 @@ def abnormal_returns(
     min_obs: int = 30,
     correlation: str = "calendar",
     alpha: float = 0.05,
+    inference: bool = True,
+    calendar: Any = "market",
+    incomplete: str = "skip",
 ) -> AbnormalReturnsResult:
     """Event study: abnormal returns around events, and tests of their mean.
 
@@ -285,6 +397,13 @@ def abnormal_returns(
     event_date : str
         Column of ``events`` with the event date. ``events`` names the
         security in the same ``id`` column.
+    event_end : str, optional
+        Column of ``events`` with the last date of an event that runs over
+        several days (a conference, a trial). The event window then runs
+        from ``event_window[0]`` days relative to the event day to
+        ``event_window[1]`` days after the end day, so events differ in
+        length. The end day is found as day 0 is: the first trading day on
+        or after the date. A missing end date means a one-day event.
     model : {'market', 'market_adjusted', 'mean_adjusted', 'factor'}
         The model of normal returns. ``'market'``: a regression of the
         return on the market return, fitted on the estimation window.
@@ -298,11 +417,13 @@ def abnormal_returns(
         Factor return columns, for ``'factor'``.
     event_window : (int, int), default (-1, 1)
         First and last trading day of the window, relative to the event
-        day (day 0).
+        day (day 0). With ``event_end`` the last day is relative to the
+        end day of each event.
     estimation_window : (int, int), default (-250, -11)
         Trading days, relative to the event day, on which the model is
         fitted. It must end before the event window begins. Days before
-        the security's first observation are simply absent.
+        the security's first observation, and days without a row for it,
+        are simply absent.
     min_obs : int, default 30
         An event with fewer estimation-window returns is left out, with a
         warning.
@@ -315,6 +436,35 @@ def abnormal_returns(
         with different event dates that correlation is zero by
         construction.
     alpha : float, default 0.05
+    inference : bool, default True
+        ``False`` returns the abnormal returns and the CARs with no
+        standard errors and no tests: ``result.ar``, ``result.aar`` and
+        the ``car`` column of ``result.events``. The variance of a CAR is
+        the only thing ``model='market_adjusted'`` takes from the
+        estimation window, so that model then reads the event window
+        alone: ``estimation_window`` and ``min_obs`` are ignored and an
+        event with no earlier returns is kept. The other models still fit
+        on the estimation window. One usable event is enough.
+    calendar : {'market', 'security'} or sequence of dates, default 'market'
+        The trading days that relative days count. ``'market'``: the
+        distinct dates of ``data``, over all its securities, so a day on
+        which the market was open and a security has no row is still a
+        day. A sequence of dates (the date column of an index file such
+        as CRSP's ``dsi``) gives the trading days directly; every date of
+        an event security must be among them. ``'security'``: each
+        security's own rows, the behaviour of 1.46.5 and earlier. The three agree
+        when every event security has a row on every trading day.
+    incomplete : {'skip', 'sum', 'zero'}, default 'skip'
+        What to do with an event whose window has a day without a return
+        (a missing value, no row for that day, or a window that runs past
+        either end of the calendar). ``'skip'`` leaves the event out, with
+        a warning. ``'sum'`` adds up the days that have a return.
+        ``'zero'`` counts a missing return as zero where the benchmark of
+        that day is known and the security has returns on both sides of
+        it, which is right when the next return covers the gap; other
+        days are left out as under ``'sum'``. ``result.events`` gives
+        ``window_days`` and ``n_days`` (days with a return), so incomplete
+        events can be told apart and filtered afterwards.
 
     Returns
     -------
@@ -322,9 +472,19 @@ def abnormal_returns(
 
     Notes
     -----
-    *Day 0.* The event day is the security's first trading day on or after
-    the event date, so an announcement on a Saturday is assigned to Monday.
-    Relative days count the security's own trading days.
+    *Events of several days.* With ``event_end`` the rows of ``result.ar``
+    count days from the event day and a shorter event has missing values
+    in the later rows. ``result.aar`` averages the events that have the
+    day and gives their number in ``n``, so its running sum ``caar`` is
+    the mean CAR only up to the shortest window. ``result.caar`` and the
+    tests use each event's own CAR and its own window length.
+
+    *Day 0.* The event day is the first trading day on or after the event
+    date, so an announcement on a Saturday is assigned to Monday. Relative
+    days count trading days of ``calendar``: by default the days on which
+    the market was open, as the dates of ``data`` show them, not the days
+    on which the security itself traded. A security without a row on a
+    day of its window has an incomplete window (``incomplete``).
 
     *Variance of a CAR.* For the regression models it is the variance of
     the forecast error, ``s^2 [L + 1'X*(X'X)^{-1}X*'1]`` with ``s^2`` the
@@ -380,6 +540,14 @@ def abnormal_returns(
     >>> bool(0.02 < res.caar < 0.04) and bool(res.pvalue < 0.001)
     True
 
+    Market-adjusted returns from the event window alone:
+
+    >>> short = data[data["date"] >= days[279]]
+    >>> only = sp.abnormal_returns(short, events, model="market_adjusted",
+    ...                            market="mkt", inference=False)
+    >>> only.n_events, list(only.events.columns)[3:]
+    (20, ['n_est', 'window_days', 'n_days', 'raw', 'car'])
+
     References
     ----------
     brown1985using, patell1976corporate, boehmer1991event, kolari2010event,
@@ -404,6 +572,22 @@ def abnormal_returns(
             f"got {alpha!r}.",
             recovery_hint="alpha=0.05 gives 95% intervals.",
         )
+    if not isinstance(inference, (bool, np.bool_)):
+        raise MethodIncompatibility(
+            f"abnormal_returns: inference must be True or False, got {inference!r}."
+        )
+    infer = bool(inference)
+    gaps = str(incomplete).lower()
+    if gaps not in _INCOMPLETE:
+        raise MethodIncompatibility(
+            f"abnormal_returns: incomplete must be one of {_INCOMPLETE}, "
+            f"got {incomplete!r}.",
+            recovery_hint="incomplete='skip' leaves out an event with a day "
+            "without a return; 'sum' adds up the days it has.",
+        )
+    # market-adjusted returns estimate nothing; without inference the
+    # estimation window has no use at all
+    fitted = infer or model_key != "market_adjusted"
     regressors: List[str] = []
     if model_key in ("market", "market_adjusted"):
         if not market:
@@ -427,7 +611,12 @@ def abnormal_returns(
             data_cols["market"] = market
     for name, frame, cols in (
         ("data", data, data_cols),
-        ("events", events, {"id": id, "event_date": event_date}),
+        (
+            "events",
+            events,
+            {"id": id, "event_date": event_date}
+            | ({"event_end": event_end} if event_end is not None else {}),
+        ),
     ):
         named = missing_named_columns(cols, frame.columns)
         if named:
@@ -445,7 +634,7 @@ def abnormal_returns(
             "abnormal_returns: a window is given as (first, last) with "
             "first <= last."
         )
-    if es_hi >= ev_lo:
+    if fitted and es_hi >= ev_lo:
         raise MethodIncompatibility(
             "abnormal_returns: the estimation window must end before the "
             f"event window begins; got estimation_window={estimation_window} "
@@ -453,10 +642,14 @@ def abnormal_returns(
             recovery_hint="An overlap lets the event move the model of "
             "normal returns.",
         )
-    length = ev_hi - ev_lo + 1
     k = {"market_adjusted": 0, "mean_adjusted": 1}.get(model_key, 1 + len(regressors))
 
-    panel = data[[id, date, ret] + regressors].copy()
+    # only securities with an event are read: on a full CRSP file that is
+    # a small share of the rows, and the copy, the date parse and the sort
+    # below are the cost of the call
+    days = _trading_days(calendar, data, date)
+    wanted = data[id].isin(pd.unique(events[id]))
+    panel = data.loc[wanted.to_numpy(), [id, date, ret] + regressors].copy()
     panel[date] = pd.to_datetime(panel[date])
     if panel.duplicated([id, date]).any():
         raise MethodIncompatibility(
@@ -465,19 +658,46 @@ def abnormal_returns(
         )
     panel = panel.sort_values([id, date])
     by_id = {key: grp.reset_index(drop=True) for key, grp in panel.groupby(id)}
-    ev = events[[id, event_date]].copy()
+    ev = events[[id, event_date] + ([event_end] if event_end else [])].copy()
     ev[event_date] = pd.to_datetime(ev[event_date])
+    if event_end:
+        ev[event_end] = pd.to_datetime(ev[event_end])
     if not ev.index.is_unique:
         # two event lists stacked with pd.concat repeat their labels; an
         # event is then known by its position in the list
         ev = ev.reset_index(drop=True)
 
+    # each security's rows placed on the trading calendar: ``cpos`` is
+    # the calendar position of a row, so a day the security has no row
+    # for is a gap in ``cpos``
+    placed: Dict[Any, Tuple[Any, np.ndarray]] = {}
+
+    def place(unit: Any, sec: pd.DataFrame) -> Tuple[Any, np.ndarray]:
+        if unit not in placed:
+            own = pd.DatetimeIndex(sec[date])
+            if days is None:
+                placed[unit] = (own, np.arange(len(sec)))
+            else:
+                cpos = days.get_indexer(own)
+                if (cpos < 0).any():
+                    stray = own[cpos < 0]
+                    raise MethodIncompatibility(
+                        f"abnormal_returns: {len(stray)} date(s) of security "
+                        f"{unit!r} are not in calendar (first: "
+                        f"{stray[0].date()}).",
+                        recovery_hint="calendar must hold every trading "
+                        "date of data; calendar='market' takes them from "
+                        "data itself.",
+                    )
+                placed[unit] = (days, cpos)
+        return placed[unit]
+
     records: List[Dict[str, Any]] = []
     ar_columns: Dict[Any, pd.Series] = {}
+    raw_columns: Dict[Any, pd.Series] = {}
     residuals: Dict[Any, pd.Series] = {}
     standardised: Dict[Any, pd.Series] = {}
     skipped: List[Dict[str, Any]] = []
-    rel_index = np.arange(ev_lo, ev_hi + 1)
     for label, row in ev.iterrows():
         unit, when = row[id], row[event_date]
 
@@ -488,23 +708,101 @@ def abnormal_returns(
         if sec is None or pd.isna(when):
             skip("no returns for this security" if sec is None else "no event date")
             continue
-        pos = int(np.searchsorted(sec[date].to_numpy(), np.datetime64(when)))
-        if pos >= len(sec):
+        cal, cpos = place(unit, sec)
+        pos = int(cal.searchsorted(when))
+        if pos >= len(cal):
             skip("event date after the last return")
             continue
-        if pos + ev_lo < 0 or pos + ev_hi >= len(sec):
-            skip("event window runs outside the return series")
+        last = pos
+        if event_end and not pd.isna(row[event_end]):
+            if row[event_end] < when:
+                skip("event end before the event date")
+                continue
+            last = int(cal.searchsorted(row[event_end]))
+        first_day, last_day = pos + ev_lo, last + ev_hi
+        length = last_day - first_day + 1
+        rel_index = np.arange(ev_lo, ev_lo + length)
+        on_calendar = (first_day + np.arange(length) >= 0) & (
+            first_day + np.arange(length) < len(cal)
+        )
+        lo_row = int(np.searchsorted(cpos, first_day))
+        hi_row = int(np.searchsorted(cpos, last_day, side="right"))
+        window = sec.iloc[lo_row:hi_row]
+        slot = cpos[lo_row:hi_row] - first_day
+        y_win = np.full(length, np.nan)
+        y_win[slot] = window[ret].to_numpy(dtype=float)
+        x_win = np.full((length, len(regressors)), np.nan)
+        if regressors:
+            x_win[slot] = window[regressors].to_numpy(dtype=float)
+        # a day counts when its return and its benchmark are both there
+        benchmark = on_calendar & np.isfinite(x_win).all(axis=1)
+        if regressors:
+            has_row = np.zeros(length, dtype=bool)
+            has_row[slot] = True
+            benchmark &= has_row
+        observed = benchmark & np.isfinite(y_win)
+        use = observed
+        if not observed.all():
+            if gaps == "skip":
+                skip(
+                    "event window runs outside the return series"
+                    if not on_calendar.all()
+                    else "missing return in the event window"
+                )
+                continue
+            if gaps == "zero":
+                day = first_day + np.arange(length)
+                fill = (
+                    benchmark & ~np.isfinite(y_win) & (day > cpos[0]) & (day < cpos[-1])
+                )
+                y_win[fill] = 0.0
+                use = observed | fill
+            if not use.any():
+                skip("no return in the event window")
+                continue
+        whole = bool(use.all())
+        n_used = int(use.sum())
+
+        def spread(values: np.ndarray) -> pd.Series:
+            """Values of the days in use, on the days of the window."""
+            if whole:
+                return pd.Series(values, index=rel_index)
+            out = np.full(length, np.nan)
+            out[use] = values
+            return pd.Series(out, index=rel_index)
+
+        if not whole:
+            y_win, x_win = y_win[use], x_win[use]
+        head = {
+            "event": label,
+            id: unit,
+            "event_date": when,
+            "event_day": cal[pos],
+        }
+        if event_end:
+            head["event_end"] = row[event_end]
+            head["end_day"] = cal[min(last, len(cal) - 1)]
+        counts = {"window_days": int(length), "n_days": int(observed.sum())}
+        if not fitted:
+            ar = y_win - x_win[:, 0]
+            records.append(
+                {
+                    **head,
+                    "n_est": 0,
+                    **counts,
+                    "raw": float(y_win.sum()),
+                    "car": float(ar.sum()),
+                }
+            )
+            ar_columns[label] = spread(ar)
+            raw_columns[label] = spread(y_win)
             continue
-        window = sec.iloc[pos + ev_lo : pos + ev_hi + 1]
-        if window[[ret] + regressors].isna().any().any():
-            skip("missing return in the event window")
-            continue
-        # an event near the start of the series has a short or empty
-        # estimation window; a negative stop would slice from the end
-        start = max(pos + es_lo, 0)
-        stop = max(pos + es_hi + 1, start)
+        # the estimation days the security has a row for; an event near
+        # the start of the series has a short or empty estimation window
+        start = int(np.searchsorted(cpos, pos + es_lo))
+        stop = max(int(np.searchsorted(cpos, pos + es_hi, side="right")), start)
         est = sec.iloc[start:stop]
-        rel_est = np.arange(start, stop) - pos
+        rel_est = cpos[start:stop] - pos
         ok = est[[ret] + regressors].notna().all(axis=1).to_numpy()
         est, rel_est = est[ok], rel_est[ok]
         n = len(est)
@@ -513,21 +811,17 @@ def abnormal_returns(
             continue
 
         y_est = est[ret].to_numpy(dtype=float)
-        y_win = window[ret].to_numpy(dtype=float)
         if model_key == "market_adjusted":
             res_est = y_est - est[market].to_numpy(dtype=float)
-            ar = y_win - window[market].to_numpy(dtype=float)
+            ar = y_win - x_win[:, 0]
             s2 = float(np.var(res_est, ddof=1))
-            var_car = s2 * length
+            var_car = s2 * n_used
             dof = n - 1
         else:
             X = np.column_stack(
                 [np.ones(n)] + [est[c].to_numpy(dtype=float) for c in regressors]
             )
-            Xw = np.column_stack(
-                [np.ones(length)]
-                + [window[c].to_numpy(dtype=float) for c in regressors]
-            )
+            Xw = np.column_stack([np.ones(n_used), x_win])
             if np.linalg.matrix_rank(X) < X.shape[1]:
                 skip("collinear regressors in the estimation window")
                 continue
@@ -537,24 +831,30 @@ def abnormal_returns(
             dof = n - k
             s2 = float(res_est @ res_est) / dof
             ones = Xw.sum(axis=0)
-            var_car = s2 * (length + float(ones @ np.linalg.solve(X.T @ X, ones)))
+            var_car = s2 * (n_used + float(ones @ np.linalg.solve(X.T @ X, ones)))
         # A return series the model reproduces exactly (a return equal to
         # the market's, a suspended security with zero returns) leaves a
         # residual variance that is rounding noise: the standardised CAR
         # would be noise over noise.
+        car = float(ar.sum())
+        if not infer:
+            records.append(
+                {**head, "n_est": n, **counts, "raw": float(y_win.sum()), "car": car}
+            )
+            ar_columns[label] = spread(ar)
+            raw_columns[label] = spread(y_win)
+            continue
         if not s2 > (1e-10) ** 2 * float(np.mean(y_est**2)):
             skip("no residual variance in the estimation window")
             continue
         se = float(np.sqrt(var_car))
-        car = float(ar.sum())
         t = car / se
         records.append(
             {
-                "event": label,
-                id: unit,
-                "event_date": when,
-                "event_day": sec[date].iloc[pos],
+                **head,
                 "n_est": n,
+                **counts,
+                "raw": float(y_win.sum()),
                 "car": car,
                 "se": se,
                 "t": t,
@@ -564,7 +864,8 @@ def abnormal_returns(
                 "resid_var": s2,
             }
         )
-        ar_columns[label] = pd.Series(ar, index=rel_index)
+        ar_columns[label] = spread(ar)
+        raw_columns[label] = spread(y_win)
         key = est[date].to_numpy() if corr_key == "calendar" else rel_est
         residuals[label] = pd.Series(res_est, index=key)
         standardised[label] = pd.Series(res_est / np.sqrt(s2), index=rel_est)
@@ -572,25 +873,69 @@ def abnormal_returns(
     if skipped:
         warnings.warn(
             f"abnormal_returns: {len(skipped)} event(s) left out "
-            f"(first: {skipped[0]['reason']}); see result.skipped.",
+            f"(first: {skipped[0]['reason']}); see result.skipped. "
+            "incomplete='sum' keeps an event with days missing from its "
+            "window and reports the days it has in n_days.",
             UserWarning,
             stacklevel=2,
         )
-    if len(records) < 2:
+    if not infer and not records:
+        raise DataInsufficient(
+            "abnormal_returns: no usable event.",
+            recovery_hint="Check the dates and the event window against "
+            "the return series; result.skipped reasons are in diagnostics.",
+            diagnostics={"skipped": skipped},
+        )
+    if infer and len(records) < 2:
         raise DataInsufficient(
             f"abnormal_returns: {len(records)} usable event(s); the tests "
             "compare events and need at least two.",
-            recovery_hint="Check the dates, the windows and min_obs.",
+            recovery_hint="Check the dates, the windows and min_obs. "
+            "inference=False returns the abnormal returns and CARs alone, "
+            "for one event or more, and with model='market_adjusted' "
+            "needs no estimation window.",
             diagnostics={"skipped": skipped},
         )
     table = pd.DataFrame(records).set_index("event")
     ar_frame = pd.DataFrame(ar_columns)
     ar_frame.index.name = "day"
+    raw_frame = pd.DataFrame(raw_columns)
+    raw_frame.index.name = "day"
     aar = pd.DataFrame(
         {"aar": ar_frame.mean(axis=1), "n": ar_frame.notna().sum(axis=1)}
     )
     aar["caar"] = aar["aar"].cumsum()
-    r_bar = _mean_correlation(residuals)
+    if not infer:
+        empty = pd.DataFrame({"statistic": [], "pvalue": []}, dtype=float)
+        empty.index.name = "test"
+        return AbnormalReturnsResult(
+            events=table,
+            ar=ar_frame,
+            aar=aar,
+            tests=empty,
+            model=model_key,
+            event_window=(ev_lo, ev_hi),
+            estimation_window=(es_lo, es_hi),
+            mean_correlation=float("nan"),
+            correlation=corr_key,
+            skipped=skipped,
+            alpha=alpha,
+            inference=False,
+            returns=raw_frame,
+        )
+    r_bar = _mean_correlation(
+        residuals, table[id].tolist() if corr_key == "calendar" else None
+    )
+    if not np.isfinite(r_bar):
+        # every usable event belongs to one security
+        warnings.warn(
+            "abnormal_returns: all events belong to one security, so there "
+            "is no cross-correlation between securities to adjust for; "
+            "adj_patell and kp equal patell and bmp (mean_correlation = 0).",
+            UserWarning,
+            stacklevel=2,
+        )
+        r_bar = 0.0
     tests = _car_tests(
         table["scar"].to_numpy(dtype=float),
         table["dof"].to_numpy(dtype=float),
@@ -612,4 +957,5 @@ def abnormal_returns(
         correlation=corr_key,
         skipped=skipped,
         alpha=alpha,
+        returns=raw_frame,
     )

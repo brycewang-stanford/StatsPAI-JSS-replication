@@ -19,9 +19,11 @@ import numpy as np
 import pandas as pd
 from scipy import linalg, optimize, stats
 
+from .._frame_input import accepts_frames
 from .._result_serialize import ResultProtocolMixin
 from ..core.utils import create_design_matrices
 from ..exceptions import ConvergenceWarning, DataInsufficient, MethodIncompatibility
+from ..output._lineage import records_provenance
 from ._core import drops_intercept, prediction_design
 
 _KERNELS = ("rbf", "matern32", "matern52")
@@ -138,6 +140,7 @@ class GPResult(ResultProtocolMixin):
         """Log marginal likelihood at the hyperparameters."""
         return float(self.loglik)
 
+    @accepts_frames
     def predict(
         self,
         newdata: Optional[pd.DataFrame] = None,
@@ -254,6 +257,7 @@ class GPResult(ResultProtocolMixin):
         }
 
 
+@records_provenance("sp.gp_regress", record_defaults=("seed",))
 def gp_regress(
     formula: str,
     data: pd.DataFrame,
@@ -282,6 +286,9 @@ def gp_regress(
         ``"y ~ x1 + x2"``. The regressors enter the kernel; the intercept
         of the formula is the constant mean of the process.
     data : DataFrame
+        Rows with a missing value in the outcome or a regressor are dropped
+        before fitting (listwise deletion), with an ``AssumptionWarning`` that
+        counts them; ``n_obs`` on the result is the number of rows used.
     kernel : {'rbf', 'matern52', 'matern32'}, default 'rbf'
         ``'rbf'`` (squared exponential) gives infinitely smooth functions,
         the Matern kernels rougher ones.
@@ -384,7 +391,9 @@ def gp_regress(
     all_names = [str(c) for c in X_df.columns]
     keep = [j for j in range(Xall.shape[1]) if np.ptp(Xall[:, j]) > 0]
     if not keep:
-        raise MethodIncompatibility("The formula has no regressor that varies.")
+        raise MethodIncompatibility(
+            "sp.gp_regress: The formula has no regressor that varies."
+        )
     X = Xall[:, keep]
     names = [all_names[j] for j in keep]
     n, k = X.shape
@@ -392,7 +401,7 @@ def gp_regress(
         raise DataInsufficient(f"{n} observations are too few.")
     vy = float(y.var())
     if vy <= 0:
-        raise MethodIncompatibility("The outcome does not vary.")
+        raise MethodIncompatibility("sp.gp_regress: The outcome does not vary.")
     notes: List[str] = []
     if n > 3000:
         notes.append(

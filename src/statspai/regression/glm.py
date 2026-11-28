@@ -21,6 +21,8 @@ import pandas as pd
 from scipy import optimize, special, stats
 
 from .._aliases import accepts_aliases
+from .._frame_input import accepts_frames
+from .._input_validation import MissingPolicy, checks_input
 from ..core._call_record import records_call
 from ..core._vcov_spec import markout_clusters
 from ..core.base import BaseEstimator, BaseModel
@@ -1020,10 +1022,19 @@ class GLMEstimator(BaseEstimator):
         if isinstance(family, NegativeBinomial):
             family.alpha = self._estimate_nb_alpha(y, mu, weights, family.alpha)
 
+        # The reported probabilities / means are the inverse link of the
+        # final linear predictor. The clamp above only keeps the IRLS
+        # weights, variance and deviance finite; reporting the clamped mu
+        # floored fitted probabilities at 1e-15 while predict(data) on the
+        # same rows returned the exact inverse link (GitHub issue #53).
+        # statsmodels and sp.logit report the exact value too (R clamps
+        # eta at +-30 on both paths, so it floors at 2.2e-16).
+        fitted_mean = np.asarray(link.inverse(X @ params + offset), dtype=float)
+
         if isinstance(family, Binomial) and np.all((y == 0) | (y == 1)):
             from .logit_probit import _warn_if_separated
 
-            _warn_if_separated(y, mu)
+            _warn_if_separated(y, fitted_mean, X, weights)
 
         # ----------------------------------------------------------------
         # Variance-covariance matrix
@@ -1139,9 +1150,9 @@ class GLMEstimator(BaseEstimator):
 
         std_errors = np.sqrt(np.diag(var_cov))
 
-        # Fitted values & residuals
-        fitted_values = mu
-        residuals = y - mu
+        # Fitted values & residuals (response scale, unclamped; see above)
+        fitted_values = fitted_mean
+        residuals = y - fitted_values
 
         # Deviance residuals (signed)
         unit_dev = family.deviance_residuals(y, mu, weights)
@@ -1621,7 +1632,7 @@ class GLMRegression(BaseModel):
             exposure_values = _aligned_numeric_column(exposure, "exposure")
             if (exposure_values <= 0).any():
                 raise MethodIncompatibility(
-                    "exposure must be strictly positive.",
+                    "GLMRegression.fit(): exposure must be strictly positive.",
                     diagnostics={"column": exposure},
                 )
             off = off + np.log(exposure_values)
@@ -1789,6 +1800,9 @@ class GLMRegression(BaseModel):
             "family_obj": self.family,
             "link_obj": self.link,
         }
+        if design_index is not None and len(design_index) == len(self.y):
+            # labels of the rows the fit used (e(sample)), in fit order
+            data_info["sample_index"] = design_index
         if self._design_info is not None and self.data is not None:
             from ..postestimation._design import fitted_factor_levels
 
@@ -1825,6 +1839,7 @@ class GLMRegression(BaseModel):
         self.is_fitted = True
         return results_obj
 
+    @accepts_frames
     def predict(
         self,
         data: Optional[pd.DataFrame] = None,
@@ -1850,7 +1865,7 @@ class GLMRegression(BaseModel):
         """
         if not self.is_fitted:
             raise MethodIncompatibility(
-                "Model must be fitted before prediction.",
+                "GLMRegression.predict(): Model must be fitted before prediction.",
                 recovery_hint="Call fit() before predict().",
                 diagnostics={"is_fitted": False},
             )
@@ -1937,6 +1952,7 @@ class GLMRegression(BaseModel):
                         context="predict: the prediction design matrix",
                     )
                 raise MethodIncompatibility(
+                    "GLMRegression.predict(): "
                     "Could not build prediction design matrix from new data.",
                     recovery_hint=(
                         "Check that new data contains the formula regressors "
@@ -2053,6 +2069,7 @@ class GLMRegression(BaseModel):
 
 @records_call("glm")
 @accepts_aliases(vce="robust")
+@checks_input("glm", outcome=("formula", "y"))
 @records_provenance("sp.glm")
 @markout_clusters
 def glm(
@@ -2073,6 +2090,8 @@ def glm(
     information: str = "observed",
     scale: Optional[Union[str, float]] = None,
     weights_as: Optional[str] = None,
+    *,
+    missing: MissingPolicy = "drop",
 ) -> EconometricResults:
     """
     Fit a Generalized Linear Model.
@@ -2167,6 +2186,15 @@ def glm(
         the estimated dispersion, the coefficients are unchanged. It
         cannot be combined with a robust or clustered covariance, which
         does not rely on the variance function at all.
+    missing : {'drop', 'raise'} or dict, default 'drop'
+        Rows with a missing value in a column the call uses (outcome,
+        regressors, weights, cluster). ``'drop'`` deletes them listwise and
+        reports the count; ``'raise'`` refuses the data with a
+        ``DataInsufficient`` that names each column and its count.
+        A dict sets the rule per role, e.g. ``{'response': 'raise',
+        'predictors': 'drop'}``: ``'response'`` is the outcome,
+        ``'predictors'`` every other column the call uses (weights and
+        cluster included), and a role left out is ``'drop'``.
 
     Returns
     -------

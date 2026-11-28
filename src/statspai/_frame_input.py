@@ -7,7 +7,9 @@ calls :func:`install`): an argument that is a polars ``DataFrame`` /
 ``ChunkedArray``, or any object speaking the Arrow PyCapsule stream
 protocol (``__arrow_c_stream__``) or the DataFrame interchange protocol
 (``__dataframe__``) is converted to pandas before the call. Results are
-the usual pandas-based objects.
+the usual pandas-based objects. The exception is a function that returns
+the data itself with columns added or replaced (``sp.winsor``): decorated
+with :func:`returns_input_frame`, it gives a polars caller polars back.
 
 pandas inputs, and everything else, are passed through untouched: the
 wrapper hands the function the very same objects it was given (a test pins
@@ -24,7 +26,7 @@ from __future__ import annotations
 
 import functools
 import sys
-from typing import Any, Callable, Dict, Optional, Tuple, cast
+from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 import pandas as pd
 
@@ -131,8 +133,261 @@ def _make(fn):
             return fn(*args, **kwargs)
         return fn(*converted[0], **converted[1])
     return accepting_frames
+
+def _make_same(fn, needs):
+    def same_frame_out(*args, **kwargs):
+        narrow = _narrow(fn, needs, args, kwargs)
+        if narrow is None:
+            converted = _passthrough(args, kwargs)
+        else:
+            converted = _passthrough(narrow[0], narrow[1])
+        if converted is None:
+            return fn(*args, **kwargs)
+        out = fn(*converted[0], **converted[1])
+        return _restore(args, kwargs, converted, out, narrow)
+    return same_frame_out
+
+def _make_part(fn, part):
+    def reading_part(*args, **kwargs):
+        cut = _cut(fn, part, args, kwargs)
+        if cut is not None:
+            args, kwargs = cut
+        converted = _passthrough(args, kwargs)
+        if converted is None:
+            return fn(*args, **kwargs)
+        return fn(*converted[0], **converted[1])
+    return reading_part
 """
-_shim_ns: Dict[str, Any] = {"_passthrough": _passthrough}
+
+
+def _first_frame(
+    args: Tuple[Any, ...], kwargs: Dict[str, Any]
+) -> Optional[Tuple[Any, Any]]:
+    """``(position or name, value)`` of the data argument, if it is polars."""
+    candidates: List[Tuple[Any, Any]] = [(0, args[0])] if args else []
+    if "data" in kwargs:
+        candidates.append(("data", kwargs["data"]))
+    for where, value in candidates:
+        cls = type(value)
+        if cls.__module__.split(".", 1)[0] == "polars" and cls.__name__ in (
+            "DataFrame",
+            "LazyFrame",
+        ):
+            return where, value
+    return None
+
+
+def _narrow(
+    fn: Callable[..., Any],
+    needs: Optional[Callable[[Dict[str, Any]], Optional[List[str]]]],
+    args: Tuple[Any, ...],
+    kwargs: Dict[str, Any],
+) -> Optional[Tuple[Tuple[Any, ...], Dict[str, Any], Any]]:
+    """The call with its polars frame cut down to the columns ``fn`` reads.
+
+    Converting a wide frame to pandas to change five of its columns costs
+    several times the frame in memory. ``needs`` (see
+    :func:`returns_input_frame`) names the columns the call reads; only
+    those go to pandas, and :func:`_restore` puts the result back beside
+    the caller's other columns. Returns ``(args, kwargs, frame)`` with
+    ``frame`` the caller's (collected) frame, or None when there is nothing
+    to cut: pandas input (decided by a type check alone), a call ``needs``
+    cannot resolve, or a name that is not a column, which is left for
+    ``fn`` to report.
+    """
+    if needs is None:
+        return None
+    hit = _first_frame(args, kwargs)
+    if hit is None:
+        return None
+    where, original = hit
+    import inspect
+
+    try:
+        bound = inspect.signature(fn).bind(*args, **kwargs)
+    except TypeError:
+        return None
+    bound.apply_defaults()
+    wanted = needs(dict(bound.arguments))
+    if wanted is None or not all(isinstance(c, str) for c in wanted):
+        return None
+    lazy = type(original).__name__ == "LazyFrame"
+    names = original.collect_schema().names() if lazy else original.columns
+    keep = [c for c in names if c in set(wanted)]
+    if len(keep) != len(set(wanted)) or len(keep) == len(names):
+        return None
+    frame = original.collect() if lazy else original
+    part = frame.select(keep)
+    if where == 0:
+        return (part,) + tuple(args[1:]), kwargs, frame
+    return args, {**kwargs, "data": part}, frame
+
+
+def _key_values(frame: Any, column: str) -> Any:
+    """The values of ``column`` in a pandas or polars frame, as a list."""
+    if isinstance(frame, pd.DataFrame):
+        if column not in frame.columns:
+            return None
+        return frame[column].dropna().unique().tolist()
+    cls = type(frame)
+    if cls.__module__.split(".", 1)[0] == "polars" and cls.__name__ in (
+        "DataFrame",
+        "LazyFrame",
+    ):
+        lazy = cls.__name__ == "LazyFrame"
+        names = frame.collect_schema().names() if lazy else frame.columns
+        if column not in names:
+            return None
+        keys = frame.select(column).unique().drop_nulls()
+        return (keys.collect() if lazy else keys).get_column(column).to_list()
+    return None
+
+
+def _cut(
+    fn: Callable[..., Any],
+    part: Callable[[Dict[str, Any]], Any],
+    args: Tuple[Any, ...],
+    kwargs: Dict[str, Any],
+) -> Optional[Tuple[Tuple[Any, ...], Dict[str, Any]]]:
+    """The call with its polars frame cut down to the part ``fn`` reads.
+
+    ``part`` (see :func:`reads_part`) names the columns the call reads
+    and, optionally, the rows: those whose ``column`` holds a value found
+    in a column of another frame of the call. The selection and the filter
+    run in polars, so a ten-million-row return file of which the call
+    reads forty securities is not copied into pandas first. Returns None
+    when there is nothing to cut: pandas input (decided by a type check
+    alone), a call ``part`` cannot resolve, or a name that is not a
+    column, which is left for ``fn`` to report. The row filter is skipped
+    when the keys are of another type than the column; ``fn`` then meets
+    the rows it would have met without this step.
+    """
+    hit = _first_frame(args, kwargs)
+    if hit is None:
+        return None
+    where, original = hit
+    import inspect
+
+    try:
+        bound = inspect.signature(fn).bind(*args, **kwargs)
+    except TypeError:
+        return None
+    bound.apply_defaults()
+    spec = part(dict(bound.arguments))
+    if spec is None:
+        return None
+    columns, rows = spec
+    if not all(isinstance(c, str) for c in columns):
+        return None
+    lazy = type(original).__name__ == "LazyFrame"
+    names = original.collect_schema().names() if lazy else original.columns
+    keep = [c for c in names if c in set(columns)]
+    if len(keep) != len(set(columns)):
+        return None
+    import importlib
+
+    pl: Any = importlib.import_module("polars")
+    query = original.lazy()
+    if rows is not None:
+        column, other, other_column = rows[:3]
+        # an optional fourth name: one row of every distinct value of
+        # that column is read as well (the dates of a return file, which
+        # are its trading calendar)
+        every = rows[3] if len(rows) > 3 else None
+        keys = _key_values(other, other_column) if column in names else None
+        if keys is not None:
+            have = original.collect_schema()[column]
+            try:
+                wanted = pl.Series(keys)
+            except (TypeError, ValueError, pl.exceptions.PolarsError):
+                wanted = None  # keys of mixed types: read every row
+            # The filter runs only when the two columns hold one kind of
+            # value; comparing integers with strings is left to ``fn``.
+            if wanted is not None and (
+                wanted.dtype == have
+                or (wanted.dtype.is_integer() and have.is_integer())
+            ):
+                chosen = pl.col(column).is_in(wanted.to_list())
+                if every is not None and every in names:
+                    chosen = chosen | pl.col(every).is_first_distinct()
+                query = query.filter(chosen)
+    cut = query.select(keep).collect()
+    if where == 0:
+        return (cut,) + tuple(args[1:]), kwargs
+    return args, {**kwargs, "data": cut}
+
+
+def _restore(
+    args: Tuple[Any, ...],
+    kwargs: Dict[str, Any],
+    converted: Tuple[Tuple[Any, ...], Dict[str, Any]],
+    out: Any,
+    narrow: Optional[Tuple[Tuple[Any, ...], Dict[str, Any], Any]] = None,
+) -> Any:
+    """Give a polars caller a polars frame back.
+
+    For functions that return their data with columns added or replaced
+    (``sp.winsor``). The columns the function left alone are taken from the
+    caller's own frame, so their dtypes survive (a ``Date`` would come back
+    from pandas as a ``Datetime``); only new and changed columns are built
+    from the pandas result, with NaN as null. A ``LazyFrame`` gets a
+    ``LazyFrame``. Anything else (pandas in, or a result that is not a
+    frame of the same length) is returned as the function produced it.
+    """
+    hit = _first_frame(args, kwargs)
+    if hit is None or not isinstance(out, pd.DataFrame):
+        return out
+    where, original = hit
+    as_pandas = converted[0][0] if where == 0 else converted[1]["data"]
+    import importlib
+
+    pl: Any = importlib.import_module("polars")
+    lazy = type(original).__name__ == "LazyFrame"
+    if narrow is not None:
+        frame = narrow[2]
+    else:
+        frame = original.collect() if lazy else original
+    if len(out) != frame.height or not isinstance(out.index, pd.RangeIndex):
+        if narrow is not None:  # pragma: no cover - a needs= function keeps rows
+            raise RuntimeError(
+                "a function decorated with returns_input_frame(needs=...) "
+                "must return one row per input row"
+            )
+        result = pl.from_pandas(out, nan_to_null=True)
+        return result.lazy() if lazy else result
+    if narrow is not None:
+        # Only the columns the function read went to pandas: the caller's
+        # frame keeps every other column, changed ones are replaced in
+        # place and new ones are appended, as the full round trip does.
+        built = [
+            pl.from_pandas(out[name], nan_to_null=True).alias(str(name))
+            for name in out.columns
+            if not (name in as_pandas.columns and out[name].equals(as_pandas[name]))
+        ]
+        result = frame.with_columns(built)
+        return result.lazy() if lazy else result
+    columns = []
+    for name in out.columns:
+        key = str(name)
+        untouched = (
+            key in frame.columns
+            and name in as_pandas.columns
+            and out[name].equals(as_pandas[name])
+        )
+        if untouched:
+            columns.append(frame.get_column(key))
+        else:
+            columns.append(pl.from_pandas(out[name], nan_to_null=True).alias(key))
+    result = pl.DataFrame(columns)
+    return result.lazy() if lazy else result
+
+
+_shim_ns: Dict[str, Any] = {
+    "_passthrough": _passthrough,
+    "_restore": _restore,
+    "_narrow": _narrow,
+    "_cut": _cut,
+}
 exec(  # noqa: S102  # nosec B102 - the fixed literal above, no user input
     compile(
         _SHIM_SOURCE,
@@ -142,6 +397,8 @@ exec(  # noqa: S102  # nosec B102 - the fixed literal above, no user input
     _shim_ns,
 )
 _SHIM_FACTORY: Callable[[Callable[..., Any]], Callable[..., Any]] = _shim_ns["_make"]
+_SAME_FACTORY: Callable[..., Callable[..., Any]] = _shim_ns["_make_same"]
+_PART_FACTORY: Callable[..., Callable[..., Any]] = _shim_ns["_make_part"]
 
 
 #: One wrapper per original function, so aliases (``sp.bjs`` and
@@ -161,6 +418,74 @@ def wrap(fn: Callable[..., Any]) -> Callable[..., Any]:
     setattr(accepting_frames, ATTR, fn)
     _WRAPPERS[id(fn)] = (fn, accepting_frames)
     return accepting_frames
+
+
+def accepts_frames(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Decorator form of :func:`wrap` for methods that take new data.
+
+    Result methods are not reached by :func:`install` (which wraps the
+    public ``sp.*`` functions), so ``result.predict(polars_frame)`` would
+    otherwise meet a pandas-only check. Applied to the ``predict`` methods
+    of result classes: ``self`` and pandas arguments pass by identity, a
+    polars / Arrow frame is converted to pandas first.
+    """
+    return wrap(fn)
+
+
+def returns_input_frame(
+    fn: Optional[Callable[..., Any]] = None,
+    *,
+    needs: Optional[Callable[[Dict[str, Any]], Optional[List[str]]]] = None,
+) -> Any:
+    """Decorator for functions that hand the data back with columns changed.
+
+    ``sp.winsor(polars_frame, ...)`` then returns a polars frame (see
+    :func:`_restore`), so it can sit in a ``.pipe()`` chain. Estimators do
+    not use this: their results are pandas-based whatever came in. pandas
+    arguments still pass by identity. :func:`install` leaves a function
+    decorated here alone.
+
+    ``needs`` is optional: a function of the call's bound arguments (a
+    dict, defaults applied) returning the names of the columns the call
+    reads, or None when it cannot tell. With it, a polars frame sends only
+    those columns through pandas (see :func:`_narrow`); the function must
+    then return one row per input row and leave the row order alone.
+    """
+
+    def decorate(func: Callable[..., Any]) -> Callable[..., Any]:
+        same_frame_out = functools.wraps(func)(_SAME_FACTORY(func, needs))
+        setattr(same_frame_out, ATTR, func)
+        _WRAPPERS[id(func)] = (func, same_frame_out)
+        return cast(Callable[..., Any], same_frame_out)
+
+    return decorate if fn is None else decorate(fn)
+
+
+def reads_part(
+    part: Callable[[Dict[str, Any]], Any],
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Decorator for functions that read a small part of a large frame.
+
+    ``part`` is a function of the call's bound arguments (a dict, defaults
+    applied). It returns ``(columns, rows)``: the names of the columns of
+    ``data`` the call reads, and either None or ``(column, frame,
+    frame_column)``, meaning that only the rows of ``data`` whose
+    ``column`` holds a value of ``frame[frame_column]`` are read. A fourth
+    element names a column of which one row per distinct value is read
+    too. It returns None when it cannot tell. A polars ``data`` is then selected
+    and filtered in polars before it is converted (see :func:`_cut`). The
+    function must give the same result on the cut frame as on the whole
+    one. pandas arguments pass by identity, and :func:`install` leaves a
+    function decorated here alone.
+    """
+
+    def decorate(func: Callable[..., Any]) -> Callable[..., Any]:
+        reading_part = functools.wraps(func)(_PART_FACTORY(func, part))
+        setattr(reading_part, ATTR, func)
+        _WRAPPERS[id(func)] = (func, reading_part)
+        return cast(Callable[..., Any], reading_part)
+
+    return decorate
 
 
 def _eligible(obj: Any) -> bool:

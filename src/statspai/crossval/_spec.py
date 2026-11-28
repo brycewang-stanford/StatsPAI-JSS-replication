@@ -87,6 +87,8 @@ class EstimandSpec:
     extra : dict
         Estimand-specific extras forwarded verbatim (e.g. DiD ``time`` / ``unit``
         / ``gname`` columns).
+    alpha : float, default 0.05
+        Every engine reports its confidence interval at level ``1 - alpha``.
     """
 
     estimand: str
@@ -103,6 +105,7 @@ class EstimandSpec:
     vcov: Optional[str] = None
     term: Optional[str] = None
     extra: Dict[str, Any] = field(default_factory=dict)
+    alpha: float = 0.05
 
     # -- construction ----------------------------------------------------- #
     @classmethod
@@ -125,7 +128,9 @@ class EstimandSpec:
         **extra: Any,
     ) -> "EstimandSpec":
         if not isinstance(data, pd.DataFrame):
-            raise TypeError("`data` must be a pandas DataFrame.")
+            raise TypeError(
+                "EstimandSpec.from_kwargs(): `data` must be a pandas DataFrame."
+            )
         est = canonical_estimand(estimand)
         spec = cls(
             estimand=est,
@@ -144,6 +149,11 @@ class EstimandSpec:
             extra=dict(extra),
         )
         spec._reconcile_formula_and_fields()
+        if spec.estimand == "ols" and spec.fixed_effects:
+            # ``"y ~ x | fe"`` under estimand "ols": the fixed effects are part
+            # of the model. Until 2026-10 the statspai and linearmodels engines
+            # fitted pooled OLS here while pyfixest / fixest absorbed them.
+            spec.estimand = "feols"
         spec._validate()
         return spec
 
@@ -242,6 +252,7 @@ class EstimandSpec:
             "term": self.term,
             "n_obs": int(len(self.data)),
             "extra": dict(self.extra),
+            "alpha": self.alpha,
         }
 
     # -- internals -------------------------------------------------------- #

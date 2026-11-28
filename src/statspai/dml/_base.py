@@ -75,11 +75,15 @@ _FOLD_AWARE_MODELS = frozenset({"PLR", "IRM", "PLIV", "IIVM"})
 
 
 #: Printed by ``summary()`` on a PLR fit that used the default learners.
-#: Numbers are the Track B coverage row and its learner experiment
-#: (``tests/coverage_monte_carlo/mechanisms/dml_plr_learners.py``).
+#: The figure is the lowest coverage of short stacking over the fifteen
+#: cells of ``tests/reliability/dml_learners.py``,
+#: ``dml_default_candidates.py`` (without the two interaction cells, where
+#: no learner covers) and the JSS six-design table.
 _DEFAULT_PLR_LEARNER_NOTE = (
-    "default gradient boosting; 95% CI covered 0.88 on the one design "
-    "tested (n=500). Pass learners or compare sp.dml_model_averaging."
+    "default short stacking (Lasso, Ridge, random forest, gradient "
+    "boosting); its lowest 95% CI coverage in the package's simulations "
+    "was 0.72, under smooth additive confounding. ml_g='gbm', ml_m='gbm' "
+    "gives the default before 1.45."
 )
 
 
@@ -145,7 +149,7 @@ class _DoubleMLBase:
 
     # Overridden by subclasses
     _MODEL_TAG: str = ""  # short label, used in method= string
-    _ESTIMAND: str = "ATE"  # 'ATE' or 'LATE'
+    _ESTIMAND: str = "ATE"  # 'ATE', 'LATE' (IIVM) or 'theta' (PLR, PLIV)
     _REQUIRES_INSTRUMENT: bool = False
     # Whether ``ml_m`` / ``ml_r`` model a binary target, i.e. should
     # default to a classifier and accept binary learner aliases. Naming
@@ -171,6 +175,9 @@ class _DoubleMLBase:
     _last_rep_score: Dict[str, Any]
     _DEFAULT_SCORE: Optional[str] = None
     _USES_IPW: bool = False
+    # Whether a nuisance may be a roster of learners combined by short
+    # stacking (``ml_g='stack'`` or a list; see ``_stacking.py``). PLR only.
+    _SUPPORTS_STACKING: bool = False
 
     def __init__(
         self,
@@ -409,15 +416,25 @@ class _DoubleMLBase:
         # to the default learners, and a user-supplied learner is not them
         # even when it has the same class.
         self._default_learners = ml_g is None and ml_m is None and ml_r is None
+        # A string alias names one fixed configuration, so a fit that asked
+        # for 'gbm' on both nuisances is the PLR default before 1.45 exactly,
+        # and sp.validation_scope can attach that default's coverage row.
+        self._learner_aliases = [
+            v.strip().lower() if isinstance(v, str) else None for v in (ml_g, ml_m)
+        ]
+        stack_g = self._stack_request(ml_g, "ml_g", context)
+        stack_m = self._stack_request(ml_m, "ml_m", context)
+        self._stack_request(ml_r, "ml_r", context, allowed=False)
         self.ml_g = (
             self._default_ml_g()
             if ml_g is None
-            else resolve_learner(ml_g, kind="regressor", role="ml_g")
+            else stack_g or resolve_learner(ml_g, kind="regressor", role="ml_g")
         )
         self.ml_m = (
             self._default_ml_m()
             if ml_m is None
-            else resolve_learner(
+            else stack_m
+            or resolve_learner(
                 ml_m,
                 kind="classifier" if self._ML_M_TARGET_BINARY else "regressor",
                 role="ml_m",
@@ -433,6 +450,28 @@ class _DoubleMLBase:
             )
         )
 
+    def _stack_request(
+        self, spec: Any, role: str, context: str, allowed: bool = True
+    ) -> Any:
+        """The ``ShortStack`` a learner argument asks for, or ``None``.
+
+        Short stacking is wired into the PLR nuisances ``ml_g`` and
+        ``ml_m``; a roster anywhere else is refused, not silently reduced
+        to one learner.
+        """
+        from ._stacking import as_short_stack
+
+        stack = as_short_stack(spec, role)
+        if stack is not None and not (allowed and self._SUPPORTS_STACKING):
+            raise MethodIncompatibility(
+                f"{context}: {role} asks for short stacking, which is "
+                "implemented for the ml_g and ml_m nuisances of model='plr' "
+                "only.",
+                recovery_hint=f"Pass one learner for {role}.",
+                diagnostics={"role": role, "model": self._MODEL_TAG.lower()},
+            )
+        return stack
+
     def _validate(self) -> None:
         context = f"dml.{self._MODEL_TAG.lower() or 'base'}"
         required = [self.y, self.treat] + self.covariates
@@ -447,6 +486,11 @@ class _DoubleMLBase:
                 ),
                 diagnostics={"missing_columns": missing},
             )
+        # inf is refused, not dropped as missing: sklearn's raw
+        # "Input X contains infinity" used to be the only signal
+        from .._input_validation import require_finite
+
+        require_finite(self.data, required, function="sp.dml")
         if self._REQUIRES_INSTRUMENT and not self.instrument:
             raise MethodIncompatibility(
                 f"{context}: model='{self._MODEL_TAG.lower()}' requires an "
@@ -1185,6 +1229,7 @@ class _DoubleMLBase:
                     observation_ids=observation_ids,
                 )
             clean = work.dropna()
+            self._clean_frame = clean
             if "__svy_row__" in clean.columns:
                 self._design_rows = clean["__svy_row__"].to_numpy()
             Y = clean[self.y].values.astype(float)
@@ -1321,11 +1366,13 @@ class _DoubleMLBase:
         per_rep_diags: List[Dict[str, Any]] = []
         last_residuals: Dict[str, np.ndarray] = {}
         sens_reps: List[Dict[str, Any]] = []
+        stack_reps: List[Dict[str, Dict[str, Any]]] = []
         for rep in range(self.n_rep):
             self._last_rep_diagnostics: Dict[str, Any] = {}
             self._last_rep_residuals: Dict[str, np.ndarray] = {}
             self._last_rep_sens: Dict[str, np.ndarray] = {}
             self._last_rep_ar: Dict[str, Any] = {}
+            self._last_rep_stack: Dict[str, Dict[str, Any]] = {}
             capture = collector and collector.start_rep(rep, self.random_state + rep)
             if capture is not None:
                 self._oof_rep_capture = capture
@@ -1363,6 +1410,8 @@ class _DoubleMLBase:
                 per_rep_diags.append(self._last_rep_diagnostics)
             if self._last_rep_residuals:
                 last_residuals = self._last_rep_residuals
+            if self._last_rep_stack:
+                stack_reps.append(self._last_rep_stack)
         if len(thetas) == 1:
             theta, se = thetas[0], ses[0]
         else:
@@ -1391,14 +1440,14 @@ class _DoubleMLBase:
             "ml_g": type(self.ml_g).__name__,
             "ml_m": type(self.ml_m).__name__,
             "default_learners": bool(getattr(self, "_default_learners", False)),
+            "learner_aliases": list(getattr(self, "_learner_aliases", [None, None])),
             "n_covariates": len(self.covariates),
             "fold_source": fold_source,
         }
         if model_info["default_learners"] and self._MODEL_TAG == "PLR":
-            # The only coverage evidence for this configuration is below
-            # nominal, so the result says so where summary() prints it.
-            # A warning on every default call would be noise: the evidence
-            # is one design, and the docstring gives the full account.
+            # The coverage evidence for this configuration is below
+            # nominal in some designs, so the result says so where
+            # summary() prints it.
             model_info["learner_note"] = _DEFAULT_PLR_LEARNER_NOTE
         if svy_df is not None:
             from ..survey.linearization import design_info
@@ -1428,6 +1477,10 @@ class _DoubleMLBase:
                 )
             model_info["ml_r"] = type(self.ml_r).__name__
             model_info["instrument"] = self.instrument[0]
+        if stack_reps:
+            from ._stacking import aggregate_stack_info
+
+            model_info["stacking"] = aggregate_stack_info(stack_reps)
         if self.n_rep > 1:
             model_info["theta_all_reps"] = thetas
             model_info["se_all_reps"] = ses
@@ -1454,9 +1507,24 @@ class _DoubleMLBase:
         model_info["_T"] = D
         model_info["_Y"] = Y
         model_info["_covariate_names"] = list(self.covariates)
+        clean_frame = self.__dict__.pop("_clean_frame", None)
+        if (
+            sens_reps
+            and clean_frame is not None
+            and sample_weight is None
+            and self._design is None
+        ):
+            # Lets sp.dml_sensitivity(benchmark_covariates=) refit the same
+            # model on the same rows and splits without some covariates.
+            from ._benchmark import ShortRefit
+
+            model_info["_benchmark_refit"] = ShortRefit(self, clean_frame)
+        # score='ATTE' estimates the effect on the treated; the class-level
+        # label alone printed it as "ATE".
+        estimand = "ATT" if self.score == "ATTE" else self._ESTIMAND
         result = CausalResult(
             method=f"Double ML ({self._MODEL_TAG})",
-            estimand=self._ESTIMAND,
+            estimand=estimand,
             estimate=theta,
             se=se,
             pvalue=pvalue,

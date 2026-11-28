@@ -10,12 +10,13 @@
     "tab:decathlon",
     "tab:dml-designs",
     "tab:ex08-three-way",
+    "tab:findings",
     "tab:forest-seed-mc",
     "tab:handoff",
     "tab:headline-parity",
     "tab:related-software",
     "tab:reproduction",
-    "tab:schema-coverage",
+    "tab:scope-suite",
     "tab:terminology",
     "tab:track-a-cross-language-snapshot",
     "tab:track-a-parity",
@@ -36,7 +37,7 @@
     "sections/09-discussion-compact.tex",
     "sections/appendix.tex"
   ],
-  "artifact_count": 15,
+  "artifact_count": 16,
   "compact_section_coverage": {
     "expected_sections": [
       "sections/01-introduction-compact.tex",
@@ -69,7 +70,7 @@
           "backend_boundary": "which is a required dependency where a",
           "boundary": "For a single specialized model that is often",
           "contribution": "The architecture has four layers",
-          "evidence": "The validation tier is not a paper-only artifact",
+          "evidence": "The evidence label is not a paper-only artifact",
           "integration": "What the designs share"
         },
         "missing_anchors": [],
@@ -136,7 +137,7 @@
         "anchors": {
           "boundary": "The compiled kernel matters in two ways",
           "contribution": "The evidence is rebuilt by one standalone script",
-          "evidence": "Tier~1 was verified from a clean start",
+          "evidence": "The licence-free path was verified from a clean start",
           "quick_zip_boundary": "from stored experiment results",
           "reviewer_commands": "replication/reproduce.py"
         },
@@ -203,7 +204,7 @@
       "hash_equal_to": "tests/perf/figures/track_c_loglog.pdf",
       "missing_sources": [],
       "path": "Paper-JSS/manuscript/figures/track_c_loglog.pdf",
-      "sha256": "44f993880bf304352749927f341e8002abad20a6c9f60c0f1b645eda3a92522b",
+      "sha256": "fdd1fd84a535d2ba7153a612e6bee925136185e2b04c476b4ccf60043ca9ef64",
       "sources": [
         "tests/perf/results/perf_table.tex",
         "tests/perf/figures/track_c_loglog.pdf"
@@ -229,12 +230,13 @@
     "tab:decathlon",
     "tab:dml-designs",
     "tab:ex08-three-way",
+    "tab:findings",
     "tab:forest-seed-mc",
     "tab:handoff",
     "tab:headline-parity",
     "tab:related-software",
     "tab:reproduction",
-    "tab:schema-coverage",
+    "tab:scope-suite",
     "tab:terminology",
     "tab:track-a-cross-language-snapshot",
     "tab:track-a-parity",
@@ -256,7 +258,8 @@
     "Paper-JSS/manuscript/tables/track_c_perf.tex",
     "Paper-JSS/replication/tables/ex03_handoff.tex",
     "Paper-JSS/replication/tables/ex07_agent_trace.tex",
-    "Paper-JSS/replication/tables/ex08_three_way.tex"
+    "Paper-JSS/replication/tables/ex08_three_way.tex",
+    "Paper-JSS/replication/tables/ex09_validation_scope.tex"
   ],
   "tables": [
     {
@@ -359,7 +362,7 @@
       "missing_snippets": [],
       "missing_sources": [],
       "path": "Paper-JSS/manuscript/tables/track_c_perf.tex",
-      "sha256": "26e21da3f143abe67df1d80513e5d588c0442ebc380042d49d60e6ddfb41ea8e",
+      "sha256": "ad34be22a0b2ebd9ac69ca348603745422a7aaea24079dce44eff24b15a4509b",
       "sources": [
         "tests/perf/results/perf_table.tex"
       ]
@@ -397,6 +400,16 @@
         "tests/stata_parity/results/86_fect_Stata.json",
         "tests/r_parity/results/87_interflex_R.json",
         "tests/stata_parity/results/87_interflex_Stata.json"
+      ]
+    },
+    {
+      "exists": true,
+      "generator": "Paper-JSS/replication/scripts/ex09_validation_scope.py",
+      "missing_snippets": [],
+      "missing_sources": [],
+      "path": "Paper-JSS/replication/tables/ex09_validation_scope.tex",
+      "sources": [
+        "Paper-JSS/replication/results/ex09_validation_scope.json"
       ]
     }
   ],

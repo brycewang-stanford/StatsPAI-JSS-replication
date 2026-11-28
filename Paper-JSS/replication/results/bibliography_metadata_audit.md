@@ -1,16 +1,16 @@
 # JSS Bibliography Metadata Audit
 
 Status: PASS
-Active TeX inputs: 23
-Active cited keys: 102
-Submission bibliography entries: 103
+Active TeX inputs: 24
+Active cited keys: 106
+Submission bibliography entries: 107
 Reserved entries: 1 (brown2020language)
-Archival bibliography entries: 59
-Entries with DOI: 86
+Archival bibliography entries: 58
+Entries with DOI: 90
 Entries with URL field: 16
-Entries with DOI/URL/ISBN/eprint/howpublished locator: 101
+Entries with DOI/URL/ISBN/eprint/howpublished locator: 105
 No-DOI entries with manual reasons: 17/17
-Compiled main.bbl bibitems: 102 (thebibliography=102)
+Compiled main.bbl bibitems: 106 (thebibliography=106)
 
 ## Checks
 
@@ -22,7 +22,7 @@ Compiled main.bbl bibitems: 102 (thebibliography=102)
 | active citations are not archival-only | PASS | active_archival_only=[] |
 | submission bibliography entries keep required fields | PASS | field_failures=[] |
 | no-DOI entries have manual verification reasons | PASS | missing_reasons=[]; stale_reasons=[] |
-| compiled bibliography count matches active citations when main.bbl exists | PASS | bbl_present=True; bibitems=102; active_citations=102 |
+| compiled bibliography count matches active citations when main.bbl exists | PASS | bbl_present=True; bibitems=106; active_citations=106 |
 
 ## No-DOI Entries
 

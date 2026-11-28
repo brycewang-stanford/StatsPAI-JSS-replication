@@ -43,6 +43,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from .._export_path import checks_export_path
 from .._result_serialize import ResultProtocolMixin, result_export_rows, result_to_dict
 
 # ════════════════════════════════════════════════════════════════════════
@@ -214,6 +215,17 @@ _CITATIONS: Dict[str, str] = {
         "distributional analysis: A unified framework based on the "
         "Shapley value. Journal of Economic Inequality, 11(1), 99-126. "
         "doi:10.1007/s10888-011-9214-z"
+    ),
+    "lipovetsky2001analysis": (
+        "Lipovetsky, S., & Conklin, M. (2001). Analysis of regression in "
+        "game theory approach. Applied Stochastic Models in Business and "
+        "Industry, 17(4), 319-330. doi:10.1002/asmb.446"
+    ),
+    "huettner2012axiomatic": (
+        "Huettner, F., & Sunder, M. (2012). Axiomatic arguments for "
+        "decomposing goodness of fit according to Shapley and Owen values. "
+        "Electronic Journal of Statistics, 6, 1239-1250. "
+        "doi:10.1214/12-EJS710"
     ),
     "lerman1985income": (
         "Lerman, R. I. & Yitzhaki, S. (1985). Income Inequality Effects "
@@ -412,6 +424,7 @@ class DecompResultMixin(ResultProtocolMixin):
 
     # ── Excel export ────────────────────────────────────────────────
 
+    @checks_export_path("excel")
     def to_excel(
         self,
         path: Optional[str] = None,
@@ -472,6 +485,7 @@ class DecompResultMixin(ResultProtocolMixin):
 
     # ── Word export (python-docx) ───────────────────────────────────
 
+    @checks_export_path("word")
     def to_word(self, path: str) -> str:
         """Write a Word ``.docx`` summary (requires ``python-docx``).
 

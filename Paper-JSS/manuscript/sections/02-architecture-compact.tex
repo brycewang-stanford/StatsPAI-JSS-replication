@@ -40,15 +40,15 @@ powers \code{sp.help()}, \code{sp.list\_functions()},
 \code{sp.fast.feols}, sits in the \code{sp.fast} namespace and is not
 registered on its own.
 
-The validation tier is not a paper-only artifact, but it does not arrive
-unasked. A fit prints no tier and its summary carries none. A user or
+The evidence label is not a paper-only artifact, but it does not arrive
+unasked. A fit prints no label and its summary carries none. A user or
 agent obtains it by a separate call. \code{sp.help(name)} shows a
 \code{Stability}/\code{Validation} header with the attached evidence
 notes, \code{sp.describe\_function(name)} returns the same fields as a
 dictionary (Listing~\ref{lst:validation-tier-output}), and
 \code{sp.validation\_scope(fit)} reads the fitted configuration.
 
-\begin{lstlisting}[caption={The validation tier is available through the
+\begin{lstlisting}[caption={The evidence label is available through the
 same discovery surface used by users and agents; this excerpt is
 generated from \code{sp.describe\_function("callaway\_santanna")}. ``Bit-exact''
 is the registry's name for the tolerance tier that follows it, not a
@@ -82,9 +82,13 @@ synthetic-control variants. \code{sp.decompose} covers Blinder--Oaxaca,
 Gelbach, Fairlie, RIF, DFL, Machado--Mata, Melly, and related
 decompositions. \code{sp.dml} dispatches partially-linear (PLR),
 partially-linear IV, interactive (IRM), and local average treatment
-effect (LATE) variants. Allowed \code{method=} values are enumerated in
-the registry schema.
+effect (LATE) variants. The allowed values of each selecting keyword (\code{method=}, or
+\code{model=} for \code{sp.dml}) are enumerated in the registry schema.
 
+Signatures are not uniform across families. A port keeps the argument
+names of the reference it follows (\code{d} and \code{X} in \code{sp.psm},
+\code{outcome} and \code{unit} in \code{sp.synth}), and what the families
+share is the result surface of Section~\ref{sec:results}, not the call.
 Inference uses one common keyword, \code{vce=}, but the menu differs by
 entry point. \code{sp.regress} and \code{sp.ivreg} take classical,
 heteroskedasticity-robust (HC1 to HC3), one- and two-way cluster-robust
@@ -98,7 +102,7 @@ cells that are natively wired and pinned to a reference
 (\code{reghdfe} \citealp{correia2017linear}, \code{boottest}, \code{acreg}
 \citealp{colella2023acreg}, \code{ppmlhdfe} \citealp{correia2020fast},
 \pkg{clubSandwich} \citealp{pustejovsky2026clubsandwich}, \pkg{sandwich}
-\citealp{zeileis2020sandwich}), and that count may only go up. Not every
+\citealp{zeileis2020sandwich}), and that count is not allowed to fall. Not every
 cell is pinned, and Section~\ref{sec:validation-tiers} shows how to ask.
 
 \subsection{Result objects and output}\label{sec:results}\label{sec:output}\label{sec:workflow}
@@ -109,9 +113,8 @@ payloads, LaTeX and DOCX export, citations, audits, diagnostics, and
 degradation records. This is why a mixed OLS/IV/DML table can be passed to
 \code{sp.regtable} (or its \proglang{R}-style alias
 \code{sp.modelsummary}), and why an MCP agent can keep only a result
-handle. Not every class has joined this surface. \code{CausalForest} has
-its own methods, renders as an empty column in \code{sp.regtable}, and
-\code{sp.audit} treats it generically. Publication output renders mixed result classes as
+handle. Not every class has joined this surface in full. \code{CausalForest} has
+its own methods and enters a table through its average effect. Publication output renders mixed result classes as
 LaTeX, Markdown, HTML, Word, Excel, or JSON. The layers combine into a
 workflow with the same stages for human users and agents: detect
 (\code{sp.detect\_design}, \code{sp.preflight}), fit (the dispatchers),

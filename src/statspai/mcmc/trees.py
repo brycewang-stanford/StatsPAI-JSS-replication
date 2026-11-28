@@ -24,9 +24,12 @@ import numpy as np
 import pandas as pd
 from scipy import special, stats
 
+from .._frame_input import accepts_frames
 from .._result_serialize import ResultProtocolMixin
 from ..core.utils import create_design_matrices
 from ..exceptions import ConvergenceWarning, DataInsufficient, MethodIncompatibility
+from ..output._lineage import records_provenance
+from ._chains import ChainRun
 from ._core import prediction_design, rtruncnorm
 
 _KERNEL: Dict[str, Any] = {}
@@ -411,6 +414,16 @@ class _Forest:
             k["logm"],
         )
 
+    _STATE = ("var", "cut", "val", "leaves", "nleaf", "leaf_of", "tree_fit", "total")
+
+    def snapshot(self) -> Dict[str, np.ndarray]:
+        """Copies of every array the next sweep reads."""
+        return {key: getattr(self, key).copy() for key in self._STATE}
+
+    def restore(self, state: Dict[str, np.ndarray]) -> None:
+        for key in self._STATE:
+            setattr(self, key, np.array(state[key], dtype=getattr(self, key).dtype))
+
     def pack(self) -> Tuple[np.ndarray, ...]:
         """The existing nodes only: (tree, node, variable, cut, value)."""
         tr, nd = np.nonzero(self.var > _ABSENT)
@@ -453,6 +466,9 @@ class BARTResult(ResultProtocolMixin):
         ``sigma`` (posterior mean) and the average number of leaves per
         tree.
     n_trees, formula, family, n_obs, level
+    burnin_draws : pd.DataFrame or None
+        With ``keep_burnin=True``: ``sigma`` (Gaussian) and the mean number
+        of leaves per tree at every burn-in iteration.
 
     Examples
     --------
@@ -479,6 +495,11 @@ class BARTResult(ResultProtocolMixin):
     sigma: Optional[pd.Series] = None
     model_info: Dict[str, Any] = field(default_factory=dict)
     _state: Dict[str, Any] = field(default_factory=dict, repr=False)
+    burnin_draws: Optional[pd.DataFrame] = field(default=None, repr=False)
+    #: the forest and generator after the last iteration (``continue_from=``)
+    _chain_state: Optional[List[Dict[str, Any]]] = field(default=None, repr=False)
+    _chain_key: Optional[str] = field(default=None, repr=False)
+    _seed: Any = field(default=None, repr=False)
 
     _citation_keys = ("chipman2010bart",)
 
@@ -498,6 +519,7 @@ class BARTResult(ResultProtocolMixin):
             index=index,
         )
 
+    @accepts_frames
     def predict_draws(self, newdata: pd.DataFrame) -> np.ndarray:
         """Posterior draws of the regression function at ``newdata``:
         an array with one row per draw."""
@@ -522,6 +544,7 @@ class BARTResult(ResultProtocolMixin):
         f = st["center"] + st["scale"] * out
         return np.asarray(special.ndtr(f)) if self.family == "binary" else f
 
+    @accepts_frames
     def predict(
         self, newdata: Optional[pd.DataFrame] = None, level: Optional[float] = None
     ) -> pd.DataFrame:
@@ -587,6 +610,7 @@ class BARTResult(ResultProtocolMixin):
         }
 
 
+@records_provenance("sp.bart", record_defaults=("seed",))
 def bart(
     formula: str,
     data: pd.DataFrame,
@@ -605,6 +629,10 @@ def bart(
     thin: int = 1,
     seed: Optional[int] = None,
     level: float = 0.95,
+    inits: Any = None,
+    continue_from: Any = None,
+    verbose: bool = False,
+    keep_burnin: bool = False,
 ) -> BARTResult:
     """Bayesian additive regression trees.
 
@@ -618,6 +646,9 @@ def bart(
         column of the design matrix at a time; do not add polynomial or
         interaction terms.
     data : DataFrame
+        Rows with a missing value in the outcome or a regressor are dropped
+        before fitting (listwise deletion), with an ``AssumptionWarning`` that
+        counts them; ``n_obs`` on the result is the number of rows used.
     family : {'gaussian', 'binary'}, default 'gaussian'
         ``'binary'`` is a probit link for a 0/1 outcome.
     n_trees : int, default 200
@@ -645,6 +676,28 @@ def bart(
     draws, burnin, thin : int
     seed : int, optional
     level : float, default 0.95
+    inits : None
+        Not available: the trees start as single leaves; there is no
+        parameter vector to start them from. Passing it raises
+        ``MethodIncompatibility``.
+    continue_from : BARTResult, optional
+        Extend the chains of an earlier ``bart`` fit of the same data,
+        prior and settings by ``draws`` more draws each, from where
+        each chain stopped and with its own generator, with no new
+        burn-in. The trees and the error variance continue from where
+        the chain stopped, but the tree moves draw from numba's own
+        generator, which a result cannot store; it is seeded again from
+        the chain's generator, so the continued draws are a valid
+        continuation of the same chain, reproducible from the earlier
+        result, but not the draws of one longer run
+        (``model_info['continued']['exact']`` is False).
+    verbose : bool, default False
+        Print a line to standard output when each chain starts and
+        ends. Warnings are not affected.
+    keep_burnin : bool, default False
+        Keep ``sigma`` (Gaussian) and the mean number of leaves per
+        tree of every burn-in iteration in ``result.burnin_draws``;
+        they are never used in the summaries.
 
     Returns
     -------
@@ -702,13 +755,26 @@ def bart(
         raise MethodIncompatibility("max_depth must be between 1 and 12.")
     if min_leaf < 0:
         raise MethodIncompatibility("min_leaf must be non-negative.")
+    ctl = ChainRun(
+        "bart",
+        inits=inits,
+        continue_from=continue_from,
+        verbose=verbose,
+        keep_burnin=keep_burnin,
+        no_inits=(
+            "the trees start as single leaves; there is no parameter vector "
+            "to start them from."
+        ),
+    )
     y_df, X_df = create_design_matrices(formula, data)
     y = np.asarray(y_df, dtype=float).reshape(-1)
     Xall = np.asarray(X_df, dtype=float)
     all_names = [str(c) for c in X_df.columns]
     keep = [j for j in range(Xall.shape[1]) if np.ptp(Xall[:, j]) > 0]
     if not keep:
-        raise MethodIncompatibility("The formula has no regressor that varies.")
+        raise MethodIncompatibility(
+            "sp.bart: The formula has no regressor that varies."
+        )
     X = Xall[:, keep]
     names = [all_names[j] for j in keep]
     n, p = X.shape
@@ -724,7 +790,7 @@ def bart(
         if not np.isin(y, (0.0, 1.0)).all():
             raise MethodIncompatibility("For family='binary' the outcome must be 0/1.")
         if y.min() == y.max():
-            raise DataInsufficient("The outcome does not vary.")
+            raise DataInsufficient("sp.bart: The outcome does not vary.")
         center = float(stats.norm.ppf(y.mean()))
         scale = 1.0
         tau2 = (3.0 / (k * math.sqrt(n_trees))) ** 2
@@ -732,7 +798,7 @@ def bart(
         lam = 0.0
     else:
         if y.max() == y.min():
-            raise MethodIncompatibility("The outcome does not vary.")
+            raise MethodIncompatibility("sp.bart: The outcome does not vary.")
         scale = float(y.max() - y.min())
         center = float(0.5 * (y.max() + y.min()))
         ys = (y - center) / scale
@@ -760,9 +826,33 @@ def bart(
         int(max_depth),
         int(min_leaf),
     )
-    rng = np.random.default_rng(seed)
+    ctl.setup(
+        {
+            "y": y,
+            "xcut": xcut,
+            "family": fam,
+            "settings": [n_trees, k, base, power, nu, q, numcut, max_depth, min_leaf],
+        },
+        chains=1,
+        thin=int(thin),
+        burnin=int(burnin),
+        draws=int(draws),
+        seed=seed,
+        default_burnin=500,
+        make_rngs=lambda c: [np.random.default_rng(seed)],
+        exact=False,
+    )
+    thin, run_burnin, n_iter = ctl.thin, ctl.burnin, ctl.n_iter
+    rng = ctl.rngs[0]
+    ctl.begin(0)
+    if ctl.continuing:
+        st = ctl.prev_state(0)
+        forest.restore(st["forest"])
+        sigma2 = float(st["sigma2"])
+    # numba's generator, which the tree moves use, cannot be stored: a
+    # continued run seeds it again from the chain's own generator
     forest.k["seed"](int(rng.integers(0, 2**31 - 1)))
-    n_iter = int(burnin) + int(draws) * int(thin)
+    burn = np.empty((run_burnin if ctl.keep_burnin else 0, 2))
     train = np.empty((int(draws), n), dtype=np.float32)
     sig = np.empty(int(draws))
     counts = np.zeros((int(draws), p))
@@ -780,7 +870,9 @@ def bart(
         if fam == "gaussian":
             sse = float(((z - forest.total) ** 2).sum())
             sigma2 = (nu * lam + sse) / rng.chisquare(nu + n)
-        if it >= burnin and (it - burnin) % thin == 0:
+        if it < len(burn):
+            burn[it] = (math.sqrt(sigma2) * scale, forest.nleaf.mean())
+        if it >= run_burnin and (it - run_burnin) % thin == 0:
             train[kept] = forest.total
             sig[kept] = math.sqrt(sigma2) * scale
             used = forest.var[forest.var >= 0]
@@ -788,9 +880,19 @@ def bart(
             leaves_avg[kept] = forest.nleaf.mean()
             packed.append(forest.pack())
             kept += 1
+    ctl.end(0, {"forest": forest.snapshot(), "sigma2": sigma2})
     f_train = center + scale * train.astype(float)
     if fam == "binary":
         f_train = special.ndtr(f_train)
+    prev = ctl.prev
+    if prev is not None:
+        # the earlier run's draws first
+        f_train = np.vstack([prev._state["train_draws"], f_train])
+        counts = np.vstack([prev._state["counts"], counts])
+        leaves_avg = np.concatenate([prev._state["leaves"], leaves_avg])
+        if prev.sigma is not None:
+            sig = np.concatenate([prev.sigma.to_numpy(), sig])
+        packed = list(prev._state["packed"]) + packed
     lo = (1.0 - level) / 2.0
     fitted = pd.DataFrame(
         {
@@ -833,8 +935,8 @@ def bart(
         level=level,
         sigma=pd.Series(sig, name="sigma") if fam == "gaussian" else None,
         model_info={
-            "draws": int(draws),
-            "burnin": int(burnin),
+            "draws": int(len(f_train)),
+            "burnin": int(burnin) if prev is None else prev.model_info["burnin"],
             "thin": int(thin),
             "k": float(k),
             "base": float(base),
@@ -856,8 +958,19 @@ def bart(
             "center": center,
             "scale": scale,
             "train_draws": f_train,
+            "counts": counts,
+            "leaves": leaves_avg,
         },
     )
+    ctl.attach(res, [], res.model_info, frame_fields=False)
+    if len(burn):
+        res.burnin_draws = pd.DataFrame(
+            burn if fam == "gaussian" else burn[:, 1:],
+            columns=(["sigma"] if fam == "gaussian" else []) + ["leaves_per_tree"],
+        )
+    elif prev is not None:
+        res.burnin_draws = prev.burnin_draws
+    ctl.done(ess, float("nan"))
     for note in notes:
         if "effective sample size" in note:
             warnings.warn(note, ConvergenceWarning, stacklevel=2)

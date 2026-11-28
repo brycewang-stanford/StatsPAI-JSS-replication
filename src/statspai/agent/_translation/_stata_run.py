@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import inspect
 import re
+import threading
 import warnings
 from difflib import SequenceMatcher
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
@@ -136,6 +137,12 @@ _RESULT_MACRO = re.compile(r"`([re]\([A-Za-z_]\w*\))'")
 #: ``local name = exp`` (not ``local name exp``, which stores the text)
 _MACRO_EXPRESSION = re.compile(
     r"^(gl(?:o(?:b(?:al?)?)?)?|loc(?:al?)?)\s+([A-Za-z_]\w*)\s*=(.*)$", re.I
+)
+
+
+#: Commands that load a dataset from disk; sp.stata is given the data.
+_DATA_LOADING_COMMANDS = frozenset(
+    {"use", "import", "insheet", "sysuse", "webuse", "infile", "infix"}
 )
 
 
@@ -596,7 +603,11 @@ def stata(
         The output of the last command: a fitted result for estimation
         commands, the post-estimation output otherwise. With
         ``return_data=True``, a :class:`StataRun` named tuple ``(output,
-        data)``.
+        data)``. A returned result object carries ``stata_run``: the
+        number of estimation commands the snippet ran
+        (``n_estimation_commands``) and the earlier ones whose results
+        were not returned (``earlier_commands_not_returned``); run those
+        one by one to get their results.
 
     Raises
     ------
@@ -653,6 +664,7 @@ def stata(
         session.run(line)
     # the end of the do-file: its `tempvar` variables go
     drop_temporaries(session)
+    _record_run(session)
     if return_data:
         steps = session._steps
         frame = None
@@ -662,6 +674,58 @@ def stata(
             frame = (steps._stack[0][0] if steps._stack else steps.data).copy()
         return StataRun(session.output, frame)
     return session.output
+
+
+#: What the most recent ``sp.stata`` call of this thread ran, for callers
+#: (the MCP layer) whose output type cannot carry the record itself.
+_LAST_RUN = threading.local()
+
+_MULTIPLE_ESTIMATIONS_HINT = (
+    "sp.stata returns the output of the last command only. To get the "
+    "result of an earlier estimation command, run it in its own sp.stata "
+    "call (with the data steps it needs before it)."
+)
+
+
+def stata_run_record(n_commands: List[str]) -> Dict[str, Any]:
+    """``{n_estimation_commands, returned_command, ...}`` for a snippet."""
+    record: Dict[str, Any] = {
+        "n_estimation_commands": len(n_commands),
+        "returned_command": n_commands[-1] if n_commands else None,
+        "earlier_commands_not_returned": list(n_commands[:-1]),
+    }
+    if len(n_commands) > 1:
+        record["hint"] = _MULTIPLE_ESTIMATIONS_HINT
+    return record
+
+
+def _record_run(session: "StataSession") -> None:
+    """Attach the list of estimation commands to what ``sp.stata`` returns.
+
+    A do-file with several ``regress`` lines returns the last fit; the
+    earlier ones ran and are gone. The return shape stays as it is. The
+    record is set as ``result.stata_run`` on a result object (``.attrs``
+    on a DataFrame) and kept for :func:`last_stata_run`.
+    """
+    record = stata_run_record(session.estimation_commands)
+    _LAST_RUN.record = record
+    output = session.output
+    if isinstance(output, pd.DataFrame):
+        if len(session.estimation_commands) > 1:
+            output.attrs["stata_run"] = record
+        return
+    if output is None or isinstance(output, (int, float, str, bool, dict, list, tuple)):
+        return
+    try:
+        output.stata_run = record
+    except (AttributeError, TypeError):
+        pass  # a frozen or slotted object: last_stata_run() still has it
+
+
+def last_stata_run() -> Optional[Dict[str, Any]]:
+    """The record of this thread's most recent ``sp.stata`` call."""
+    record: Optional[Dict[str, Any]] = getattr(_LAST_RUN, "record", None)
+    return record
 
 
 class StataRun(NamedTuple):
@@ -860,6 +924,8 @@ class StataSession:
         self.last = result
         self.last_data = data
         self.output: Any = result
+        #: every estimation command run, in order, as typed
+        self.estimation_commands: List[str] = []
         self._last_call: Optional[Dict[str, Any]] = None
         self._quiet_blocks = 0
         #: the block being collected (`forvalues ... {` up to its `}`)
@@ -1049,7 +1115,9 @@ class StataSession:
             if len(names) != params.size:
                 return
             params = pd.Series(params, index=names)
-            if ses is None and getattr(result, "bse", None) is not None:
+            if isinstance(ses, np.ndarray):
+                ses = pd.Series(ses, index=names)
+            elif ses is None and getattr(result, "bse", None) is not None:
                 ses = pd.Series(np.asarray(result.bse), index=names)
         b = {str(k): float(v) for k, v in dict(params).items()}
         se = {} if ses is None else {str(k): float(v) for k, v in dict(ses).items()}
@@ -1591,6 +1659,20 @@ class StataSession:
                 if SequenceMatcher(None, str(out.get("command") or ""), s).ratio()
                 >= 0.75
             ]
+            if str(out.get("command") or "") in _DATA_LOADING_COMMANDS:
+                # The first line of most do-files. The data are the
+                # ``data=`` argument, so the line is to be removed, not
+                # "done in pandas" (an MCP client has no pandas).
+                raise MethodIncompatibility(
+                    f"sp.stata: cannot run {line!r}: sp.stata does not read "
+                    "files; it runs on the dataset passed as data=.",
+                    recovery_hint=(
+                        "Remove this line and pass the file it names as the "
+                        "data: sp.stata(commands, data=sp.read_data(path)) in "
+                        "Python, or data_path= / data_id= on the tool call."
+                    ),
+                    diagnostics={"command": line, "translation": out},
+                )
             raise MethodIncompatibility(
                 f"sp.stata: cannot run {line!r}: {out.get('error')}",
                 recovery_hint=(
@@ -1623,6 +1705,24 @@ class StataSession:
                     diagnostics={"command": line, "translation": out},
                 )
             lost.remove("varlist")
+        if out.get("from_previous_iv") and "model" in lost:
+            # bare `weakiv`: the model is the IV fit before it, tested on
+            # that fit's estimation sample
+            from ._stata_ivinfer import fill_from_previous_iv
+
+            filled = fill_from_previous_iv(getattr(self, "_last_call", None))
+            if isinstance(filled, str) or self.last_data is None:
+                raise MethodIncompatibility(
+                    f"sp.stata: cannot run {line!r}: "
+                    + (filled if isinstance(filled, str) else "no data")
+                    + ".",
+                    recovery_hint="Write the model into the line: `weakiv "
+                    "ivreg2 y x (d = z), robust`, or call sp.weakrobust.",
+                    diagnostics={"command": line, "translation": out},
+                )
+            out["arguments"] = {**filled, **dict(out.get("arguments") or {})}
+            lost.remove("model")
+            data = self.last_data
         sample = out.get("unapplied_sample")
         code = str(out.get("python_code") or "")
         chained = out["tool"] == "marginsplot" or code.startswith(
@@ -1787,6 +1887,7 @@ class StataSession:
                 self.last = self.output
                 self.last_data = run_data
                 self._last_call = out
+                self.estimation_commands.append(" ".join(typed_line.split()))
                 self._store_estimates(self.output)
                 record_sample(self, run_data)
                 if re.match(r"\s*(?:\w+\s*:\s*)*(?:qui\w*\s+)?xtreg\b", line):
@@ -1794,6 +1895,21 @@ class StataSession:
                 estimation_macros(self, typed_line, logistic is not None)
                 if out["tool"] == "hdfe_ols":
                     absorbed_constant(self, out, run_data)
+                if out.get("save_fe") or out.get("akm_generate"):
+                    from ._stata_akm import felsdvreg_after, saved_effects_after
+
+                    try:
+                        if out.get("save_fe"):
+                            saved_effects_after(self, out, run_data)
+                        else:
+                            felsdvreg_after(self, out, run_data)
+                    except StataExprError as exc:
+                        raise MethodIncompatibility(
+                            f"sp.stata: cannot run {line!r}: {exc}.",
+                            recovery_hint="Drop or rename the variable the "
+                            "command saves into, or reset the index.",
+                            diagnostics={"command": line},
+                        ) from exc
                 if out["tool"] == "psmatch2":
                     psmatch2_after(self, run_data)
                 kept = re.search(r",.*\bkeep\(\s*\"?([^)\"]+?)\"?\s*\)", line, re.S)
@@ -1820,6 +1936,23 @@ class StataSession:
                         ) from exc
             else:
                 self._store_r(str(out["tool"]), arguments, run_data)
+            post = out.get("postprocess")
+            if post and self.last is self.output:
+                # `regress, beta`: e(b) stays unstandardised and Stata stores
+                # the Beta column as e(beta); the fit is returned as is and
+                # carries e(beta) in model_info['beta'].
+                post_fn: Any = sp
+                for part in str(post["tool"]).split("."):
+                    post_fn = getattr(post_fn, part)
+                derived = post_fn(self.output, **dict(post.get("arguments") or {}))
+                key = post.get("attach")
+                if key:
+                    drop = post.get("drop") or ()
+                    self.output.model_info[key] = {
+                        str(k): float(v)
+                        for k, v in derived.params.items()
+                        if str(k) not in drop
+                    }
         return True
 
     def _results_in_macros(self, line: str) -> str:

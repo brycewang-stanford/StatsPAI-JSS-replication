@@ -2,35 +2,35 @@
 
 Status: PASS
 Original-data parity rows: 35
-Track A modules: 89 (machine=82, iterative=5, moderate=1, methodological/T4=1)
-Track B materialized nominal rows: 13 (coverage range 0.883-0.968)
+Track A modules: 91 (machine=84, iterative=5, moderate=1, methodological/T4=1)
+Track B materialized nominal rows: 15 (coverage range 0.883-0.968)
 Track C modules: 4
-Stability audit: 981 registry certified/validated symbols; 0 hand-written stable symbols still unbacked; 570 stable auto-registered symbols still unbacked
-API-stable denominator: 406 class-like / 164 function-like auto-unbacked symbols; top categories=agent:13, assimilation:1, bartik:2, bayes:18, bridge:1, causal:167
-Evidence paths: 780 unique registry evidence paths; missing=0
-Submission package: 45.20 MiB (47.40 MB decimal), 4842 files, within 50 MB=True; registry evidence files=780; ASCII-normalized source files=1048; ASCII data suffixes=.csv,.json,.lock
-Data provenance audit: PASS (scoped_files=1466; csv=667; public_datasets=10; original_extracts=7; r_stata_csv=94; forbidden_raw=0; private_path_hits=0; unknown=0)
-Source snapshot: version=1.40.2, package_commit=25a9407ee, paper_commit=472856f, clean=False, unreleased_changes=True, version_consistent=True, final_publication_gate_ready=False, gate_blocker_paths=1
+Stability audit: 1030 registry certified/validated symbols; 0 hand-written stable symbols still unbacked; 596 stable auto-registered symbols still unbacked
+API-stable denominator: 433 class-like / 163 function-like auto-unbacked symbols; top categories=agent:13, assimilation:1, bartik:2, bayes:19, bridge:1, causal:172
+Evidence paths: 859 unique registry evidence paths; missing=0
+Submission package: 47.36 MiB (49.66 MB decimal), 5322 files, within 50 MB=True; registry evidence files=859; ASCII-normalized source files=1052; ASCII data suffixes=.csv,.json,.lock
+Data provenance audit: PASS (scoped_files=1616; csv=758; public_datasets=10; original_extracts=7; r_stata_csv=96; forbidden_raw=0; private_path_hits=0; unknown=0)
+Source snapshot: version=1.46.7, package_commit=b19703981, paper_commit=8ac55e5, clean=False, unreleased_changes=True, version_consistent=True, final_publication_gate_ready=False, gate_blocker_paths=3
 Claim linter: PASS (37 files checked; historical_drift_files=10)
 Schema bundle check: PASS
-Validation evidence audit: PASS (981 certified/validated, missing_notes=0, certified_without_grade=0, validated_without_grade=0, supplemental_only=0)
+Validation evidence audit: PASS (1030 certified/validated, missing_notes=0, certified_without_grade=0, validated_without_grade=0, supplemental_only=0)
 Methodological/T4 ledger: PASS (1/1 classified, uncategorized=0, metadata_guard_failures=0, non_circular_native_guards=1, non_circular_guard_failures=0, reference_disagreement_guards=1, reference_disagreement_guard_failures=0)
-Stata bridge audit: PASS (85 frozen modules; 85 R-joined; Py-Stata-only=none; repro_report=85)
-Stata rerun protocol: PASS (modules=85; r_joined=85; repro_report=85; non_reproduced=0; checklist_items=8; requires_license=True; claimed_live_rerun=False; upload_blocking=False)
-Agent interface audit: PASS (1627 schemas; 14022 params; trace_tools=45; trace_citations=callaway2021difference,rambachan2023more; trace_bibtex=2 from paper.bib; trace_stale_handle_error=True; trace_stale_handle_hint=True)
+Stata bridge audit: PASS (87 frozen modules; 87 R-joined; Py-Stata-only=none; repro_report=87)
+Stata rerun protocol: PASS (modules=87; r_joined=87; repro_report=87; non_reproduced=0; checklist_items=8; requires_license=True; claimed_live_rerun=False; upload_blocking=False)
+Agent interface audit: PASS (1692 schemas; 14983 params; trace_tools=45; trace_citations=callaway2021difference,rambachan2023more; trace_bibtex=2 from paper.bib; trace_stale_handle_error=True; trace_stale_handle_hint=True)
 Agent benchmark protocol: PASS (arms=3; task_families=5; scoring_dimensions=6; validity_controls=6; jss_upload_blocking=False; claimed_behavioural_result=False)
 Experiment triage: PASS (items=8; pass=8; failed=0; upload_blocking=0; classes={'deferred_to_separate_benchmark': 1, 'external_runtime_documented': 1, 'implemented': 3, 'implemented_with_boundary': 1, 'not_a_jss_claim': 1, 'post_upload_release_work': 1})
-Release boundary audit: PASS (version=1.40.2, final_publication_gate_ready=False, gate_blocker_paths=1, checked_files=9)
+Release boundary audit: PASS (version=1.46.7, final_publication_gate_ready=False, gate_blocker_paths=3, checked_files=9)
 JSS house-style audit: PASS (checks=7; active_sections=9; draft_markers=0; marketing_hits=0; overconfidence_hits=0; defensive_tone_hits=0; anchor_failures=0)
-Bibliography metadata audit: PASS (active_cites=102; bib_entries=103; reserved=1; doi_entries=86; no_doi_manual=17/17; missing=0; duplicates=0; field_failures=0)
+Bibliography metadata audit: PASS (active_cites=106; bib_entries=107; reserved=1; doi_entries=90; no_doi_manual=17/17; missing=0; duplicates=0; field_failures=0)
 Submission risk ledger: PASS (upload_blockers=0; final_tagged_cut_pending_items=2; final_tagged_cut_identity=confirmed; nonblocking_risks=6; nonblocking_risk_identity=confirmed; active_external_present=0; legacy_sections_present=0)
-Reviewer evidence map: PASS (cards=13; routes=5; pass_cards=13; failed_cards=0; failed_routes=0; upload_blockers=0; archive_files=4842)
-Editor screening checklist: PASS (items=11; pass_items=11; failed_items=0; upload_blockers=0; archive_files=4842)
-Reproduction environment audit: PASS (docker=python:3.10.20-slim-bookworm; requirements=23; requirements_version=True; make_targets=70; paper_readme_commands=26; manuscript_readme_commands=7; tier1_no_r_stata=True; tier1_live_external=0; renv=True; stata_env=True; seeded_rng=16; unseeded_rng=0)
-PDF render audit: PASS (renderer=pdftoppm; pages=4/48; full_scan=48/48; full_failures=0; sampled=1,2,24,48; min_width=910; min_height=1287; min_ink_ratio=0.076671; max_dark_ratio=0.021028; failures=0)
-PDF visual check protocol: PASS (pages=48; checklist_items=12; page_inventory=48/48; manual_visual_check_status=PENDING_MANUAL_REVIEW; claimed_manual_acceptance=False; jss_upload_blocking=False)
-Manuscript artifact audit: PASS (sections=10; table_inputs=12; figures=3; artifacts=15; hash_mismatches=0; float_labels=23; narrative_refs=23; missing_refs=0; dangling_refs=0; worked_example_scripts=7; worked_example_mentions=7; worked_example_labels=7; compact_sections=10; compact_coverage=10; compact_missing_anchors=0)
-JSS formal compliance audit: PASS (checks=23; passed=23; pending=0; archive=True; pages=48; official_sources_checked=2026-08-09)
+Reviewer evidence map: PASS (cards=13; routes=5; pass_cards=13; failed_cards=0; failed_routes=0; upload_blockers=0; archive_files=5322)
+Editor screening checklist: PASS (items=11; pass_items=11; failed_items=0; upload_blockers=0; archive_files=5322)
+Reproduction environment audit: PASS (docker=python:3.10.20-slim-bookworm; requirements=23; requirements_version=True; make_targets=70; paper_readme_commands=26; manuscript_readme_commands=7; tier1_no_r_stata=True; tier1_live_external=0; renv=True; stata_env=True; seeded_rng=17; unseeded_rng=0)
+PDF render audit: PASS (renderer=pdftoppm; pages=4/53; full_scan=53/53; full_failures=0; sampled=1,2,27,53; min_width=910; min_height=1287; min_ink_ratio=0.055413; max_dark_ratio=0.022441; failures=0)
+PDF visual check protocol: PASS (pages=53; checklist_items=12; page_inventory=53/53; manual_visual_check_status=PENDING_MANUAL_REVIEW; claimed_manual_acceptance=False; jss_upload_blocking=False)
+Manuscript artifact audit: PASS (sections=10; table_inputs=13; figures=3; artifacts=16; hash_mismatches=0; float_labels=24; narrative_refs=24; missing_refs=0; dangling_refs=0; worked_example_scripts=7; worked_example_mentions=7; worked_example_labels=7; compact_sections=10; compact_coverage=10; compact_missing_anchors=0)
+JSS formal compliance audit: PASS (checks=23; passed=23; pending=0; archive=True; pages=53; official_sources_checked=2026-08-09)
 
 ## Step Results
 
@@ -74,9 +74,9 @@ JSS formal compliance audit: PASS (checks=23; passed=23; pending=0; archive=True
 
 ## Working-Tree Size Hotspots Checked by Packager
 
-- .git: 223.71 MiB
-- manuscript: 9.04 MiB
+- .git: 277.83 MiB
+- manuscript: 9.13 MiB
 - references: 22.3 MiB
-- replication: 4.69 MiB
+- replication: 4.84 MiB
 
 Machine-readable detail: `replication/results/jss_full_audit.json`

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "StatsPAI"
-version = "1.40.2"
-description = "Validation-tiered causal inference and econometrics workflows for Python"
+version = "1.46.7"
+description = "Open-source, agent-native Python toolkit for econometrics and causal inference, validation-tiered against Stata and R"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]

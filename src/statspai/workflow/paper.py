@@ -43,6 +43,7 @@ import numpy as np
 import pandas as pd
 
 from .._aliases import accepts_aliases
+from .._export_path import checks_export_path
 from ..exceptions import StatsPAIError
 from ..output._lineage import format_provenance, get_provenance
 from ._degradation import WorkflowDegradedWarning, record_degradation
@@ -126,8 +127,11 @@ def parse_question(question: str, columns: List[str]) -> Dict[str, Any]:
         if y in cols_lower:
             out.setdefault("y", cols_lower[y])
 
-    # Pattern: "Y ~ X" / "Y = X"
-    m = re.search(r"([a-z0-9_]+)\s*[~=]\s*([a-z0-9_]+)", q)
+    # Pattern: "Y ~ X" / "Y = X". The lookbehind starts a match only at the
+    # start of a word; without it every position inside a long word is a
+    # new start that rescans to the word's end, quadratic in its length.
+    # A match can only end at a word's end, so the matches are unchanged.
+    m = re.search(r"(?<![a-z0-9_])([a-z0-9_]+)\s*[~=]\s*([a-z0-9_]+)", q)
     if m:
         y, treat = m.group(1), m.group(2)
         if y in cols_lower:
@@ -285,6 +289,7 @@ class PaperDraft:
             "\\maketitle\n\n" + "\n".join(body_lines) + "\n" + bib + "\\end{document}\n"
         )
 
+    @checks_export_path("word")
     def to_docx(self, path: str) -> None:
         """Write a Word document to ``path``.
 
@@ -963,7 +968,8 @@ def _section_from_workflow(
             if ci is not None and not isinstance(ci, (pd.DataFrame, pd.Series)):
                 try:
                     lo, hi = float(ci[0]), float(ci[1])
-                    lines.append(f"- **95% CI**: [{lo:.4f}, {hi:.4f}]")
+                    level = 100 * (1 - float(getattr(r, "alpha", 0.05) or 0.05))
+                    lines.append(f"- **{level:.10g}% CI**: [{lo:.4f}, {hi:.4f}]")
                 except Exception as exc:
                     record_degradation(
                         degradations,

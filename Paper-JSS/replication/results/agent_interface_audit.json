@@ -67,14 +67,14 @@
     "Paper-JSS/manuscript/sections/07-agent-eval.tex"
   ],
   "schema_quality": {
-    "curated_agent_card": 1010,
-    "parameter_total": 14022,
-    "parameter_with_default": 4780,
-    "parameter_with_description": 14022,
-    "parameter_with_enum": 1018,
-    "public_surface": 1627,
-    "with_nonempty_description": 1627,
-    "with_typed_parameter": 1588
+    "curated_agent_card": 1046,
+    "parameter_total": 14983,
+    "parameter_with_default": 5088,
+    "parameter_with_description": 14983,
+    "parameter_with_enum": 1101,
+    "public_surface": 1692,
+    "with_nonempty_description": 1692,
+    "with_typed_parameter": 1651
   },
   "status": "PASS"
 }

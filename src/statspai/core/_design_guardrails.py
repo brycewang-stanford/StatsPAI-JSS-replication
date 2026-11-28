@@ -170,16 +170,24 @@ def _parse(
             mains.update(n for n in _NAME.findall(term) if n in cols)
         elif _IDENT.match(term) and term in cols:
             regressors.append(term)
+    interactions: Dict[str, List[str]] = {}
     if fe is None and len(parts) == 2:
         for term in _split_top(parts[1], "+"):
             if term in cols:
                 effects.append(term)
+                continue
+            # an interacted effect: state:year, state^year, state#year
+            factors = [f.strip() for f in re.split(r"[:^#]", term)]
+            if len(factors) > 1 and all(f in cols for f in factors):
+                effects.append(term)
+                interactions[term] = factors
     effects = [e for i, e in enumerate(effects) if e not in effects[:i]]
     return {
         "outcome": outcome,
         "regressors": regressors,
         "mains": mains,
         "fe": effects,
+        "interactions": interactions,
     }
 
 
@@ -384,6 +392,30 @@ def _time_rank(col: pd.Series, name: str) -> int:
 # ---------------------------------------------------------------------- #
 
 
+def _nested_time_pairs(codes: _CodeCache, fe: List[str]) -> List[Tuple[str, str]]:
+    """``(unit, calendar)`` orientations where ``calendar`` is a time-named
+    column of the frame that one of the absorbed effects determines."""
+    frame = codes.frame
+    out: List[Tuple[str, str]] = []
+    for c in frame.columns:
+        name = str(c)
+        if name in fe or name.lower() not in _TIME_NAMES:
+            continue
+        try:
+            ccode, n_c = codes.get(name, sort=True)
+        except TypeError:
+            continue
+        for t in fe:
+            tcode, n_t = codes.get(t)
+            if n_c >= n_t:
+                continue
+            cells = np.unique(tcode.astype(np.int64) * n_c + ccode)
+            if cells.size != n_t:  # t does not determine the calendar
+                continue
+            out.extend((u, name) for u in fe if u != t and (u, name) not in out)
+    return out
+
+
 def _staggered(
     codes: _CodeCache,
     d: np.ndarray,
@@ -396,9 +428,15 @@ def _staggered(
         pairs = [(unit, time)] if unit in fe and time in fe else []
     else:
         pairs = sorted(permutations(fe, 2), key=lambda p: _time_rank(frame[p[1]], p[1]))
+    # A group-by-period effect (state x year) absorbs the period effect, so
+    # the calendar is a column the effect nests, not the effect itself.
+    # Read against the interaction, every state would have its own
+    # "adoption dates" and the count and the weights would be those of a
+    # panel that does not exist.
+    nested = [] if unit and time else _nested_time_pairs(codes, fe)
     found: List[Tuple[int, int, str, str, np.ndarray, np.ndarray, int]] = []
-    for u, t in pairs:
-        rank = _time_rank(frame[t], t)
+    for u, t in nested + pairs:
+        rank = -1 if (u, t) in nested else _time_rank(frame[t], t)
         if found and rank > found[0][0]:
             break  # a more time-like orientation already fits
         try:
@@ -503,6 +541,11 @@ def _assignment_level(
             continue  # varies within cells, or cells of about one row
         if tcode is None:
             n_paths = 2
+            if np.unique(gcode[d == 0]).size == 1:
+                # every untreated row shares one level: the column splits
+                # the treated rows into kinds of treatment ('none' /
+                # 'tipster' / 'nontipster'), it is not a unit of assignment
+                continue
         else:
             # one signature per level: the periods it is observed in and its
             # treatment in each (a missing period is not an untreated one)
@@ -552,6 +595,7 @@ def check_design(
     time: Optional[str] = None,
     weights: Any = None,
     poisson: bool = False,
+    count_specification: bool = True,
 ) -> List[Dict[str, Any]]:
     """Run the design guardrails on a fitted regression.
 
@@ -581,6 +625,12 @@ def check_design(
         For the specification key only.
     poisson : bool
         The fit is a Poisson regression (changes the recommended estimator).
+    count_specification : bool
+        Add the fit to the specification-search counter. ``False`` for a
+        ``coef_only=True`` fit: it reports no p-value or interval, so there
+        is no test for the search to inflate (the by-group loops such fits
+        are written for would otherwise count one "specification" per
+        group).
     """
     user, stacklevel = _call_site()
     if not user or not isinstance(data, pd.DataFrame) or not isinstance(formula, str):
@@ -593,6 +643,13 @@ def check_design(
         found = _run(spec, data, entry, cluster, vcov, unit, time, poisson)
     except (TypeError, ValueError, KeyError, IndexError, MemoryError) as exc:
         _put(result, "design_checks_skipped", f"{type(exc).__name__}: {exc}")
+    if not count_specification:
+        if found:
+            stored = _get_list(result)
+            stored.extend(found)
+            _put(result, DESIGN_VIOLATIONS_KEY, stored)
+        _warn(found, entry, stacklevel + 1)
+        return found
     n_used = _n_used(result)
     key = "|".join(
         str(x)
@@ -639,6 +696,20 @@ def _run(
     time: Optional[str],
     poisson: bool,
 ) -> List[Dict[str, Any]]:
+    # An interacted effect becomes a column of cell labels, so that the
+    # checks below can read it like any other absorbed effect.
+    inter = {
+        name: factors
+        for name, factors in (spec.get("interactions") or {}).items()
+        if name not in data.columns
+    }
+    if inter:
+        data = data.assign(
+            **{
+                name: data.groupby(factors, sort=False, dropna=False).ngroup()
+                for name, factors in inter.items()
+            }
+        )
     cols = set(map(str, data.columns))
     y = spec["outcome"]
     fe = [f for f in spec["fe"] if f in cols]
@@ -836,10 +907,13 @@ def stored_design_violations(obj: Any) -> List[Dict[str, Any]]:
 
 def _warn(found: List[Dict[str, Any]], entry: str, stacklevel: int) -> None:
     from ..exceptions import AssumptionWarning
+    from ._silence import is_silenced
 
     for v in found:
         if v.get("severity") not in ("warning", "error"):
             continue
+        if is_silenced(v.get("test")):
+            continue  # sp.silence(...): recorded on the result, not warned
         warnings.warn(
             AssumptionWarning(
                 f"{entry}: {v['message']}",

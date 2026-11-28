@@ -93,6 +93,41 @@ def _run(cmd: list[str], *, cwd: Path = ROOT) -> dict[str, Any]:
     }
 
 
+#: The one Python-side module whose stored result does not reproduce within
+#: 1e-9 in the lock environment, with the bound it is held to instead.
+#: ``sp.pretrends_power`` integrates a multivariate normal density
+#: numerically; the stored values are those of SciPy 1.17, and under the
+#: lock's SciPy 1.15.3 (the newest for Python 3.10) they reproduce to
+#: 3.4e-8. Section 7 of the manuscript states this.
+PY_REPRODUCE_DOCUMENTED_DRIFT = {"76_pretrends": 1e-7}
+
+
+def _run_python_parity_reproduce() -> dict[str, Any]:
+    """Re-derive the Python side; accept only the documented drift."""
+    res = _run([sys.executable, "tests/r_parity/verify_reproduce_py.py", "--no-report"])
+    if res["returncode"] == 0:
+        return res
+    output = res["output"]
+    drifted = re.search(r"DRIFT modules \(must explain\): (.*)", output)
+    names = [n.strip() for n in drifted.group(1).split(",")] if drifted else []
+    errored = re.search(r"(\d+) drift, (\d+) skipped/errored", output)
+    clean = bool(names) and errored is not None and errored.group(2) == "0"
+    for name in names:
+        bound = PY_REPRODUCE_DOCUMENTED_DRIFT.get(name)
+        gap = re.search(
+            rf"\[verify-py\] {re.escape(name)} \.\.\.\s*-> drift \(.*?worst rel est ([0-9.eE+-]+)\)",
+            output,
+        )
+        clean = clean and bound is not None and gap is not None and float(gap.group(1)) <= bound
+    if clean:
+        res = dict(res, returncode=0, documented_drift=names)
+        res["output_tail"] += (
+            "\nACCEPTED -- documented drift only: "
+            + ", ".join(f"{n} <= {PY_REPRODUCE_DOCUMENTED_DRIFT[n]:g}" for n in names)
+        )
+    return res
+
+
 def _json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -954,9 +989,7 @@ def main() -> int:
         # committed Python numbers. That hid a 6.0e-4 ETWFE SE drift through
         # the whole 1.30.x cycle. Re-run every Python-side module against
         # the tree being audited (staging dirs, no files rewritten).
-        "python_parity_reproduce": _run(
-            [sys.executable, "tests/r_parity/verify_reproduce_py.py", "--no-report"]
-        ),
+        "python_parity_reproduce": _run_python_parity_reproduce(),
         "methodological_gap_ledger": _run(
             [sys.executable, "Paper-JSS/replication/scripts/methodological_gap_ledger.py"]
         ),

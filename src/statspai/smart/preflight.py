@@ -25,7 +25,7 @@ non-empty DataFrame, sample size sanity).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pandas as pd
 
@@ -412,12 +412,39 @@ def _check_covariates_exist(data: pd.DataFrame, kwargs: Dict[str, Any]) -> Check
 
 
 def _check_formula_columns(data: pd.DataFrame, kwargs: Dict[str, Any]) -> CheckResult:
-    formula = kwargs.get("formula")
+    formula = kwargs.get("formula") or kwargs.get("fml")
     if not formula:
-        return _failed(
-            "formula not provided.",
-            arg_name="formula",
-        )
+        # The model can be named by its parts instead of a formula
+        # (y / treatment / instrument / covariates): check those columns.
+        named: List[str] = []
+        for key in (
+            "y",
+            "outcome",
+            "treatment",
+            "treat",
+            "endog",
+            "instrument",
+            "instruments",
+            "covariates",
+            "exog",
+        ):
+            v = kwargs.get(key)
+            if isinstance(v, str):
+                named.append(v)
+            elif isinstance(v, (list, tuple)):
+                named.extend(c for c in v if isinstance(c, str))
+        if not named:
+            return _failed(
+                "formula not provided.",
+                arg_name="formula",
+            )
+        absent = [c for c in dict.fromkeys(named) if c not in data.columns]
+        if absent:
+            return _failed(
+                f"columns missing from DataFrame: {absent}",
+                missing=absent,
+            )
+        return _passed(n_columns=len(dict.fromkeys(named)))
     # Lightweight Wilkinson parse — pull bare-word identifiers out of
     # the formula and check each is a column. Doesn't need to be
     # perfect; patsy will give the precise error if we miss something.
@@ -439,6 +466,13 @@ def _check_formula_columns(data: pd.DataFrame, kwargs: Dict[str, Any]) -> CheckR
         "exp",
         "sqrt",
         "abs",
+        # fixest syntax (sp.feols): i(year, ref=2000), stepwise sw()/csw()
+        "i",
+        "ref",
+        "sw",
+        "sw0",
+        "csw",
+        "csw0",
     }
     missing = [t for t in tokens if t not in data.columns]
     if missing:
@@ -475,32 +509,71 @@ _STOCK_YOGO_F_CRIT_10PCT = 16.38  # 1 endog, 1 IV
 _STAIGER_STOCK_F_RULE = 10.0  # rule of thumb
 
 
+def _as_names(v: Any) -> List[str]:
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, (list, tuple)):
+        return [c for c in v if isinstance(c, str)]
+    return []
+
+
+def _iv_parts(
+    kwargs: Dict[str, Any],
+) -> "Tuple[Optional[List[str]], List[str], List[str]]":
+    """(endogenous, instruments, exogenous) from a formula or named parts.
+
+    A Wilkinson IV formula wins. Without one, the model can be named by
+    its parts, as the MCP ``preflight`` tool advertises: ``treatment`` /
+    ``treat`` / ``endog`` for the endogenous regressor(s), ``instrument``
+    / ``instruments`` for the excluded instruments, ``covariates`` /
+    ``exog`` for the included exogenous regressors. Before this, a call
+    by named parts skipped the first-stage check and passed a dead
+    instrument. ``endogenous`` is ``None`` when neither form is present.
+    """
+    formula = kwargs.get("formula") or kwargs.get("fml")
+    if isinstance(formula, str) and "~" in formula:
+        # Lazy import: parse_formula triggers a regression-module import
+        # that we want to defer until preflight is actually run on an IV.
+        from ..core.utils import parse_formula
+
+        parsed = parse_formula(formula)
+        return (
+            list(parsed.get("endogenous", []) or []),
+            list(parsed.get("instruments", []) or []),
+            list(parsed.get("exogenous", []) or []),
+        )
+    endog: List[str] = []
+    for key in ("treatment", "treat", "endog"):
+        endog.extend(_as_names(kwargs.get(key)))
+    instruments: List[str] = []
+    for key in ("instrument", "instruments", "z"):
+        instruments.extend(_as_names(kwargs.get(key)))
+    if not endog and not instruments:
+        return None, [], []
+    exog: List[str] = []
+    for key in ("covariates", "exog"):
+        exog.extend(_as_names(kwargs.get(key)))
+    dedupe = lambda xs: list(dict.fromkeys(xs))  # noqa: E731
+    return dedupe(endog), dedupe(instruments), dedupe(exog)
+
+
 def _check_iv_first_stage_strength(
     data: pd.DataFrame, kwargs: Dict[str, Any]
 ) -> CheckResult:
     """First-stage F gate for IV preflight.
 
-    Parses the Wilkinson IV formula, runs the first-stage OLS for each
+    Reads the IV from a Wilkinson formula or from named parts (see
+    :func:`_iv_parts`), runs the first-stage OLS for each
     endogenous variable, and reports whether the partial F-statistic
     of the instruments clears the Staiger-Stock rule of thumb (F=10)
     and the Stock-Yogo 10% max-size critical value (F=16.38 for the
-    one-instrument case).  Falls back to a passed verdict if the
-    formula does not match an IV pattern (the universal column check
+    one-instrument case).  Falls back to a passed verdict if neither
+    a formula nor named parts describe an IV (the universal column check
     will catch malformed formulas separately).
     """
-    formula = kwargs.get("formula")
-    if not isinstance(formula, str) or "~" not in formula:
-        return _passed(skipped="formula missing or non-string")
-    # Lazy import: parse_formula triggers a regression-module import
-    # that we want to defer until preflight is actually run on an IV.
-    try:
-        from ..core.utils import parse_formula
-    except Exception:
-        return _passed(skipped="parse_formula unavailable")
-    parsed = parse_formula(formula)
-    endog = parsed.get("endogenous", []) or []
-    instruments = parsed.get("instruments", []) or []
-    exog = parsed.get("exogenous", []) or []
+    endog, instruments, exog = _iv_parts(kwargs)
+    if endog is None:
+        return _passed(skipped="no IV formula and no named treatment + instrument")
     if not endog or not instruments:
         # Not an IV formula — the formula_columns check + sp.ivreg
         # will diagnose this; preflight stays silent.
@@ -615,10 +688,122 @@ def _check_iv_first_stage_strength(
 # ====================================================================== #
 
 
+_SENTINEL_MAGNITUDES = frozenset(
+    {9.0, 99.0, 999.0, 9999.0, 99999.0, 8.0, 88.0, 888.0, 8888.0, 7.0, 77.0, 777.0}
+)
+
+
+def _check_sentinel_codes(data: pd.DataFrame, kwargs: Dict[str, Any]) -> CheckResult:
+    """Numeric missing-value codes (-99, 999, ...) left in the data.
+
+    A value counts when it has a code-like magnitude, repeats, and sits
+    apart from every other value of the column by more than three
+    interquartile ranges: a real 99 inside a 0-100 scale is not flagged.
+    """
+    import numpy as np
+
+    found: Dict[str, Dict[str, Any]] = {}
+    n = len(data)
+    floor = max(5, int(0.002 * n))
+    for col in data.columns:
+        ser = data[col]
+        if not pd.api.types.is_numeric_dtype(ser) or pd.api.types.is_bool_dtype(ser):
+            continue
+        vals = ser.dropna().to_numpy(dtype=float)
+        if vals.size < 30:
+            continue
+        uniq, counts = np.unique(vals, return_counts=True)
+        if uniq.size < 4:
+            continue
+        for v, c in zip(uniq, counts):
+            if abs(v) not in _SENTINEL_MAGNITUDES or c < floor:
+                continue
+            rest = vals[vals != v]
+            q1, q3 = np.percentile(rest, [25, 75])
+            iqr = q3 - q1
+            if iqr <= 0:
+                continue
+            gap = (rest.min() - v) if v < rest.min() else (v - rest.max())
+            if gap > 3 * iqr:
+                found[str(col)] = {"value": float(v), "n_rows": int(c)}
+    if found:
+        desc = ", ".join(
+            f"{c} == {d['value']:g} ({d['n_rows']} rows)" for c, d in found.items()
+        )
+        return _warning(
+            f"possible missing-value codes left as numbers: {desc}. Recode "
+            "them to missing before estimating.",
+            columns=found,
+        )
+    return _passed()
+
+
+def _check_duplicate_rows(data: pd.DataFrame, kwargs: Dict[str, Any]) -> CheckResult:
+    """Exact duplicate rows in data that has a continuous column.
+
+    Two rows agreeing on a continuous measurement to the last digit are a
+    repeated record, not two observations; all-categorical data can repeat
+    legitimately and is not flagged.
+    """
+    n = len(data)
+    if n < 2:
+        return _passed()
+    continuous = [
+        c
+        for c in data.columns
+        if pd.api.types.is_float_dtype(data[c]) and data[c].nunique() > 0.5 * n
+    ]
+    if not continuous:
+        return _passed()
+    dup = int(data.duplicated(keep="first").sum())
+    if dup:
+        return _warning(
+            f"{dup} exact duplicate row(s) ({dup / n:.1%} of the data): "
+            "repeated records overstate the sample and bias the estimate "
+            "when duplication differs by group. Drop them "
+            "(data.drop_duplicates()) unless they are real observations.",
+            n_duplicates=dup,
+            share=dup / n,
+        )
+    return _passed()
+
+
+def data_hygiene_warnings(data: pd.DataFrame) -> List[Dict[str, Any]]:
+    """The data-level warnings of :func:`preflight`, without a method.
+
+    Missing-value codes left as numbers and exact duplicate records, each
+    as ``{"check", "message", "evidence"}``. Empty for clean data.
+    """
+    out: List[Dict[str, Any]] = []
+    if not isinstance(data, pd.DataFrame) or data.empty:
+        return out
+    for chk in _HYGIENE:
+        name = chk.name
+        status, message, evidence = chk.fn(data, {})
+        if status != "passed":
+            out.append({"check": name, "message": message, "evidence": evidence})
+    return out
+
+
 _UNIVERSAL: Tuple[_Check, ...] = (
     _Check("data_is_dataframe", "Is `data` a pandas DataFrame?", _check_dataframe),
     _Check(
         "data_non_empty", "Does the DataFrame have at least one row?", _check_non_empty
+    ),
+)
+
+# Data-level checks, reported under ``data_warnings`` so the position of a
+# method's own checks in ``checks`` does not move.
+_HYGIENE: Tuple[_Check, ...] = (
+    _Check(
+        "sentinel_codes",
+        "Are numeric missing-value codes (-99, 999, ...) left in the data?",
+        _check_sentinel_codes,
+    ),
+    _Check(
+        "duplicate_rows",
+        "Are there exact duplicate records?",
+        _check_duplicate_rows,
     ),
 )
 
@@ -759,6 +944,61 @@ _IV_CHECKS: Tuple[_Check, ...] = _UNIVERSAL + (
 )
 
 
+#: Share of the sample with a fitted propensity outside [0.02, 0.98] above
+#: which missing overlap is a failed check rather than a warning: more
+#: than half of the units have no comparable unit in the other arm.
+_OVERLAP_FAIL_SHARE = 0.5
+
+
+def _check_overlap(data: pd.DataFrame, kwargs: Dict[str, Any]) -> CheckResult:
+    """Common support of a binary treatment given the covariates.
+
+    Reuses the quick logistic propensity fit of ``sp.check_identification``.
+    Before this check a matching preflight returned PASS on data where the
+    treatment was a deterministic function of a covariate.
+    """
+    treat = _resolve_arg(kwargs, "treat")
+    covs = kwargs.get("covariates") or []
+    if (
+        treat is None
+        or treat not in data.columns
+        or not isinstance(covs, (list, tuple))
+        or not covs
+    ):
+        return _passed("not checked: needs a treatment column and covariates")
+    levels = set(data[treat].dropna().unique())
+    if not levels <= {0, 1, 0.0, 1.0, True, False} or len(levels) < 2:
+        return _passed("not checked: treatment is not binary 0/1")
+    from .identification import DiagnosticFinding
+    from .identification import _check_overlap as _overlap_findings
+
+    findings: List[DiagnosticFinding] = []
+    _overlap_findings(data, treat, list(covs), findings)
+    flagged = [f for f in findings if f.severity in ("warning", "blocker")]
+    if not flagged:
+        skipped = [f for f in findings if f.severity == "info"]
+        return _passed(skipped[0].message if skipped else "OK")
+    evidence: Dict[str, Any] = {}
+    for f in flagged:
+        evidence.update(f.evidence or {})
+    share = float(evidence.get("frac_extreme_ps", 0.0))
+    message = " ".join(f.message for f in flagged) + (
+        " Restrict the sample to the region of common support, or use "
+        "sp.overlap_weights; sp.check_identification gives the detail."
+    )
+    separated = any(f.severity == "blocker" for f in flagged)
+    if separated and share >= _OVERLAP_FAIL_SHARE:
+        return _failed(message, **evidence)
+    return _warning(message, **evidence)
+
+
+_OVERLAP_CHECK = _Check(
+    "propensity_overlap",
+    "Do treated and control units share common support on the covariates?",
+    _check_overlap,
+)
+
+
 _MATCHING_CHECKS: Tuple[_Check, ...] = _UNIVERSAL + (
     _Check(
         "y_column_exists",
@@ -778,12 +1018,151 @@ _MATCHING_CHECKS: Tuple[_Check, ...] = _UNIVERSAL + (
         "Are all covariate columns present in the DataFrame?",
         _check_covariates_exist,
     ),
+    _OVERLAP_CHECK,
     _Check(
         "min_n_for_matching",
         "Is n above the typical minimum for matching (50)?",
         _make_check_min_n(50),
     ),
 )
+
+
+def _check_synth_panel(data: pd.DataFrame, kwargs: Dict[str, Any]) -> CheckResult:
+    """Unit / time columns exist, the treated unit is one of the units and
+    it has at least two pre-treatment periods to fit donor weights on."""
+    unit = kwargs.get("unit")
+    time = _resolve_arg(kwargs, "time")
+    for name, col in (("unit", unit), ("time", time)):
+        if col is None:
+            return _failed(f"required argument {name!r} not provided.", arg_name=name)
+        if col not in data.columns:
+            return _failed(
+                f"column {col!r} (passed as {name}) not found in DataFrame.",
+                arg_name=name,
+                column=col,
+                available=list(data.columns)[:20],
+            )
+    treated = kwargs.get("treated_unit", kwargs.get("treat_unit"))
+    when = kwargs.get("treatment_time", kwargs.get("treat_time"))
+    n_units = int(data[unit].nunique())
+    evidence: Dict[str, Any] = {"n_units": n_units}
+    if treated is None or when is None:
+        if kwargs.get("treat") or kwargs.get("treatment"):
+            return _passed(**evidence)  # block / staggered design via a column
+        return _failed(
+            "the treated unit and the first treated period are both needed "
+            "(treated_unit= / treatment_time=, or treat_unit= / treat_time=).",
+            **evidence,
+        )
+    if treated not in set(data[unit].unique()):
+        return _failed(
+            f"treated unit {treated!r} is not a value of {unit!r}.",
+            treated_unit=treated,
+            **evidence,
+        )
+    periods = data.loc[data[unit] == treated, time]
+    try:
+        n_pre = int((periods < when).sum())
+        n_post = int((periods >= when).sum())
+    except TypeError:
+        return _failed(
+            f"the treatment time {when!r} cannot be compared with column "
+            f"{time!r} (dtype {data[time].dtype}).",
+            **evidence,
+        )
+    evidence.update(n_pre_periods=n_pre, n_post_periods=n_post)
+    if n_pre < 2 or n_post < 1:
+        return _failed(
+            f"the treated unit has {n_pre} pre-treatment and {n_post} "
+            "post-treatment period(s); donor weights need at least 2 "
+            "pre-periods and the effect at least 1 post-period.",
+            **evidence,
+        )
+    if n_units < 3:
+        return _failed("fewer than two donor units.", **evidence)
+    if n_pre < 5:
+        return _warning(
+            f"only {n_pre} pre-treatment periods: the pre-period fit says "
+            "little about the counterfactual.",
+            **evidence,
+        )
+    return _passed(**evidence)
+
+
+_SYNTH_CHECKS: Tuple[_Check, ...] = _UNIVERSAL + (
+    _Check(
+        "y_column_exists",
+        "Outcome column exists?",
+        lambda d, k: _column_exists(d, k, "y"),
+    ),
+    _Check(
+        "treated_unit_and_periods",
+        "Is the treated unit in the panel, with pre- and post-treatment "
+        "periods and a donor pool?",
+        _check_synth_panel,
+    ),
+)
+
+_DML_CHECKS: Tuple[_Check, ...] = _UNIVERSAL + (
+    _Check(
+        "y_column_exists",
+        "Outcome column exists?",
+        lambda d, k: _column_exists(d, k, "y"),
+    ),
+    _Check(
+        "treat_column_exists",
+        "Treatment column exists?",
+        lambda d, k: _column_exists(d, k, "treat"),
+    ),
+    _Check(
+        "covariates_exist",
+        "Are all covariate columns present in the DataFrame?",
+        _check_covariates_exist,
+    ),
+    _OVERLAP_CHECK,
+    _Check(
+        "min_n_for_dml",
+        "Is n above the typical minimum for cross-fitted ML nuisances (200)?",
+        _make_check_min_n(200),
+    ),
+)
+
+_FE_REGRESSION_CHECKS: Tuple[_Check, ...] = _UNIVERSAL + (
+    _Check(
+        "formula_columns_exist",
+        "Are all formula identifiers present as columns?",
+        _check_formula_columns,
+    ),
+    _Check(
+        "min_n_for_regression",
+        "Is n above the typical minimum for OLS (30)?",
+        _make_check_min_n(30),
+    ),
+)
+
+
+def _check_method_known(method: str) -> _Check:
+    """The one check an unknown method gets beyond the universal ones.
+
+    A PASS built from "the data is a non-empty DataFrame" read as a design
+    check that had been made; the verdict is WARN and says what was not
+    checked.
+    """
+    known = ", ".join(sorted(_METHOD_TABLES))
+
+    def _fn(_data: pd.DataFrame, _kwargs: Dict[str, Any]) -> CheckResult:
+        return _warning(
+            f"no method-specific checks exist for {method!r}: only the "
+            "dataset itself was checked, not the design. Methods with "
+            f"checks: {known}.",
+            method=method,
+        )
+
+    return _Check(
+        "method_specific_checks",
+        "Does preflight have design checks for this method?",
+        _fn,
+    )
 
 
 # Method aliases mapped to their check tables.
@@ -804,6 +1183,12 @@ _METHOD_TABLES: Dict[str, Tuple[_Check, ...]] = {
     "match": _MATCHING_CHECKS,
     "psmatch": _MATCHING_CHECKS,
     "sbw": _MATCHING_CHECKS,
+    "dml": _DML_CHECKS,
+    "synth": _SYNTH_CHECKS,
+    "sdid": _SYNTH_CHECKS,
+    "feols": _FE_REGRESSION_CHECKS,
+    "hdfe_ols": _FE_REGRESSION_CHECKS,
+    "panel": _FE_REGRESSION_CHECKS,
 }
 
 
@@ -850,8 +1235,8 @@ def preflight(data: pd.DataFrame, method: str, **kwargs: Any) -> Dict[str, Any]:
           ``failed``
         - ``n_obs`` (int) — sample size
         - ``known_method`` (bool) — whether the method has a
-          dedicated check table (``False`` falls back to the universal
-          checks only)
+          dedicated check table (``False`` runs the universal checks
+          only and the verdict is ``"WARN"``: the design was not checked)
 
     Examples
     --------
@@ -877,7 +1262,7 @@ def preflight(data: pd.DataFrame, method: str, **kwargs: Any) -> Dict[str, Any]:
     table = _METHOD_TABLES.get(method_key)
     known = table is not None
     if table is None:
-        table = _UNIVERSAL
+        table = _UNIVERSAL + (_check_method_known(method_key),)
 
     # n_obs reported even when the data is not a DataFrame.
     n_obs = len(data) if isinstance(data, pd.DataFrame) else 0
@@ -913,9 +1298,11 @@ def preflight(data: pd.DataFrame, method: str, **kwargs: Any) -> Dict[str, Any]:
             }
         )
 
+    hygiene = data_hygiene_warnings(data) if isinstance(data, pd.DataFrame) else []
+
     if n_failed > 0:
         verdict = "FAIL"
-    elif n_warning > 0:
+    elif n_warning > 0 or hygiene:
         verdict = "WARN"
     else:
         verdict = "PASS"
@@ -923,6 +1310,7 @@ def preflight(data: pd.DataFrame, method: str, **kwargs: Any) -> Dict[str, Any]:
     return {
         "method": method_key,
         "verdict": verdict,
+        "data_warnings": hygiene,
         "checks": results,
         "summary": {
             "passed": n_passed,

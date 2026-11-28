@@ -858,6 +858,14 @@ class Absorber:
         """
         bad = [j for j, ok in enumerate(flags) if not ok]
         if bad:
+            # The iterations stop on step size, not on the distance to the
+            # projection: on a graph slow enough to leave one column
+            # unconverged, a column that "converged" can still be off by
+            # an error in the fixed-effect space. The slope is immune (x is
+            # residualised exactly) but the residual variance is not: the
+            # pure-Python path gave a weighted SE 7e-5 off the dummy
+            # regression. Finish every column with the direct solve.
+            bad = list(range(x.shape[1]))
             from ..fast._fe_direct import residualise
 
             n = x.shape[0]
@@ -1088,7 +1096,7 @@ def absorb_ols(
     return_absorber: bool = False,
     solver: str = "map",
     slopes: Optional[Sequence[SlopeSpec]] = None,
-    cluster_df: str = "per_term",
+    cluster_df: Optional[str] = None,
     collinear_tol: Optional[float] = None,
     absorb_dof: str = "reghdfe",
 ) -> dict:
@@ -1129,14 +1137,19 @@ def absorb_ols(
         every absorbed level, which is the dummy-variable regression and
         Stata's ``areg``. The two agree without clustering and whenever no
         effect is nested in a cluster.
-    cluster_df : {"per_term", "min"}, default "per_term"
+    cluster_df : {"per_term", "min"}, optional
         Small-sample factor of the multi-way (inclusion-exclusion) cluster
         variance.  ``"per_term"`` scales each term by its own
         ``G_S/(G_S − 1)`` (R ``sandwich::vcovCL``, :func:`multiway_cluster_vcov`);
         ``"min"`` scales every term by ``G_min/(G_min − 1)`` with ``G_min`` the
         smallest one-way cluster count -- Stata ``reghdfe``'s convention (and
         ``fixest``'s ``cluster.df = "min"``).  Identical for one-way
-        clustering.
+        clustering.  ``None`` (the default) is ``"min"``, as in
+        ``sp.hdfe_ols``.
+
+        .. versionchanged:: 1.42.0
+            The default was ``"per_term"`` (with a ``FutureWarning`` for
+            multi-way clustering in 1.41).
 
     Returns
     -------
@@ -1180,9 +1193,14 @@ def absorb_ols(
     n, p = X.shape
     if y.shape[0] != n:
         raise ValueError("y and X length mismatch.")  # pragma: no cover
+    if cluster_df is None:
+        # 1.42: reghdfe / fixest (and sp.hdfe_ols since 1.41); identical to
+        # 'per_term' for one-way clustering
+        cluster_df = "min"
     if cluster_df not in ("per_term", "min"):
         raise MethodIncompatibility(
-            f"cluster_df must be 'per_term' or 'min'; got {cluster_df!r}."
+            f"cluster_df must be 'per_term' or 'min'; got {cluster_df!r}.",
+            recovery_hint="Pass cluster_df='per_term' or cluster_df='min'.",
         )
 
     ab = Absorber(
@@ -1195,8 +1213,10 @@ def absorb_ols(
         slopes=slopes,
         n_obs=n,
     )
-    yw = ab.demean(y)
-    Xw = ab.demean(X)
+    # One call, so that when the direct solve has to finish any column it
+    # finishes y and X alike (see Absorber._finish_unconverged).
+    yX = ab.demean(np.column_stack([y, X]))
+    yw, Xw = np.ascontiguousarray(yX[:, 0]), np.ascontiguousarray(yX[:, 1:])
     w = ab.weights
 
     # Regressors collinear with the FEs or with each other are omitted, as
@@ -1499,15 +1519,22 @@ def _codes_nested_in_cluster(
     cluster_codes: np.ndarray,
     n_fe: int,
 ) -> bool:
-    """True when every FE level maps to exactly one cluster level."""
-    first_cluster = np.full(int(n_fe), -1, dtype=np.int64)
-    for fe_code, cluster_code in zip(fe_codes, cluster_codes):
-        previous = first_cluster[fe_code]
-        if previous < 0:
-            first_cluster[fe_code] = cluster_code
-        elif previous != cluster_code:
-            return False
-    return True
+    """True when every FE level maps to exactly one cluster level.
+
+    Vectorised: record one cluster per FE level (any of its rows), then
+    check every row against its level's record. A level that spans two
+    clusters fails the check whichever row was recorded. (Until 1.41 this
+    was a Python loop over the rows, which on a nested design -- where it
+    cannot stop early -- took ~1.2 s per million rows: 25 s of a 20M-row
+    ``ivreghdfe``-style fit.)
+    """
+    fe_codes = np.asarray(fe_codes)
+    cluster_codes = np.asarray(cluster_codes)
+    if fe_codes.size == 0:
+        return True
+    level_cluster = np.full(int(n_fe), -1, dtype=np.int64)
+    level_cluster[fe_codes] = cluster_codes
+    return bool(np.array_equal(level_cluster[fe_codes], cluster_codes))
 
 
 def _cluster_effective_fe_dof(

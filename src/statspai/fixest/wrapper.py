@@ -20,10 +20,15 @@ import numpy as np
 import pandas as pd
 
 from .._aliases import accepts_aliases
+from .._input_validation import MissingPolicy, checks_input
 from ..core._call_record import records_call
 from ..core._design_guardrails import check_design as _check_design
 from ..core._vcov_spec import markout_clusters, stata_vce_to_fixest
-from ..core._vcov_spellings import backend_rejection, normalises_fixest_vcov
+from ..core._vcov_spellings import (
+    backend_rejection,
+    is_backend_vcov_rejection,
+    normalises_fixest_vcov,
+)
 from ..core.results import EconometricResults
 from ..core.utils import (
     _widen_narrow_integers,
@@ -32,6 +37,7 @@ from ..core.utils import (
 )
 from ..exceptions import ColumnNotFound, MethodIncompatibility, NumericalInstability
 from ..output._lineage import records_provenance
+from ._input_checks import check_fixest_input, translate_backend_failure
 from .adapter import _multi_fit_to_results, _pyfixest_to_econometric_results
 
 #: vcov sentinels (case-insensitive) that select the wild cluster bootstrap.
@@ -78,9 +84,20 @@ def _float_generated_fixest(data: Any, fml: Any) -> Any:
     if not isinstance(fml, str) or not isinstance(data, pd.DataFrame):
         return data
     from ..core._formula_dtypes import (
+        coerce_formula_value_columns,
         float_generated_code_columns,
-        formula_factor_codes,
     )
+
+    codes = _fixest_codes(fml)
+    # Decimal / Python-int object columns are numbers (pyfixest made them
+    # factors), and int64 beyond 2**53 is flagged before float64 rounds it
+    data = coerce_formula_value_columns(data, codes, stacklevel=5)
+    return float_generated_code_columns(data, codes)
+
+
+def _fixest_codes(fml: str) -> List[str]:
+    """Factor codes of the ``~`` parts of a fixest formula (patsy grammar)."""
+    from ..core._formula_dtypes import formula_factor_codes
 
     codes: List[str] = []
     for part in _split_top_level(fml, "|"):
@@ -92,7 +109,7 @@ def _float_generated_fixest(data: Any, fml: Any) -> Any:
                 codes.extend(a.strip() for a in _split_top_level(inner.group(1), ","))
             else:
                 codes.append(code)
-    return float_generated_code_columns(data, codes)
+    return codes
 
 
 def _require_frame_columns(
@@ -119,6 +136,37 @@ def _name_lookup_errors() -> Tuple[Type[BaseException], ...]:
     except ImportError:  # pragma: no cover - formulaic ships with pyfixest
         return (LookupError, ValueError)
     return (LookupError, ValueError, FormulaicError)
+
+
+def _formula_syntax_errors() -> Tuple[Type[BaseException], ...]:
+    """pyfixest's own formula-syntax exception (0.70 and later)."""
+    try:
+        from pyfixest.errors import FormulaSyntaxError
+    except ImportError:
+        return ()
+    return (FormulaSyntaxError,)
+
+
+def _formula_rejection(exc: BaseException, entry: str) -> MethodIncompatibility:
+    """A StatsPAI exception for a formula pyfixest refuses to parse.
+
+    pyfixest 0.70 requires every fixed-effect column name to be a Python
+    identifier: ``| `g id``` and ``| Q("g id")``, which 0.60 accepted, are
+    refused.
+    """
+    text = str(exc).rstrip(".")
+    about_fe = "fixed-effect" in text.lower() or "fixed effect" in text.lower()
+    return MethodIncompatibility(
+        f"{entry}: pyfixest rejected the formula ({text}).",
+        recovery_hint=(
+            "Rename the fixed-effect column to a Python identifier, e.g. "
+            "data.rename(columns={'g id': 'g_id'}); pyfixest 0.70 and later "
+            "take no other fixed-effect names."
+            if about_fe
+            else "Check the formula syntax; the backend message is above."
+        ),
+        diagnostics={"backend_message": text},
+    )
 
 
 def _raise_if_names_missing(
@@ -206,6 +254,15 @@ def _translate_varying_slopes(fml: str) -> Tuple[str, bool]:
     Stata ``reghdfe absorb(i.f#c.z)`` does not, so a constant FE is added.
     """
     parts = fml.split("|")
+    if len(parts) < 2:
+        raise MethodIncompatibility(
+            "feols(backend='native') cannot fit this formula: the native "
+            "engine reads plain columns, a:b / a*b products, i() and C() "
+            f"terms, and it found none of the others' fixed effects in {fml!r}.",
+            recovery_hint="Use backend='auto' (the default), which hands "
+            "the formula to pyfixest, or build the transformed column first.",
+            diagnostics={"formula": fml},
+        )
     fe_terms = [t.strip() for t in parts[1].split("+") if t.strip()]
     out: List[str] = []
     has_intercept_fe = False
@@ -288,6 +345,7 @@ def _native_feols(
             fixef_rm=fixef_rm,
             lean=lean,
             extra=extra,
+            strict=strict,
         )
     p = _native.plan(
         fml,
@@ -328,6 +386,88 @@ def _native_feols(
     return out
 
 
+def _native_feols_coef_only(
+    fml: str,
+    data: pd.DataFrame,
+    *,
+    vcov: Any,
+    cluster: Optional[str],
+    weights: Optional[str],
+    ssc: Any,
+    fixef_rm: str,
+    lean: bool,
+    backend: str,
+    conley: Tuple[Any, Any, Any],
+    extra: Dict[str, Any],
+) -> EconometricResults:
+    """``sp.feols(coef_only=True)``: the native OLS fit with no variance."""
+    from . import _native
+
+    asked = []
+    if vcov is not None and not (isinstance(vcov, str) and vcov.lower() == "iid"):
+        asked.append(f"vcov={vcov!r}")
+    for name, value in (("cluster", cluster), ("ssc", ssc)):
+        if value is not None:
+            asked.append(f"{name}={value!r}")
+    if any(v is not None for v in conley):
+        asked.append("conley_lat= / conley_lon= / conley_cutoff=")
+    if backend == "pyfixest":
+        asked.append("backend='pyfixest'")
+    if _native.expand_multiple(fml) is not None:
+        asked.append("multiple estimation syntax")
+    if _has_varying_slopes(fml):
+        asked.append("varying slopes")
+    if asked:
+        raise MethodIncompatibility(
+            "feols(coef_only=True) returns the native OLS coefficients "
+            "without a variance, so it cannot be combined with "
+            + ", ".join(asked)
+            + ".",
+            recovery_hint=(
+                "Drop those options (one model, vcov='iid' or unset), or drop "
+                "coef_only=True when the design leaves residual degrees of "
+                "freedom."
+            ),
+            diagnostics={"conflicting_options": asked},
+        )
+    p = _native.plan(
+        fml,
+        data,
+        vcov="iid",
+        cluster=None,
+        weights=weights,
+        ssc=None,
+        fixef_rm=fixef_rm,
+        extra=extra,
+        multiway_ok=False,
+        iv_ok=False,
+    )
+    if not isinstance(p, _native.Plan):
+        raise MethodIncompatibility(
+            f"feols(coef_only=True) runs on the native engine, which cannot "
+            f"fit this call: {p}.",
+            recovery_hint=(
+                "Simplify the formula to OLS terms the native engine reads, "
+                "or drop coef_only=True."
+            ),
+            diagnostics={"native_refusal": str(p)},
+        )
+    out = _native.fit_feols(p, fml, lean=lean, coef_only=True)
+    _note_weights(out, p.data, "iid", weights)
+    _check_design(
+        out,
+        data,
+        formula=fml,
+        entry="sp.feols",
+        fe=p.fe,
+        cluster=None,
+        vcov="iid",
+        weights=weights,
+        count_specification=False,
+    )
+    return out
+
+
 def _native_feols_multi(
     models: List[str],
     data: pd.DataFrame,
@@ -339,6 +479,7 @@ def _native_feols_multi(
     fixef_rm: str,
     lean: bool,
     extra: Dict[str, Any],
+    strict: bool = False,
 ) -> Optional[List[EconometricResults]]:
     """A multiple-estimation ``sp.feols`` call on the native engine.
 
@@ -371,7 +512,7 @@ def _native_feols_multi(
         try:
             out.append(_native.fit_feols(p, f, lean=lean))
         except Exception as exc:
-            if not _native.refused(exc) or not _pyfixest_installed():
+            if strict or not _native.refused(exc) or not _pyfixest_installed():
                 raise
             return None
     return out
@@ -805,7 +946,10 @@ def _note_cluster_sizes(result: Any, data: pd.DataFrame, vcov: Any) -> None:
     names = [str(n) for n in getattr(result, "params", pd.Series(dtype=float)).index]
     plain = [n for n in names if n in data.columns]
     if plain:
-        frame = data[plain + [column]].dropna()
+        # The cluster key may itself be a regressor (clustering on a
+        # discrete running variable, on years of schooling): select each
+        # column once, or ``frame[column]`` comes back two-dimensional.
+        frame = data[list(dict.fromkeys(plain + [column]))].dropna()
         try:
             X = frame[plain].to_numpy(dtype=float)
         except (TypeError, ValueError):
@@ -1102,6 +1246,7 @@ def _feols_wild(
         crit = float(_st.t.ppf(0.975, dfi) if dfi else _st.norm.ppf(0.975))
         ci_lo = base.params - crit * base.std_errors
         ci_hi = base.params + crit * base.std_errors
+    boot_extra: Dict[str, Any] = {} if iv is not None else {"confidence_set": True}
     for var in targets:
         out = wild_cluster_boot(
             base,
@@ -1111,9 +1256,13 @@ def _feols_wild(
             n_boot=reps,
             weight_type=weight_type,
             seed=seed,
+            **boot_extra,
         )
         pvals[var] = out["p_boot"]
-        ci_lo[var], ci_hi[var] = out["ci_boot"]
+        # Least squares: the set of null values the bootstrap test does
+        # not reject (what Stata boottest prints), so the interval agrees
+        # with the p-value beside it. 2SLS: the WRE routine's own set.
+        ci_lo[var], ci_hi[var] = out.get("ci_inverted", out["ci_boot"])
         if iv is None:
             se[var] = out["se_cluster"]
         # IV: the fit's CRV1 standard error stands (the bootstrap's own
@@ -1123,6 +1272,19 @@ def _feols_wild(
     base.pvalues = pvals
     base.conf_int_lower = ci_lo
     base.conf_int_upper = ci_hi
+    base.data_info = dict(
+        base.data_info or {},
+        stored_ci={
+            "alpha": 0.05,
+            "method": (
+                "wild cluster bootstrap confidence sets (null values the "
+                "test does not reject, as Stata boottest)"
+                if iv is None
+                else "WRE wild cluster bootstrap confidence sets"
+            ),
+            **({} if iv is None else {"coefficients": [str(v) for v in targets]}),
+        },
+    )
     base.model_info = dict(base.model_info)
     base.model_info["vcov_type"] = (
         f"wild cluster bootstrap (Cameron-Gelbach-Miller 2008, {reps} reps, "
@@ -1749,6 +1911,7 @@ def _note_dropped_singletons(out: _Fit, n_drop: int) -> _Fit:
 
 @records_call("feols")
 @accepts_aliases(vce="vcov")
+@checks_input("feols", outcome=("fml",))
 @records_provenance("sp.feols")
 @normalises_fixest_vcov("feols")
 @markout_clusters
@@ -1771,6 +1934,8 @@ def feols(
     conley_cutoff: Optional[float] = None,
     backend: str = "auto",
     weights_as: Optional[str] = None,
+    missing: MissingPolicy = "drop",
+    coef_only: bool = False,
     **kwargs: Any,
 ) -> Union[EconometricResults, List[EconometricResults]]:
     """
@@ -1879,6 +2044,27 @@ def feols(
         (``sp.hdfe_ols``), and refuses the rest.
     **kwargs
         Additional arguments passed to ``pyfixest.feols()``.
+    missing : {'drop', 'raise'} or dict, default 'drop'
+        Rows with a missing value in a column the call uses (outcome,
+        regressors, weights, cluster). ``'drop'`` deletes them listwise and
+        reports the count; ``'raise'`` refuses the data with a
+        ``DataInsufficient`` that names each column and its count.
+        A dict sets the rule per role, e.g. ``{'response': 'raise',
+        'predictors': 'drop'}``: ``'response'`` is the outcome,
+        ``'predictors'`` every other column the call uses (weights and
+        cluster included), and a role left out is ``'drop'``.
+    coef_only : bool, default False
+        Return the coefficients without estimating a variance. Needed when
+        a full-rank design has exactly as many complete observations as
+        parameters, the fixed effects counted (zero residual degrees of
+        freedom), which otherwise raises ``DataInsufficient``. Standard
+        errors, t statistics, p-values, intervals, the adjusted R-squared
+        family and (at zero residual df) the log likelihood, AIC and BIC
+        are NaN; ``model_info['inference']`` is ``'unavailable'`` with the
+        reason in ``model_info['inference_reason']``. Runs on the native
+        engine for a single OLS model; refuses a variance choice
+        (``vcov=`` other than ``'iid'``, ``cluster=``, ``ssc=``, Conley),
+        IV, multiple estimation and ``backend='pyfixest'``.
 
     Returns
     -------
@@ -1956,6 +2142,7 @@ def feols(
                 conley_lon=conley_lon,
                 conley_cutoff=conley_cutoff,
                 backend=backend,
+                coef_only=coef_only,
                 **kwargs,
             )
     # The native varying-slope parser (sp.hdfe_ols) reads Stata's i.f /
@@ -1988,6 +2175,8 @@ def feols(
                 conley_lat=conley_lat,
                 conley_lon=conley_lon,
                 conley_cutoff=conley_cutoff,
+                backend=backend,
+                coef_only=coef_only,
                 **kwargs,
             )
             fits = res if isinstance(res, list) else [res]
@@ -2003,6 +2192,29 @@ def feols(
         raise MethodIncompatibility(
             f"feols: backend must be 'auto', 'pyfixest' or 'native', got {backend!r}."
         )
+    check_fixest_input(
+        fml,
+        data,
+        entry="sp.feols",
+        weights=weights,
+        cluster=cluster,
+        extra=[conley_lat, conley_lon],
+        coef_only=coef_only,
+    )
+    if coef_only:
+        return _native_feols_coef_only(
+            fml,
+            data,
+            vcov=vcov,
+            cluster=cluster,
+            weights=weights,
+            ssc=ssc,
+            fixef_rm=fixef_rm,
+            lean=lean,
+            backend=backend,
+            conley=(conley_lat, conley_lon, conley_cutoff),
+            extra=kwargs,
+        )
     if backend != "pyfixest" and not _has_varying_slopes(fml):
         native = _native_feols(
             fml,
@@ -2014,7 +2226,7 @@ def feols(
             fixef_rm=fixef_rm,
             lean=lean,
             extra=kwargs,
-            strict=False,
+            strict=backend == "native",
         )
         if native is not None:
             return native
@@ -2133,8 +2345,18 @@ def feols(
             fit = pf.feols(**pf_kwargs)
     except AssertionError as exc:
         raise backend_rejection(exc, pf_kwargs.get("vcov"), entry="sp.feols") from exc
+    except _formula_syntax_errors() as exc:
+        raise _formula_rejection(exc, "sp.feols") from exc
+    except (ZeroDivisionError, np.linalg.LinAlgError) as exc:
+        translate_backend_failure(exc, "sp.feols")
+        raise
     except _name_lookup_errors() as exc:
+        if is_backend_vcov_rejection(exc):
+            raise backend_rejection(
+                exc, pf_kwargs.get("vcov"), entry="sp.feols"
+            ) from exc
         _raise_if_names_missing(pf_kwargs, exc, "sp.feols")
+        translate_backend_failure(exc, "sp.feols")
         raise
 
     # Multiple estimation returns FixestMulti
@@ -2168,7 +2390,9 @@ def _note_iv_diagnostics(fit: Any, out: Any) -> None:
     has already projected the fixed effects out of. They are stored under
     the names ``sp.ivreg`` uses, which is where ``sp.estat`` looks.
     """
-    if not getattr(fit, "_is_iv", False):
+    from ._pyfixest_compat import pf_get
+
+    if not pf_get(fit, "_is_iv", False):
         return
     try:
         names = [str(c) for c in fit._coefnames]
@@ -2178,20 +2402,23 @@ def _note_iv_diagnostics(fit: Any, out: Any) -> None:
         if len(endo) == 1:
             # pyfixest fits the first stage while it estimates an IV model;
             # refitting it here recomputed the same numbers (bit for bit)
-            # at the cost of a second fixed-effects regression.
-            if getattr(fit, "_f_stat_1st_stage", None) is None:
+            # at the cost of a second fixed-effects regression. (0.60 only
+            # fills it in on request; 0.70 always fits it.)
+            f1 = pf_get(fit, "_f_stat_1st_stage")
+            if f1 is None and callable(getattr(fit, "first_stage", None)):
                 fit.first_stage()
-            p1 = getattr(fit, "_p_value_1st_stage", None)
-            first = (float(fit._f_stat_1st_stage), None if p1 is None else float(p1))
+                f1 = pf_get(fit, "_f_stat_1st_stage")
+            p1 = pf_get(fit, "_p_value_1st_stage")
+            first = (float(f1), None if p1 is None else float(p1))
         _iv_diagnostics_core(
             out,
-            Y=np.asarray(fit._Y, dtype=float).ravel(),
-            X=np.asarray(fit._X, dtype=float),
-            Z=np.asarray(fit._Z, dtype=float),
+            Y=np.asarray(pf_get(fit, "_Y"), dtype=float).ravel(),
+            X=np.asarray(pf_get(fit, "_X"), dtype=float),
+            Z=np.asarray(pf_get(fit, "_Z"), dtype=float),
             u=np.asarray(fit._u_hat, dtype=float).ravel(),
             names=names,
             endo=endo,
-            k_total=int(getattr(fit, "_df_k", len(names)) or len(names)),
+            k_total=int(pf_get(fit, "_df_k", len(names)) or len(names)),
             first=first,
         )
     except (
@@ -2276,7 +2503,9 @@ def _adjust_multiway_vcov(fit: Any, vcov: Any) -> int:
     if not isinstance(vcov, dict):
         return 0
     spec = str(next(iter(vcov.values()), ""))
-    V = getattr(fit, "_vcov", None)
+    from ._pyfixest_compat import pf_get, pf_set_vcov
+
+    V = pf_get(fit, "_vcov")
     if "+" not in spec or V is None or not hasattr(fit, "get_inference"):
         return 0
     V = np.asarray(V, dtype=float)
@@ -2286,8 +2515,7 @@ def _adjust_multiway_vcov(fit: Any, vcov: Any) -> int:
 
     fixed, n_negative = psd_adjust(V)
     if n_negative:
-        fit._vcov = fixed
-        fit.get_inference()
+        pf_set_vcov(fit, fixed)
     return n_negative
 
 
@@ -2317,6 +2545,7 @@ def _note_multiway_adjustment(out: Any, vcov: Any, n_negative: int) -> None:
 
 @records_call("fepois")
 @accepts_aliases(vce="vcov")
+@checks_input("fepois", outcome=("fml",))
 @records_provenance("sp.fepois")
 @normalises_fixest_vcov("fepois")
 @markout_clusters
@@ -2339,6 +2568,7 @@ def fepois(
     conley_lon: Optional[str] = None,
     conley_cutoff: Optional[float] = None,
     backend: str = "auto",
+    missing: MissingPolicy = "drop",
     **kwargs: Any,
 ) -> Union[EconometricResults, List[EconometricResults]]:
     """
@@ -2404,6 +2634,15 @@ def fepois(
         the native engine cannot fit.
     **kwargs
         Additional arguments passed to ``pyfixest.fepois()``.
+    missing : {'drop', 'raise'} or dict, default 'drop'
+        Rows with a missing value in a column the call uses (outcome,
+        regressors, weights, cluster). ``'drop'`` deletes them listwise and
+        reports the count; ``'raise'`` refuses the data with a
+        ``DataInsufficient`` that names each column and its count.
+        A dict sets the rule per role, e.g. ``{'response': 'raise',
+        'predictors': 'drop'}``: ``'response'`` is the outcome,
+        ``'predictors'`` every other column the call uses (weights and
+        cluster included), and a role left out is ``'drop'``.
 
     Returns
     -------
@@ -2445,6 +2684,7 @@ def fepois(
         raise MethodIncompatibility(
             f"fepois: backend must be 'auto', 'pyfixest' or 'native', got {backend!r}."
         )
+    check_fixest_input(fml, data, entry="sp.fepois", weights=weights, cluster=cluster)
     if backend != "pyfixest":
         native = _native_fepois(
             fml,
@@ -2568,8 +2808,18 @@ def fepois(
             fit = pf.fepois(**pf_kwargs)
     except AssertionError as exc:
         raise backend_rejection(exc, pf_kwargs.get("vcov"), entry="sp.fepois") from exc
+    except _formula_syntax_errors() as exc:
+        raise _formula_rejection(exc, "sp.fepois") from exc
+    except (ZeroDivisionError, np.linalg.LinAlgError) as exc:
+        translate_backend_failure(exc, "sp.fepois")
+        raise
     except _name_lookup_errors() as exc:
+        if is_backend_vcov_rejection(exc):
+            raise backend_rejection(
+                exc, pf_kwargs.get("vcov"), entry="sp.fepois"
+            ) from exc
         _raise_if_names_missing(pf_kwargs, exc, "sp.fepois")
+        translate_backend_failure(exc, "sp.fepois")
         if not isinstance(exc, ValueError) or "Demeaning failed" not in str(exc):
             raise
         # pyfixest's alternating projections give up on some crossed
@@ -2602,6 +2852,7 @@ def fepois(
 
 @records_call("feglm")
 @accepts_aliases(vce="vcov")
+@checks_input("feglm", outcome=("fml",))
 @records_provenance("sp.feglm")
 @normalises_fixest_vcov("feglm")
 @markout_clusters
@@ -2620,6 +2871,7 @@ def feglm(
     conley_cutoff: Optional[float] = None,
     backend: str = "auto",
     bias_correction: bool = False,
+    missing: MissingPolicy = "drop",
     **kwargs: Any,
 ) -> Union[EconometricResults, List[EconometricResults]]:
     """
@@ -2688,6 +2940,15 @@ def feglm(
         ``fernandezval2016individual``.
     **kwargs
         Additional arguments passed to ``pyfixest.feglm()``.
+    missing : {'drop', 'raise'} or dict, default 'drop'
+        Rows with a missing value in a column the call uses (outcome,
+        regressors, weights, cluster). ``'drop'`` deletes them listwise and
+        reports the count; ``'raise'`` refuses the data with a
+        ``DataInsufficient`` that names each column and its count.
+        A dict sets the rule per role, e.g. ``{'response': 'raise',
+        'predictors': 'drop'}``: ``'response'`` is the outcome,
+        ``'predictors'`` every other column the call uses (weights and
+        cluster included), and a role left out is ``'drop'``.
 
     Returns
     -------
@@ -2723,6 +2984,7 @@ def feglm(
         raise MethodIncompatibility(
             f"feglm: backend must be 'auto', 'pyfixest' or 'native', got {backend!r}."
         )
+    check_fixest_input(fml, data, entry="sp.feglm", cluster=cluster)
     if bias_correction and backend == "pyfixest":
         raise MethodIncompatibility(
             "feglm(bias_correction=True) runs on StatsPAI's engine.",
@@ -2812,8 +3074,18 @@ def feglm(
             fit = pf.feglm(**pf_kwargs)
     except AssertionError as exc:
         raise backend_rejection(exc, pf_kwargs.get("vcov"), entry="sp.feglm") from exc
+    except _formula_syntax_errors() as exc:
+        raise _formula_rejection(exc, "sp.feglm") from exc
+    except (ZeroDivisionError, np.linalg.LinAlgError) as exc:
+        translate_backend_failure(exc, "sp.feglm")
+        raise
     except _name_lookup_errors() as exc:
+        if is_backend_vcov_rejection(exc):
+            raise backend_rejection(
+                exc, pf_kwargs.get("vcov"), entry="sp.feglm"
+            ) from exc
         _raise_if_names_missing(pf_kwargs, exc, "sp.feglm")
+        translate_backend_failure(exc, "sp.feglm")
         raise
 
     if hasattr(fit, "all_fitted_models"):

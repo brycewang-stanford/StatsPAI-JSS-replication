@@ -25,6 +25,7 @@ algorithm to detect community structures in large-scale networks."
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -32,6 +33,7 @@ import numpy as np
 import pandas as pd
 
 from .._result_serialize import ResultProtocolMixin
+from ..exceptions import AssumptionWarning
 from ._core import as_graph
 
 __all__ = [
@@ -64,7 +66,13 @@ def modularity(graph: Any, membership: Any, resolution: float = 1.0) -> float:
     ``Q = (1/2m) sum_ij (A_ij - gamma k_i k_j / 2m) delta(c_i, c_j)`` with
     weighted degrees ``k`` and total edge weight ``m``.  ``Q`` rises as ties
     concentrate within communities relative to a degree-preserving null
-    model; ``resolution`` (``gamma``) tunes community size.
+    model; ``resolution`` (``gamma``) tunes community size. On a directed
+    graph it is the Leicht-Newman form ``Q = (1/m) sum_ij (A_ij - gamma
+    k_i^out k_j^in / m) delta(c_i, c_j)`` with ``m`` the total arc weight,
+    as ``igraph::modularity(directed = TRUE)``.
+
+    .. versionchanged:: 1.42
+       Directed graphs used the out-degree at both ends of the null model.
 
     Parameters
     ----------
@@ -98,12 +106,16 @@ def modularity(graph: Any, membership: Any, resolution: float = 1.0) -> float:
     if m2 <= 0:
         return 0.0
     k = A.sum(axis=1)
+    k_in = A.sum(axis=0) if g.is_directed else k
     Q = 0.0
     for com in np.unique(c):
         idx = np.flatnonzero(c == com)
         a_in = A[np.ix_(idx, idx)].sum()
         k_tot = k[idx].sum()
-        Q += a_in / m2 - resolution * (k_tot / m2) ** 2
+        if g.is_directed:
+            Q += a_in / m2 - resolution * k_tot * k_in[idx].sum() / m2**2
+        else:
+            Q += a_in / m2 - resolution * (k_tot / m2) ** 2
     return float(Q)
 
 
@@ -391,6 +403,19 @@ def community_detection(
     """
     g = as_graph(graph)
     A = g.adjacency_matrix() if g.is_weighted else g.binary()
+    if g.is_directed and not np.allclose(A, A.T):
+        # The three algorithms are defined for undirected graphs; igraph
+        # refuses a directed graph for Louvain and greedy.
+        warnings.warn(
+            "community_detection runs undirected algorithms; on this "
+            "directed graph the asymmetric adjacency is used as given, so "
+            "the partition depends on edge direction in no documented way. "
+            "Symmetrise the graph first (for example A + A.T) for a "
+            "well-defined result. The reported modularity is the directed "
+            "(Leicht-Newman) value of the partition found.",
+            AssumptionWarning,
+            stacklevel=2,
+        )
     method = method.lower()
     if method == "louvain":
         rng = np.random.default_rng(seed) if seed is not None else None

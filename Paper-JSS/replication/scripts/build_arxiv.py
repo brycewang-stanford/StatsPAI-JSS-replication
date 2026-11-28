@@ -66,8 +66,13 @@ ARXIV_ABSTRACT_MAX = 1920
 #: abstract exceeds the cap. The typeset abstract in the preprint is the
 #: JSS one, unchanged. Each edit must match exactly once.
 FORM_ABSTRACT_EDITS = (
-    (", and none call the reference they are compared against)",
-     ", none call their reference)"),
+    ("Its mature result classes", "Its result classes"),
+    ("to users and to language-model agents.", "to users and agents."),
+    ("a question that a test suite does not answer for the user:",
+     "a question that a test suite does not answer:"),
+    ("A limited-information maximum likelihood fit with HC3 errors, for "
+     "example, is reported as covered for the coefficient and not covered "
+     "for its standard error. ", ""),
 )
 SOURCE_DATE_EPOCH = int(os.environ.get("SOURCE_DATE_EPOCH", "1780185600"))
 

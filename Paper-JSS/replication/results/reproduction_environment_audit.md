@@ -24,14 +24,14 @@ Stata verifier missing-runtime returns skip: True
 R lockfile present: True
 R environment note present: True
 R reproducibility report present: True
-R reproduced modules: 89/89
+R reproduced modules: 91/91
 R non-reproduced rows: 0
 Stata environment note present: True
 Stata reproducibility report present: True
-Stata reproduced modules: 85/85
+Stata reproduced modules: 87/87
 Stata non-reproduced rows: 0
-Stochastic reproduction files checked: 16
-Seeded stochastic reproduction files: 16
+Stochastic reproduction files checked: 17
+Seeded stochastic reproduction files: 17
 Unseeded stochastic reproduction files: 0
 
 Failures: none

@@ -233,17 +233,50 @@ def test_a_weighted_regress_is_its_own_cell(card):
     assert weighted["outputs"]["se"]["status"] == "not_covered"
 
 
-def test_default_learner_dml_is_stochastic_only_and_the_linear_row_is_a_near_miss(card):
+def test_default_learner_dml_has_a_coverage_row_only(card):
+    # Since 1.45 the PLR default is short stacking. Its evidence is one
+    # coverage row; no reference pins the estimate, so the linear-learner
+    # parity module stays a near miss.
     fit = _quiet(sp.dml, card, y="lwage", d="educ", X=["exper", "black"], model="plr")
     scope = sp.validation_scope(fit)
-    assert scope["configuration"]["learners"] == "default"
+    assert scope["configuration"]["learners"] == "stack"
     assert scope["status"] == "stochastic_only"
     assert scope["outputs"]["estimate"]["status"] == "not_covered"
     assert scope["outputs"]["coverage"]["status"] == "coverage_simulation"
+    assert "0.949" in scope["outputs"]["coverage"]["evidence"][0]["compares"]
     assert any(
         n["artifact"].endswith("08_dml.py") and n["differs_in"] == "learners"
         for n in scope["near_misses"]
     )
+    # Gradient boosting, the default before 1.45, has its own coverage
+    # row. A fit that names it by the 'gbm' alias reaches that row, and so
+    # does a query by name.
+    old = sp.validation_scope(
+        _quiet(
+            sp.dml,
+            card,
+            y="lwage",
+            d="educ",
+            X=["exper", "black"],
+            model="plr",
+            ml_g="gbm",
+            ml_m="gbm",
+        )
+    )
+    assert old["configuration"]["learners"] == "gbm"
+    assert old["status"] == "stochastic_only"
+    assert "0.883" in old["outputs"]["coverage"]["evidence"][0]["compares"]
+    gbm = sp.validation_scope(
+        function="dml",
+        model="plr",
+        score="partialling out",
+        learners="gbm",
+        n_folds="5",
+        n_rep="1",
+        ipw="n/a",
+    )
+    assert gbm["status"] == "stochastic_only"
+    assert gbm["outputs"]["coverage"]["status"] == "coverage_simulation"
 
 
 def test_user_supplied_boosting_learner_is_not_the_default_learner_row(card):
@@ -685,15 +718,19 @@ def test_panel_scope_separates_the_default_and_the_reference_conventions():
 
     df = pd.read_csv(ROOT / "tests/reference_parity/_fixtures/panel_ssc_data.csv")
     kw = dict(entity="id", time="t", cluster="st")
-    default = sp.validation_scope(sp.panel(df, "y ~ x1 + x2", **kw))
+    lm = sp.validation_scope(sp.panel(df, "y ~ x1 + x2", ssc="linearmodels", **kw))
     stata = sp.validation_scope(sp.panel(df, "y ~ x1 + x2", ssc="stata", **kw))
-    assert default["configuration"]["ssc"] == "linearmodels"
+    bare = sp.validation_scope(sp.panel(df, "y ~ x1 + x2", **kw))
+    assert lm["configuration"]["ssc"] == "linearmodels"
     assert stata["configuration"]["ssc"] == "stata"
     assert stata["status"] == "covered"
     assert stata["outputs"]["se"]["status"] == "reference"
+    # the default is xtreg's here since 1.42, and graded like it
+    assert bare["configuration"]["ssc"] == "stata"
+    assert bare["status"] == "covered"
     # linearmodels' own clustered scaling has no reference row.
-    assert default["status"] == "estimate_only"
-    assert default["outputs"]["se"]["status"] == "not_covered"
+    assert lm["status"] == "estimate_only"
+    assert lm["outputs"]["se"]["status"] == "not_covered"
 
 
 def test_sdid_treat_path_has_its_own_rows():
@@ -762,7 +799,15 @@ def test_sun_abraham_joint_covariance_has_a_reference_only_with_fixed_shares():
     assert fixed["outputs"]["vcov"]["evidence"][0]["artifact"].endswith(
         "test_event_study_vcov_R_parity.py"
     )
-    # The coverage simulation ran the default only.
+    # The coverage simulation has one row for the pre-1.41 default (the
+    # event-time headline with normal intervals) and one for the default
+    # since 1.41 (fixest_att, t(G-1)). Neither ran share_variance=False.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        old = sp.validation_scope(
+            sp.sun_abraham(mp, **keys, aggregation="event_time", crit_dist="normal")
+        )
+    assert old["outputs"]["coverage"]["status"] == "coverage_simulation"
     assert default["outputs"]["coverage"]["status"] == "coverage_simulation"
     assert fixed["outputs"]["coverage"]["status"] == "not_covered"
     # A by-name query that omits the new dimension means the default.
@@ -1020,16 +1065,19 @@ def test_nonlinear_etwfe_has_its_own_map():
 
 
 def test_panel_clustered_joint_test_depends_on_the_small_sample_convention():
-    """Same fit, same hypothesis: a match under ssc='stata', a disclosure by default."""
+    """Same fit, same hypothesis: a match under ssc='stata' (the default
+    here since 1.42), a disclosure under linearmodels' scaling."""
     panel = pd.read_csv(ROOT / "tests/stata_translation_holdout/holdout_panel.csv")
     keys = dict(entity="id", time="t", method="fe", cluster="id")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        default = sp.validation_scope(sp.panel(panel, "y ~ x", **keys))
+        lm = sp.validation_scope(sp.panel(panel, "y ~ x", ssc="linearmodels", **keys))
         stata = sp.validation_scope(sp.panel(panel, "y ~ x", ssc="stata", **keys))
-    assert default["outputs"]["joint_test"]["status"] == "disclosure"
+        bare = sp.validation_scope(sp.panel(panel, "y ~ x", **keys))
+    assert lm["outputs"]["joint_test"]["status"] == "disclosure"
     assert stata["outputs"]["joint_test"]["status"] == "reference"
-    assert "ssc='stata'" in default["outputs"]["joint_test"]["evidence"][0]["compares"]
+    assert bare["outputs"]["joint_test"]["status"] == "reference"
+    assert "ssc='stata'" in lm["outputs"]["joint_test"]["evidence"][0]["compares"]
 
 
 def test_iv_joint_test_is_covered_where_the_variance_is():
@@ -1216,11 +1264,27 @@ def test_did_multiplegt_dyn_scope_is_read_from_the_fit():
         cont = sp.did_multiplegt_dyn(
             df, "yc", treatment="dc", continuous=1, se_method="analytic", **keys
         )
+        # the pre-1.42 defaults, named
         default = sp.did_multiplegt_dyn(
-            df, "y", treatment="d", n_boot=20, seed=0, **keys
+            df,
+            "y",
+            treatment="d",
+            aggregation="simple",
+            se_method="bootstrap",
+            n_boot=20,
+            seed=0,
+            **keys,
         )
+        bare = sp.did_multiplegt_dyn(df, "y", treatment="d", **keys)
         boot = sp.did_multiplegt_dyn(
-            df, "y", treatment="d", aggregation="switchers", n_boot=20, seed=0, **keys
+            df,
+            "y",
+            treatment="d",
+            aggregation="switchers",
+            se_method="bootstrap",
+            n_boot=20,
+            seed=0,
+            **keys,
         )
         untested = sp.did_multiplegt_dyn(
             df,
@@ -1236,7 +1300,11 @@ def test_did_multiplegt_dyn_scope_is_read_from_the_fit():
     assert scope["configuration"]["treatment"] == "continuous"
     assert scope["status"] == "covered"
     assert scope["outputs"]["vcov"]["status"] == "reference"
-    # the default call: the bootstrap SE of the equal-weight mean has no row
+    # the 1.42 defaults are the reference's: switchers, analytic
+    b = sp.validation_scope(bare)
+    assert b["configuration"]["aggregation"] == "switchers"
+    assert b["outputs"]["estimate"]["status"] == "reference"
+    # the old defaults: the bootstrap SE of the equal-weight mean has no row
     d = sp.validation_scope(default)
     assert d["configuration"]["aggregation"] == "simple"
     assert d["outputs"]["estimate"]["status"] == "reference"
@@ -1324,8 +1392,12 @@ def castle_crit():
     return d.assign(gvar=d.effyear.fillna(0).astype(int))
 
 
-def _crit_fits(castle_crit, parity):
+def _crit_fits(castle_crit, parity, legacy=False):
+    """``legacy=True``: the pre-1.41 rules (crit_dist='normal' / 'residual');
+    otherwise the default (crit_dist='t' since 1.41) or ``parity``."""
     d = castle_crit
+    es_crit = {"crit_dist": "normal"} if legacy else {}
+    dd_crit = {"crit_dist": "residual"} if legacy else {}
     es = _quiet(
         sp.event_study,
         d,
@@ -1338,6 +1410,7 @@ def _crit_fits(castle_crit, parity):
         weights="popwt",
         cluster="sid",
         parity=parity,
+        **es_crit,
     )
     sa = _quiet(
         sp.sun_abraham,
@@ -1350,6 +1423,7 @@ def _crit_fits(castle_crit, parity):
         control_group="nevertreated",
         aggregation="event_time",
         parity=parity,
+        **es_crit,
     )
     d2 = d[(d.effyear == 2006) | d.effyear.isna()].copy()
     d2["tr"] = d2.effyear.notna().astype(int)
@@ -1362,13 +1436,15 @@ def _crit_fits(castle_crit, parity):
         time="po",
         cluster="sid",
         parity=parity,
+        **dd_crit,
     )
     return {"event_study": es, "sun_abraham": sa, "did_2x2": dd}
 
 
 def test_crit_dist_is_read_and_grades_only_the_interval(castle_crit):
-    legacy = _crit_fits(castle_crit, None)
+    legacy = _crit_fits(castle_crit, None, legacy=True)
     stata = _crit_fits(castle_crit, "stata")
+    default = _crit_fits(castle_crit, None)
     want = {
         "event_study": ("normal", "t_cluster"),
         "sun_abraham": ("normal", "t_resid"),
@@ -1385,12 +1461,16 @@ def test_crit_dist_is_read_and_grades_only_the_interval(castle_crit):
         # the critical value does not touch the estimate or the SE
         for out in ("estimate", "se"):
             assert a["outputs"][out] == b["outputs"][out], (name, out)
-        # the reference intervals are t's: the legacy default has none
+        # the reference intervals are t's: the pre-1.41 rules have none
         assert a["outputs"]["interval"]["status"] == "not_covered", name
         assert b["outputs"]["interval"]["status"] == "reference", name
         assert {e["artifact"] for e in b["outputs"]["interval"]["evidence"]} == {
             _ES_CRIT
         }
+        # the 1.41 default (crit_dist='t') lands on the same referenced cell
+        c = sp.validation_scope(default[name])
+        assert c["configuration"]["crit_dist"] == new, name
+        assert c["outputs"]["interval"] == b["outputs"]["interval"], name
 
 
 def test_did_2x2_map_reads_the_variance_and_the_design():

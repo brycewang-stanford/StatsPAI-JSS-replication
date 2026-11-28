@@ -19,6 +19,7 @@ The same term grammar is accepted on **both** sides of ``|``:
     x            bare column
     c.x          explicit continuous marker
     i.f / i(f)   explicit categorical marker (base level omitted)
+    C(f)         same as i.f (the patsy spelling ``sp.regress`` uses)
     a:b          interaction of a and b
     a*b          a + b + a:b (full factorial)
     f1^f2        interacted categorical — one group per level combination
@@ -225,6 +226,15 @@ class FEOLSResult(ResultProtocolMixin):
                     else ""
                 )
             )
+            fs = iv.get("first_stage") or {}
+            if len(iv["endogenous"]) > 1 and all("sw_F" in fs.get(n, {}) for n in fs):
+                lines.append(
+                    "Sanderson-Windmeijer F: "
+                    + "   ".join(
+                        f"{n} = {fs[n]['sw_F']:.3f} (p = {fs[n]['sw_F_p']:.4f})"
+                        for n in iv["endogenous"]
+                    )
+                )
         if self.cluster_info:
             lines.append(f"Cluster info: {self.cluster_info}")
         lines.append("-" * 60)
@@ -273,6 +283,37 @@ class FEOLSResult(ResultProtocolMixin):
     def se(self) -> pd.Series:
         return self.std_errors
 
+    def fixef(self, absorb_constant: bool = True) -> Dict[str, pd.Series]:
+        """Estimated absorbed fixed effects (Stata ``reghdfe, savefe``).
+
+        One Series per absorbed term, indexed by its levels; an interaction
+        is keyed ``"a^b"`` (however written) with a MultiIndex. Recovered
+        exactly from the fitted values and normalised as ``reghdfe`` saves
+        them: every effect after the first averages zero over the rows of
+        each connected set it forms with the first. With
+        ``absorb_constant=True`` (default) the first effect also carries the
+        level, so ``x'b`` plus the row's effects is the
+        fitted value. With ``False`` it averages zero too and the constant
+        ``reghdfe`` prints as ``_cons`` (``ybar - xbar'b``) is in each
+        Series' ``.attrs['constant']``: these are the variables
+        ``absorb(name=var)`` saves. Available for OLS fits whose absorbed
+        terms are factors (not slopes, no instruments).
+
+        Examples
+        --------
+        >>> import numpy as np, pandas as pd
+        >>> import statspai as sp
+        >>> rng = np.random.default_rng(0)
+        >>> d = pd.DataFrame({"g": rng.integers(0, 5, 200), "x": rng.normal(size=200)})
+        >>> d["y"] = d.g + 0.5 * d.x + rng.normal(size=200)
+        >>> fe = sp.hdfe_ols("y ~ x | g", data=d).fixef()["g"]
+        >>> len(fe)
+        5
+        """
+        from ._hdfe_fixef import fixef as _fixef
+
+        return _fixef(self, absorb_constant=absorb_constant)
+
 
 # ======================================================================
 # Formula parsing
@@ -296,6 +337,7 @@ _SUPPORTED_SYNTAX = (
     "  x                bare column\n"
     "  c.x              explicit continuous marker\n"
     "  i.f  / i(f)      explicit categorical marker\n"
+    "  C(f)             same as i.f (patsy spelling, as in sp.regress)\n"
     "  a:b              interaction of a and b\n"
     "  a*b              a + b + a:b (full factorial)\n"
     "  f1^f2            interacted categorical (combined group)\n"
@@ -430,6 +472,23 @@ def _parse_atom(tok: str, side: str) -> _Term:
     m = re.match(rf"^i\.({_NAME})$", t) or re.match(rf"^i\(\s*({_NAME})\s*\)$", t)
     if m:
         return _Term(kind="inter", atoms=(_Atom(m.group(1), True),))
+    # patsy C(f) is i.f, so formulas written for sp.regress also run here;
+    # C(f, Treatment(k)) / C(f, Treatment(reference=k)) is ib<k>.f
+    m = re.match(rf"^C\(\s*({_NAME})\s*\)$", t)
+    if m:
+        return _Term(kind="inter", atoms=(_Atom(m.group(1), True),))
+    m = re.match(
+        rf"^C\(\s*({_NAME})\s*,\s*Treatment\(\s*(?:reference\s*=\s*)?"
+        r"(-?\d+(?:\.\d+)?)\s*\)\s*\)$",
+        t,
+    )
+    if m:
+        if side != "left":
+            raise ValueError(
+                f"feols: {t!r} names a base level, which only a regressor has; "
+                f"an absorbed factor is written C({m.group(1)}) or {m.group(1)}."
+            )
+        return _Term(kind="inter", atoms=(_Atom(m.group(1), True, float(m.group(2))),))
     m = re.match(rf"^ib(\d+(?:\.\d+)?)\.({_NAME})$", t)
     if m:
         if side != "left":
@@ -616,6 +675,22 @@ def _materialize_rhs(
     contributes the same columns Stata's ``regress`` would build for
     ``i.f#c.x`` / ``i.f##c.x``.
     """
+    # A text / category column read as a number would fit its codes as a
+    # quantity; it has to be written i.f or C(f).
+    from ..core.utils import refuse_label_columns
+
+    refuse_label_columns(
+        df,
+        [
+            a.name
+            for t in terms
+            if t.kind != "slope"
+            for a in t.atoms
+            if not a.categorical
+        ]
+        + [t.x for t in terms if t.kind == "slope"],
+        function="hdfe_ols",
+    )
     # Fast path: all bare names -> exactly the legacy behaviour.
     if terms and all(t.is_plain_name for t in terms):
         names = [t.atoms[0].name for t in terms]
@@ -773,9 +848,11 @@ def feols(
         fixed effects by the same absorber, then 2SLS runs on the
         residuals; ``cluster=`` (one way), ``vce='robust'`` or iid SEs
         follow ``ivreg2``'s small-sample conventions, and
-        ``result.iv_diagnostics`` carries the first-stage F tests,
-        Kleibergen-Paap rk LM and Wald F, Cragg-Donald F, Anderson-Rubin
-        test and Hansen J (all as ``ivreghdfe ..., first``).
+        ``result.iv_diagnostics`` carries the first-stage F tests, the
+        Sanderson-Windmeijer conditional F and chi2 of each endogenous
+        regressor (``first_stage[name]['sw_F']``), Kleibergen-Paap rk LM
+        and Wald F, Cragg-Donald F, Anderson-Rubin test and Hansen J (all
+        as ``ivreghdfe ..., first``).
     data : DataFrame
     weights : str or ndarray, optional
         Observation weights. Column name or raw array. Alone they are
@@ -887,26 +964,24 @@ def feols(
         the slopes and standard errors are then those of
         ``sp.regress('y ~ x + C(g)')`` without building the dummies. OLS
         with one-way clustering only.
-    cluster_df : {'per_term', 'min'}, optional
+    cluster_df : {'min', 'per_term'}, optional
         Small-sample factor of a multi-way cluster variance (the
         inclusion-exclusion sum ``V_a + V_b - V_ab``). ``None`` (the
-        default) is ``'per_term'`` in this release and warns
-        (``FutureWarning``) when two or more cluster variables are given:
-        the default will become ``'min'`` in a later minor release. Pass
-        either value to silence the warning. ``'per_term'`` scales
-        each term by its own ``G/(G - 1)``, as R ``sandwich::vcovCL`` does;
-        ``'min'`` scales every term by ``G_min/(G_min - 1)``, the smallest
-        cluster count, which is what Stata ``reghdfe`` and R ``fixest`` (and
-        so ``sp.feols(vcov={'CRV1': 'a + b'})``) report: pass it to
-        reproduce their numbers. The two differ by a few percent with few
-        clusters in one dimension (0.00935 against 0.00856 on one 40 x 15
-        panel); one-way clustering is the same either way. The choice is
-        recorded in ``cluster_info['cluster_df']``. OLS with fixed effects
-        only.
+        default) is ``'min'``: every term is scaled by
+        ``G_min/(G_min - 1)``, the smallest cluster count, which is what
+        Stata ``reghdfe`` and R ``fixest`` (and so
+        ``sp.feols(vcov={'CRV1': 'a + b'})``) report. ``'per_term'``
+        scales each term by its own ``G/(G - 1)``, as R
+        ``sandwich::vcovCL`` does (the default before 1.41). The two
+        differ by a few percent with few clusters in one dimension;
+        one-way clustering is the same either way. The choice is recorded
+        in ``cluster_info['cluster_df']``. Explicit values apply to OLS
+        with fixed effects only; without absorbed effects or with
+        instruments the multi-way factor is per term.
 
-        .. deprecated:: 1.40.0
-           The implicit ``'per_term'`` default for multi-way clustering;
-           it becomes ``'min'`` (see MIGRATION.md).
+        .. versionchanged:: 1.41
+           The default for multi-way clustering is ``'min'`` (was
+           ``'per_term'``; see MIGRATION.md).
 
     Returns
     -------
@@ -957,8 +1032,10 @@ def feols(
             diagnostics={"weights_as": "sampling", "cluster": None},
         )
 
-    # cluster_df=None is today's 'per_term'; the multi-way default moves to
-    # reghdfe's 'min' after a FutureWarning cycle (warned at the fit below).
+    # cluster_df=None is reghdfe's 'min' on the fixed-effects OLS path (the
+    # default since 1.41; resolved at the fit below). The paths without
+    # absorbed effects and with instruments keep their own per-term factor
+    # and refuse only an explicit 'min'.
     _cluster_df_given = cluster_df is not None
     if cluster_df is None:
         cluster_df = "per_term"
@@ -1059,6 +1136,15 @@ def feols(
         raise ValueError(
             "hdfe_ols vce='conley' requires conley_lat=, conley_lon= and "
             "conley_cutoff= (km)."
+        )
+    if _vce == "conley" and (
+        conley_kernel not in ("uniform", "bartlett")
+        or conley_time_kernel not in ("uniform", "bartlett")
+    ):
+        raise MethodIncompatibility(
+            f"hdfe_ols: conley_kernel={conley_kernel!r} / conley_time_kernel="
+            f"{conley_time_kernel!r}; each must be 'uniform' or 'bartlett'.",
+            recovery_hint="conley_kernel='bartlett' is acreg's bartlett option.",
         )
     _conley_panel = [conley_time, conley_unit, conley_lag]
     if _vce == "conley" and any(v is not None for v in _conley_panel):
@@ -1193,8 +1279,10 @@ def feols(
     if iv_part is not None:
         from ._hdfe_iv import hdfe_iv
 
+        # the exogenous regressors are the X_arr built above (not rebuilt:
+        # an extra N x k copy at census scale)
         exog_arr, exog_names = (
-            _materialize_rhs(df, x_terms) if x_terms else (np.empty((len(df), 0)), [])
+            (X_arr, x_names) if x_terms else (np.empty((len(df), 0)), [])
         )
         if absorb_dof != "reghdfe":
             raise MethodIncompatibility(
@@ -1240,17 +1328,8 @@ def feols(
             cluster_arr = cluster_arr[0]
 
     if not _cluster_df_given and isinstance(cluster_arr, list) and len(cluster_arr) > 1:
-        warnings.warn(
-            "hdfe_ols: multi-way clustering without cluster_df= uses "
-            "cluster_df='per_term' (each term's own G/(G-1), R "
-            "sandwich::vcovCL). A later minor release switches the default "
-            "to 'min' (G_min/(G_min-1) on every term, as Stata reghdfe and "
-            "R fixest do), which changes these standard errors. Pass "
-            "cluster_df='per_term' to keep them or cluster_df='min' to "
-            "adopt the new default now; see MIGRATION.md.",
-            FutureWarning,
-            stacklevel=2,
-        )
+        # Since 1.41: reghdfe / fixest's G_min/(G_min-1) on every term.
+        cluster_df = "min"
     result = absorb_ols(
         y=y_arr,
         X=X_arr,
@@ -1521,14 +1600,46 @@ def feols(
                     UserWarning,
                     stacklevel=2,
                 )
-            vcov = conley_vcov_matrix(
-                Xw,
-                yw,
-                lat_v,
-                lon_v,
-                float(conley_cutoff),
+            if conley_kernel == "uniform":
+                vcov = conley_vcov_matrix(
+                    Xw,
+                    yw,
+                    lat_v,
+                    lon_v,
+                    float(conley_cutoff),
+                )
+            else:
+                # Bartlett spatial kernel (acreg ..., bartlett). Through
+                # 1.41 this path ignored conley_kernel and returned the
+                # uniform-kernel SEs. Every row is its own location, as
+                # in sp.conley's planar cross-section.
+                from ..inference.conley import _spatiotemporal_meat
+
+                bread = np.linalg.inv(Xw.T @ Xw)
+                e_w = yw - Xw @ (bread @ (Xw.T @ yw))
+                meat = _spatiotemporal_meat(
+                    Xw * e_w[:, None],
+                    lat_v,
+                    lon_v,
+                    np.arange(n_w, dtype=np.int64),
+                    np.zeros(n_w, dtype=np.int64),
+                    n_w,
+                    1,
+                    float(conley_cutoff),
+                    conley_kernel,
+                    conley_time_kernel,
+                    0,
+                    0,
+                    "planar",
+                )
+                vcov = bread @ meat @ bread
+                vcov = 0.5 * (vcov + vcov.T)
+            se_type = (
+                f"Conley spatial HAC (acreg planar, {conley_kernel}, "
+                f"{conley_cutoff} km)"
+                if conley_kernel != "uniform"
+                else f"Conley spatial HAC (acreg planar, {conley_cutoff} km)"
             )
-            se_type = f"Conley spatial HAC (acreg planar, {conley_cutoff} km)"
             df_infer = n_w - k_w
         if df_inference is not None:
             df_infer = _resolve_df_inference(df_inference, df_infer, df_infer)
@@ -1618,6 +1729,21 @@ def feols(
         df_a_nested=df_a_nested,
         weight_info=weight_info,
     )
+    if fe_terms and not slope_specs:
+        # the absorbed effects themselves, for out.fixef() (reghdfe savefe)
+        from ._hdfe_fixef import attach as _attach_fixef
+
+        _attach_fixef(
+            out,
+            df,
+            result["absorber"].keep_mask,
+            [t for t in fe_terms if t.kind != "slope"],
+            y_arr,
+            X_arr,
+            np.asarray(result["coef"], dtype=float),
+            result["resid"],
+            w_arr,
+        )
     from ..core._design_guardrails import check_design
 
     check_design(

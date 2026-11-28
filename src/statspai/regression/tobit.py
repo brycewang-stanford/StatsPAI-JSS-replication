@@ -25,10 +25,11 @@ import pandas as pd
 from scipy import optimize, special, stats
 
 from .._aliases import accepts_aliases, accepts_formula_first
-from .._input_validation import missing_named_columns
+from .._input_validation import MissingPolicy, checks_input, missing_named_columns
 from ..core._call_record import records_call
 from ..core.results import CausalResult
 from ..exceptions import ColumnNotFound, DataInsufficient, MethodIncompatibility
+from ..output._lineage import records_provenance
 from ._limited_dep_result import LimitedDepResult
 from ._optim_helpers import robust_convergence
 
@@ -36,6 +37,8 @@ from ._optim_helpers import robust_convergence
 @records_call("tobit")
 @accepts_formula_first()
 @accepts_aliases(robust="vce", covariates="x")
+@checks_input("tobit", outcome=("formula", "y"))
+@records_provenance("sp.tobit")
 def tobit(
     data: pd.DataFrame,
     y: Optional[str] = None,
@@ -49,6 +52,7 @@ def tobit(
     method: str = "mle",
     *,
     formula: Optional[str] = None,
+    missing: MissingPolicy = "drop",
 ) -> CausalResult:
     """
     Tobit (Type I) censored regression via MLE.
@@ -94,6 +98,15 @@ def tobit(
         ``"y ~ x1 + I(x1**2) + C(g)"`` in place of ``y=`` and ``x=``.
         Transformed, factor and interaction terms are built as columns
         and named as ``sp.regress`` names them.
+    missing : {'drop', 'raise'} or dict, default 'drop'
+        Rows with a missing value in a column the call uses (outcome,
+        regressors, weights, cluster). ``'drop'`` deletes them listwise and
+        reports the count; ``'raise'`` refuses the data with a
+        ``DataInsufficient`` that names each column and its count.
+        A dict sets the rule per role, e.g. ``{'response': 'raise',
+        'predictors': 'drop'}``: ``'response'`` is the outcome,
+        ``'predictors'`` every other column the call uses (weights and
+        cluster included), and a role left out is ``'drop'``.
 
     Returns
     -------
@@ -185,6 +198,9 @@ def tobit(
             context="tobit",
             extra_diagnostics={"missing": list(named.values())},
         )
+    from ..core.utils import refuse_label_columns
+
+    refuse_label_columns(data, list(x), function="tobit")
     df = data[list(dict.fromkeys([y] + list(x) + extra))].dropna()
     from ..core._collinear import drop_collinear_names
 
@@ -198,7 +214,14 @@ def tobit(
             f"tobit: method={method!r} is not available; use 'mle' or 'scls'."
         )
     if method_key == "scls":
-        return _tobit_scls(df, Y, X, y, list(x), ll, ul, cluster, weights, alpha)
+        scls = _tobit_scls(df, Y, X, y, list(x), ll, ul, cluster, weights, alpha)
+        if isinstance(formula, str):
+            scls.model_info["formula"] = formula
+        return scls
+    # The fit uses weights rescaled to sum to n (the estimates and the
+    # sandwich do not depend on the scale); the reported pseudo log
+    # likelihood is Stata's sum of w_i * ll_i with the weights as given.
+    ll_scale = 1.0
     wt = np.ones(n)
     if weights is not None:
         wt = df[weights].to_numpy(dtype=float)
@@ -207,6 +230,7 @@ def tobit(
                 "tobit: weights must be finite and strictly positive.",
                 diagnostics={"weights": weights},
             )
+        ll_scale = float(wt.sum() / n)
         wt = wt * (n / wt.sum())
 
     if ul is None:
@@ -351,14 +375,18 @@ def tobit(
         "censor_pct": round(n_censored / n * 100, 1),
         "lower_limit": ll,
         "upper_limit": ul if np.isfinite(ul) else None,
-        "log_likelihood": float(-result.fun),
+        "log_likelihood": ll_scale * float(-result.fun),
         "converged": converged,
+        # quasi-Newton iterations before the Newton polish
+        "n_iter": int(getattr(result, "nit", 0) or 0),
         "gradient_norm": grad_norm,
         "vce": se_kind,
         "cluster": cluster if se_kind == "cluster" else None,
         "n_clusters": (int(df[cluster].nunique()) if se_kind == "cluster" else None),
         "weights": weights,
     }
+    if isinstance(formula, str):
+        model_info["formula"] = formula
 
     fit = LimitedDepResult(
         method="Tobit (Censored Regression)",
@@ -373,6 +401,10 @@ def tobit(
         model_info=model_info,
         _citation_key="tobit",
     )
+    # linear prediction x'b (Stata's default predict after tobit) and the
+    # response residual y - x'b on the rows used
+    xb_hat = X @ beta
+    fit._store_fit(xb_hat, Y - xb_hat, df.index, "tobit")
     # What sp.margins needs: the estimation-scale parameters (b, ln sigma),
     # their full covariance and the censoring limits.
     fit._ml_state = {
@@ -519,6 +551,8 @@ def _tobit_scls(
         },
         _citation_key="tobit_scls",
     )
+    xb_hat = X @ beta
+    fit._store_fit(xb_hat, Y - xb_hat, df.index, "tobit")
     return fit
 
 

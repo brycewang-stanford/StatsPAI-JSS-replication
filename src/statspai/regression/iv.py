@@ -37,6 +37,8 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from .._frame_input import accepts_frames
+from .._input_validation import MissingPolicy, checks_input
 from ..core._call_record import records_call
 from ..core._vcov_spec import markout_clusters
 from ..core.base import BaseEstimator, BaseModel
@@ -399,14 +401,14 @@ _GMM_WMATRIX = ("robust", "unadjusted", "cluster")
 def _resolve_gmm_wmatrix(
     wmatrix: Optional[str], robust: str, cluster: Any, overidentified: bool = False
 ) -> str:
-    """The GMM weight matrix: ``wmatrix=`` if given, else the pre-1.42 rule.
+    """The GMM weight matrix: ``wmatrix=`` if given, else the default rule.
 
     Without ``wmatrix=`` the weight matrix follows the variance options:
-    clustered with ``cluster=``, heteroskedasticity-robust with any robust
-    ``robust=``, homoskedastic (``'unadjusted'``) otherwise. The last makes
-    the default ``sp.iv(method='gmm')`` the 2SLS point estimate with a
-    sandwich variance; from 1.42 the default is ``'robust'``, Stata
-    ``ivregress gmm``'s, and until then that call warns.
+    clustered with ``cluster=``, heteroskedasticity-robust otherwise (Stata
+    ``ivregress gmm``'s default, and linearmodels IVGMM's). Until 1.42 an
+    over-identified call with neither a robust ``robust=`` nor ``cluster=``
+    used the homoskedastic weight matrix, i.e. the 2SLS estimate; pass
+    ``wmatrix='unadjusted'`` for that estimator.
     """
     if wmatrix is not None:
         if wmatrix == "cluster" and cluster is None:
@@ -422,23 +424,10 @@ def _resolve_gmm_wmatrix(
         return "robust"
     if not overidentified:
         # just-identified: every weight matrix gives the IV estimate and the
-        # same sandwich, so the 1.42 change does not touch this call
+        # same sandwich; keep the homoskedastic one so these fits are the
+        # same numbers as before 1.42
         return "unadjusted"
-    from ..did._crit import _external_stacklevel
-
-    warnings.warn(
-        "sp.iv(method='gmm'): without wmatrix= or a robust / cluster "
-        "variance the weight matrix is the homoskedastic one, so the "
-        "estimate equals 2SLS (with a sandwich variance). From 1.42 the "
-        "default is wmatrix='robust', the heteroskedasticity-robust two-step "
-        "GMM that Stata `ivregress gmm` and linearmodels IVGMM fit by "
-        "default; estimates change when the model is over-identified. Pass "
-        "wmatrix='robust' to adopt it now, or wmatrix='unadjusted' to keep "
-        "this estimator. See MIGRATION.md.",
-        FutureWarning,
-        stacklevel=_external_stacklevel(),
-    )
-    return "unadjusted"
+    return "robust"
 
 
 def _gmm_fit(
@@ -1496,6 +1485,71 @@ class IVRegression(BaseModel):
         self._instrument_names = instrument_names
         self._clean_data = clean
 
+    def _omit_collinear_regressors(
+        self, X_exog: Any, X_endog: Any
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Omit dependent exogenous regressors; refuse a dependent endogenous one.
+
+        A constant regressor next to the intercept, or one that is a linear
+        combination of the others, made the cross-product singular and the
+        fit stop in numpy's ``LinAlgError``. The later member of each
+        dependent exogenous set is now omitted with a note, as Stata's
+        ``ivregress`` does; an endogenous regressor the exogenous ones
+        reproduce has no identified coefficient and is refused.
+        """
+        from ..core._collinear import independent_columns
+
+        X_exog = np.asarray(X_exog, dtype=float)
+        X_endog = np.asarray(X_endog, dtype=float)
+        names = list(self._exog_names) or [f"exog{i}" for i in range(X_exog.shape[1])]
+        if X_exog.ndim == 2 and X_exog.shape[1] > 1 and len(names) == X_exog.shape[1]:
+            keep, omitted = independent_columns(X_exog, names)
+            if omitted:
+                warnings.warn(
+                    "iv: "
+                    + "; ".join(
+                        f"note: {o['variable']} omitted because of collinearity "
+                        f"({o['reason']})"
+                        for o in omitted
+                    )
+                    + ". The remaining coefficients are identified; the "
+                    "omitted one is not.",
+                    UserWarning,
+                    stacklevel=4,
+                )
+                X_exog = X_exog[:, keep]
+                self.X_exog = X_exog
+                self._exog_names = [names[j] for j in keep]
+                self._omitted_regressors = [dict(o) for o in omitted]
+        endog_names = list(self._endog_names) or [
+            f"endog{i}" for i in range(X_endog.shape[1])
+        ]
+        if (
+            X_endog.ndim == 2
+            and X_endog.shape[1]
+            and len(endog_names) == X_endog.shape[1]
+        ):
+            full = np.column_stack([X_exog, X_endog])
+            labels = list(self._exog_names) + endog_names
+            k_exog = X_exog.shape[1]
+            _, omitted = independent_columns(full, labels)
+            dependent = [o for o in omitted if o["variable"] in endog_names]
+            if dependent:
+                from ..exceptions import IdentificationFailure
+
+                raise IdentificationFailure(
+                    "iv: the endogenous regressor(s) "
+                    f"{[o['variable'] for o in dependent]} are "
+                    "perfectly collinear with the other regressors "
+                    f"({dependent[0]['reason']}), so their coefficients are "
+                    "not identified.",
+                    recovery_hint="Drop the exogenous regressor that "
+                    "reproduces the endogenous one, or check how the "
+                    "endogenous variable was built.",
+                    diagnostics={"collinear": dependent, "n_exog": int(k_exog)},
+                )
+        return X_exog, X_endog
+
     def fit(
         self,
         robust: Any = "nonrobust",
@@ -1733,6 +1787,10 @@ class IVRegression(BaseModel):
                     "has_Z": Z_fit is not None,
                 },
             )
+
+        X_exog_fit, X_endog_fit = self._omit_collinear_regressors(
+            X_exog_fit, X_endog_fit
+        )
 
         # Excluded instruments that add nothing to the ones before them
         # (a full set of quarter-by-year cells next to the year dummies):
@@ -1998,6 +2056,16 @@ class IVRegression(BaseModel):
             # restriction involving more than one coefficient.
             "var_cov": results.get("var_cov"),
         }
+        if isinstance(self.formula, str):
+            model_info["formula"] = self.formula
+        _rows = getattr(self, "_clean_data", None)
+        if (
+            self.formula is not None
+            and _rows is not None
+            and len(_rows) == len(np.asarray(results["residuals"]).ravel())
+        ):
+            # labels of the rows the fit used (e(sample)), in fit order
+            data_info["sample_index"] = _rows.index
         _n_cl = model_info.get("n_clusters")
         if _n_cl is not None:
             # ``ivregress ..., small vce(cluster)``: t / F with G - 1 degrees of
@@ -2220,6 +2288,7 @@ class IVRegression(BaseModel):
         normalised: np.ndarray = w * (n / w.sum())
         return normalised
 
+    @accepts_frames
     def predict(self, data: Optional[pd.DataFrame] = None) -> np.ndarray:
         """Generate predictions from the fitted IV model.
 
@@ -2731,6 +2800,14 @@ def _scale_vcov_for_fe_dof(
         result.std_errors = result.std_errors * sqrt_factor
     if hasattr(result, "data_info") and isinstance(result.data_info, dict):
         result.data_info["df_resid"] = int(df_resid_new)
+        V = result.data_info.get("var_cov")
+        if V is not None:
+            result.data_info["var_cov"] = np.asarray(V) * factor
+    # t statistics, p-values and intervals from the rescaled SEs. Until
+    # 2026-10 they kept the unscaled values (t 0.861 for a reported
+    # coef / SE of 0.734, p 0.393 against 0.467 in fixest).
+    if hasattr(result, "_compute_statistics"):
+        result._compute_statistics()
 
 
 _PLAIN_NAME = re.compile(r"[^\W\d]\w*$")
@@ -2909,9 +2986,31 @@ def _materialise_formula_terms(
     inst_terms = _top_level_terms(inst_part)
     endog_terms = _top_level_terms(endog_part)
     controls = {"1", "0", "-1", "+1", "-0"}
+    from ..core.utils import label_columns
+
+    # a text / category exogenous regressor or instrument is a factor:
+    # expanded into indicators like C(name) (it used to be cast to float
+    # and fitted as one number)
+    labels = set(
+        label_columns(
+            data,
+            [t.strip() for t in exog_terms + inst_terms + endog_terms + [dep]],
+        )
+    )
+    bad = [t.strip() for t in endog_terms + [dep] if t.strip() in labels]
+    if bad:
+        raise MethodIncompatibility(
+            f"IV formula: {bad} hold category labels (text or category "
+            "dtype); an outcome or endogenous regressor must be numeric.",
+            recovery_hint="Convert the column to numbers, or build the "
+            "indicator you mean as a numeric column.",
+            diagnostics={"label_columns": bad},
+        )
 
     def plain(term: str) -> bool:
         compact = term.replace(" ", "")
+        if compact in labels:
+            return False
         return compact in controls or bool(_PLAIN_NAME.match(compact))
 
     dep_term = dep.strip()
@@ -3150,6 +3249,7 @@ def iv(
     fuller_alpha: float = 1.0,
     absorb: Optional[Union[str, List[str]]] = None,
     small: bool = True,
+    _model_sink: Optional[List[Any]] = None,
     **kwargs: Any,
 ) -> EconometricResults:
     """
@@ -3257,10 +3357,11 @@ def iv(
         the variance on its own (``wmatrix='robust', cluster='g'`` is
         ``wmatrix(robust) vce(cluster g)``). Left out, the weight matrix
         follows the variance options: clustered with ``cluster=``, robust
-        with a robust ``robust=``, otherwise unadjusted, which makes the
-        estimate 2SLS. From 1.42 the default is ``'robust'``, Stata's and
-        linearmodels'; until then an over-identified call that relies on
-        the old default warns (``FutureWarning``).
+        otherwise. ``wmatrix='unadjusted'`` is the homoskedastic one, which
+        makes the
+        estimate 2SLS. Since 1.42 the default without a robust ``robust=``
+        or ``cluster=`` is ``'robust'``, Stata's and linearmodels' (before,
+        an over-identified call got ``'unadjusted'``, the 2SLS estimate).
 
     Returns
     -------
@@ -3351,7 +3452,7 @@ def iv(
                     "has_data": data is not None,
                 },
             )
-        _result, _model, _pre = _iv_absorb_run(
+        _result, model, _pre = _iv_absorb_run(
             formula=formula,
             data=data,
             absorb_terms=absorb_terms,
@@ -3369,6 +3470,8 @@ def iv(
             fuller_alpha=fuller_alpha,
         )
         _result = model.fit(robust=robust, cluster=cluster, **kwargs)
+    if _model_sink is not None:
+        _model_sink.append(model)
     _apply_small(_result, small, str(method).lower(), bool(absorb_terms))
     try:
         from ..output._lineage import attach_provenance as _attach_prov
@@ -3406,7 +3509,23 @@ def iv(
 _IV_WILD_VCOV = frozenset({"wild", "wildbootstrap", "wild_cluster", "wre", "boottest"})
 
 
+def _attach_weak_id(models: List[Any], result: Any, enabled: bool) -> None:
+    """Attach the weak-identification statistics ``sp.iv`` reports.
+
+    Kleibergen-Paap rk LM and Wald F, the Sanderson-Windmeijer F with
+    several endogenous regressors, and the Montiel Olea-Pflueger effective
+    F with one. They follow the variance of the fit and are read from the
+    model that produced ``result``; nothing in the fit changes.
+    """
+    if not enabled or not models:
+        return
+    from ..iv import _attach_augmented_diagnostics
+
+    _attach_augmented_diagnostics(models[0], result)
+
+
 @records_call("ivreg")
+@checks_input("ivreg", outcome=("formula",))
 @markout_clusters
 def ivreg(
     formula: str,
@@ -3422,14 +3541,17 @@ def ivreg(
     conley_lat: Optional[str] = None,
     conley_lon: Optional[str] = None,
     conley_cutoff: Optional[float] = None,
+    missing: MissingPolicy = "drop",
+    augmented_diagnostics: bool = True,
     **kwargs: Any,
 ) -> EconometricResults:
     """
     Instrumental variables regression (2SLS).
 
-    .. deprecated::
-        Use ``sp.iv(formula, data, method='2sls')`` instead.
-        ``ivreg`` is kept for backward compatibility.
+    ``sp.ivreg`` is the Stata-style name for 2SLS and is fully supported.
+    It returns the same fit as ``sp.iv(formula, data, method='2sls')``;
+    use ``sp.iv`` when you want to switch to LIML, GMM or another
+    estimator through ``method=``.
 
     Parameters
     ----------
@@ -3454,6 +3576,23 @@ def ivreg(
         With ``vce="conley"``: the distance cutoff in km for the Conley
         spatial HAC standard errors (uniform kernel, Stata ``acreg``
         compatible). Required for that ``vce``.
+    missing : {'drop', 'raise'} or dict, default 'drop'
+        Rows with a missing value in a column the call uses (outcome,
+        regressors, weights, cluster). ``'drop'`` deletes them listwise and
+        reports the count; ``'raise'`` refuses the data with a
+        ``DataInsufficient`` that names each column and its count.
+        A dict sets the rule per role, e.g. ``{'response': 'raise',
+        'predictors': 'drop'}``: ``'response'`` is the outcome,
+        ``'predictors'`` every other column the call uses (weights and
+        cluster included), and a role left out is ``'drop'``.
+    augmented_diagnostics : bool, default True
+        Attach the weak-identification statistics that ``sp.iv`` reports
+        to ``result.diagnostics``. These are the Kleibergen-Paap rk LM
+        and Wald F (``ivreg2``'s ``idstat`` and ``widstat`` / ``rkf``),
+        the Sanderson-Windmeijer F with several endogenous regressors,
+        and the Montiel Olea-Pflueger effective F with one
+        (``weakivtest``). They follow the variance of the fit.
+        Coefficients and standard errors are the same either way.
 
     Returns
     -------
@@ -3481,7 +3620,7 @@ def ivreg(
     >>> bool(abs(result.params['x'] - 1.5) < 0.2)  # 2SLS recovers the true effect
     True
 
-    >>> # Preferred modern entry point:
+    >>> # The same fit through the IV dispatcher:
     >>> result = sp.iv("y ~ (x ~ z)", data=df, method='2sls')
     """
     # --- vcov= (pyfixest spelling) -> native robust=/cluster=/vce= ---
@@ -3505,6 +3644,8 @@ def ivreg(
 
     # Resolve the canonical `vce` alias; intercept the wild sentinel.
     se_kw = vce if vce is not None else robust
+    # The fitted model, kept for the weak-identification statistics.
+    _models: List[Any] = []
 
     def _two_sls_only(what: str) -> None:
         # The wild / CR2 / CR3 / Conley / two-way variances below are
@@ -3532,6 +3673,7 @@ def ivreg(
             )
         _two_sls_only("vce='wild'")
         base = iv(
+            _model_sink=_models,
             formula=formula,
             data=data,
             robust="nonrobust",
@@ -3574,14 +3716,33 @@ def ivreg(
         base.model_info = dict(base.model_info)
         # These SEs replace the fitted ones and their p-values are normal;
         # mark the fit so conf_int() / tidy() / sp.test use z as well.
-        base.data_info = dict(base.data_info, inference="z")
+        base.data_info = dict(
+            base.data_info,
+            inference="z",
+            stored_ci={
+                "alpha": 0.05,
+                "method": "WRE wild cluster bootstrap confidence set",
+                "coefficients": [str(endog_name)],
+            },
+        )
         base.model_info["vcov_type"] = (
             "WRE wild cluster bootstrap (Davidson-MacKinnon 2010, "
             f"{wild_reps} reps, {wild_weight_type}; endogenous coefficient)"
         )
         base.model_info["wild_endogenous"] = endog_name
+        base.model_info["wild_ci_set"] = out["ci_set"]
+        if out["ci_disjoint"]:
+            warnings.warn(
+                f"ivreg(vce='wild'): the WRE confidence set for {endog_name} "
+                f"is a union of {len(out['ci_set'])} disjoint intervals "
+                f"{out['ci_set']}; conf_int() reports the one that contains "
+                "the estimate. Weak instruments make the set disjoint.",
+                UserWarning,
+                stacklevel=2,
+            )
         base.model_info["n_boot"] = wild_reps
         base.model_info["cluster"] = cluster
+        _attach_weak_id(_models, base, augmented_diagnostics)
         return base
 
     # Bias-reduced cluster SEs: ``vce="CR2"`` (Bell-McCaffrey) / ``vce="CR3"``
@@ -3595,6 +3756,7 @@ def ivreg(
         _two_sls_only(f"vce={se_kw!r}")
         kind = "CR3" if se_kw.lower() in ("cr3", "jackknife") else "CR2"
         base = iv(
+            _model_sink=_models,
             formula=formula,
             data=data,
             robust="nonrobust",
@@ -3618,6 +3780,7 @@ def ivreg(
             f"{kind} cluster-robust (clubSandwich, Pustejovsky-Tipton 2018)"
         )
         base.model_info["cluster"] = cluster
+        _attach_weak_id(_models, base, augmented_diagnostics)
         return base
 
     # Conley spatial HAC: ``vce="conley"`` with coordinates + a distance cutoff.
@@ -3629,6 +3792,7 @@ def ivreg(
             )
         _two_sls_only("vce='conley'")
         base = iv(
+            _model_sink=_models,
             formula=formula,
             data=data,
             robust="nonrobust",
@@ -3655,6 +3819,7 @@ def ivreg(
         base.model_info["vcov_type"] = (
             f"Conley spatial HAC (uniform, {conley_cutoff} km; acreg-compatible)"
         )
+        _attach_weak_id(_models, base, augmented_diagnostics)
         return base
 
     # Two-way clustering: ``cluster=["firm", "year"]`` runs 2SLS once (clustered
@@ -3665,6 +3830,7 @@ def ivreg(
         _two_sls_only("two-way clustering")
         c1, c2 = cluster
         base = iv(
+            _model_sink=_models,
             formula=formula,
             data=data,
             robust="nonrobust",
@@ -3692,6 +3858,7 @@ def ivreg(
         base.model_info["cluster"] = list(cluster)
         base.model_info["n_clusters1"] = tw["n_clusters1"]
         base.model_info["n_clusters2"] = tw["n_clusters2"]
+        _attach_weak_id(_models, base, augmented_diagnostics)
         return base
 
     kwargs.setdefault("method", "2sls")
@@ -3707,4 +3874,13 @@ def ivreg(
         # downstream without effect; they are rejected until implemented.
         known=("method", "alpha", "weights", "weights_as"),
     )
-    return iv(formula=formula, data=data, robust=se_kw, cluster=cluster, **kwargs)
+    result = iv(
+        formula=formula,
+        data=data,
+        robust=se_kw,
+        cluster=cluster,
+        _model_sink=_models,
+        **kwargs,
+    )
+    _attach_weak_id(_models, result, augmented_diagnostics)
+    return result

@@ -6,16 +6,16 @@ Prospective JSS archive data/result members, using the same include/exclude rule
 
 ## Summary
 
-- Prospective archive files: `4838`
-- Scoped data/result files: `1466`
-- CSV files: `667`
-- JSON files: `798`
+- Prospective archive files: `5318`
+- Scoped data/result files: `1616`
+- CSV files: `758`
+- JSON files: `857`
 - Lockfiles: `1`
 - Packaged public dataset CSVs: `10`
 - Public original-data extract CSVs: `7`
-- Same-byte R/Stata fixture CSVs: `94`
-- Reference fixture CSVs: `552`
-- Generated result JSON files: `343`
+- Same-byte R/Stata fixture CSVs: `96`
+- Reference fixture CSVs: `641`
+- Generated result JSON files: `350`
 - Forbidden raw-data members: `0`
 - High-risk private/credential path hits: `0`
 - CSV parse failures: `0`
@@ -35,19 +35,18 @@ Prospective JSS archive data/result members, using the same include/exclude rule
 | `environment_or_fixture_lock` | 2 |
 | `generated_monte_carlo_result_json` | 3 |
 | `generated_original_parity_result_json` | 26 |
-| `generated_paper_audit_or_example_json` | 36 |
+| `generated_paper_audit_or_example_json` | 37 |
 | `generated_performance_result_json` | 10 |
-| `generated_r_parity_result_json` | 179 |
+| `generated_r_parity_result_json` | 183 |
 | `generated_replication_result_csv` | 4 |
-| `generated_stata_result_json` | 85 |
+| `generated_stata_result_json` | 87 |
 | `other_generated_or_schema_json` | 27 |
 | `packaged_public_dataset_csv` | 10 |
 | `public_original_extract_csv` | 7 |
-| `reference_fixture_csv` | 552 |
-| `reference_result_json` | 421 |
+| `reference_fixture_csv` | 641 |
+| `reference_result_json` | 478 |
 | `runtime_schema_bundle_json` | 5 |
-| `same_byte_r_stata_fixture_csv` | 94 |
-| `schema_bundle_json` | 5 |
+| `same_byte_r_stata_fixture_csv` | 96 |
 
 ## Public Source Rows
 
@@ -75,16 +74,16 @@ Prospective JSS archive data/result members, using the same include/exclude rule
 
 | Path | Bytes |
 |---|---:|
-| `src/statspai/schemas/agent_cards.json` | 6546853 |
-| `schemas/agent_cards.json` | 6546853 |
-| `src/statspai/schemas/functions.json` | 2820364 |
-| `schemas/functions.json` | 2820364 |
-| `src/statspai/schemas/tools.json` | 2135639 |
-| `schemas/tools.json` | 2135639 |
+| `src/statspai/schemas/agent_cards.json` | 7051703 |
+| `src/statspai/schemas/functions.json` | 3034190 |
+| `src/statspai/schemas/tools.json` | 2266865 |
 | `tests/reference_parity/_fixtures/spatial_survey_R.json` | 1770980 |
 | `tests/reference_parity/_fixtures/grf_family_R.json` | 1462468 |
-| `Paper-JSS/replication/results/dml_plr_designs.json` | 1265659 |
+| `Paper-JSS/replication/results/dml_plr_designs.json` | 1265658 |
 | `tests/reference_parity/_fixtures/grf_family_stat_data.csv` | 1084216 |
+| `src/statspai/_parity_index.json` | 1039069 |
+| `Paper-JSS/replication/results/validation_evidence_audit.json` | 1032128 |
+| `tests/reference_parity/_fixtures/rdplot_R.json` | 960010 |
 
 Failures: none
 

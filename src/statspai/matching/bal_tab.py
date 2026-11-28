@@ -297,6 +297,15 @@ def bal_tab(
     deviations by default), the denominators here are always the
     unweighted ones.
 
+    Denominator of the standardized differences. It is recorded in the
+    result (``s_d_denom``: ``'pooled'`` for the ATE, ``'treated'`` for the
+    ATT, ``'control'`` for the ATC, unless overridden) and always computed
+    in the unweighted sample. ``sp.match`` reports its own balance tables
+    with the pooled standard deviation of the raw sample for every
+    estimand (``s_d_denom='pooled'`` here reproduces them), and
+    ``sp.love_plot`` uses the pooled standard deviation of the *weighted*
+    sample, so the three do not agree on an ATT.
+
     Examples
     --------
     >>> import numpy as np, pandas as pd
@@ -413,6 +422,17 @@ def bal_tab(
     )
 
     ones = np.ones(len(G))
+    if w is not None:
+        empty = [levels[k] for k in range(len(levels)) if w[G == k].sum() <= 0]
+        if empty:
+            raise MethodIncompatibility(
+                f"bal_tab: the weights of treatment group(s) {empty} sum to "
+                "zero, so the group has no weighted mean.",
+                recovery_hint="Check the weights (a matched sample needs at "
+                "least one matched unit in every group; missing weights "
+                "should be 0 for unmatched rows, not for all rows).",
+                diagnostics={"groups_with_zero_weight": [str(v) for v in empty]},
+            )
     if len(levels) == 2:
         # binary: treated (the ATT focal level, else the second level)
         # minus control

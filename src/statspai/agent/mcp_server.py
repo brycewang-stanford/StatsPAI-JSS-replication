@@ -1212,6 +1212,40 @@ def _dataless_tool_names() -> "frozenset[str]":
     return frozenset(derived)
 
 
+@lru_cache(maxsize=1)
+def _optional_data_tool_names() -> "frozenset[str]":
+    """Tools whose function takes ``data`` but does not require it.
+
+    ``sp.liml`` / ``sp.cox`` / ``sp.zip_model`` accept a formula-plus-data
+    call and an arrays call, so ``data`` has a default and the tool counts
+    as dataless. A follow-up that names columns still needs the dataset:
+    without it the call was marked ready and failed.
+    """
+    names: "set[str]" = set()
+    snapshot = _load_schema_snapshot()
+    if snapshot is not None:
+        for item in snapshot["functions"]:
+            if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+                continue
+            params = item.get("parameters") or {}
+            if "data" in (params.get("properties") or {}) and "data" not in set(
+                params.get("required") or []
+            ):
+                names.add(item["name"])
+        return frozenset(names - set(_DATALESS_OVERRIDES))
+    try:
+        from ..registry import _REGISTRY, _ensure_full_registry
+
+        _ensure_full_registry()
+        for name, spec in _REGISTRY.items():
+            params = getattr(spec, "params", None) or []
+            if any(p.name == "data" and not p.required for p in params):
+                names.add(name)
+    except (ImportError, AttributeError, TypeError):
+        pass
+    return frozenset(names - set(_DATALESS_OVERRIDES))
+
+
 #: URI of the reference for the arguments the server adds to every tool.
 COMMON_ARGUMENTS_URI = "statspai://arguments"
 
@@ -1555,6 +1589,14 @@ _SESSION_INSTRUCTIONS = (
     "ready=true; when ready=false, fill missing_arguments first.\n"
     "  7. bibtex(keys=[...]) for verified citations — never invent "
     "references; paper.bib is the single source of truth.\n\n"
+    "What to report: an estimator reply that carries a `report` block has "
+    "already read its own diagnostics. Report `report.estimate` and "
+    "`report.ci`, not the top-level `ci`, and say which method "
+    "(`report.ci_method`) and why (`report.basis`). When `report.status` "
+    "is 'refuse', do not report a number: give `report.refuse` as the "
+    "reason. When it is 'caution', report the interval with the caveat in "
+    "`report.basis`. audit_result repeats this as `verdict`; a check marked "
+    "passed with a `note` records only that an analysis was run.\n\n"
     "Economist migration helpers: use prompts/list for "
     "stata_command_workflow, r_command_workflow, and "
     "cross_language_command_check. For cross-software evidence, read "
@@ -1934,6 +1976,37 @@ def _run_isolated_call(
     )
 
 
+def _project_and_sample(
+    df: Any,
+    data_prov: Optional[Dict[str, Any]],
+    data_columns: Optional[List[str]],
+    data_sample_n: Any,
+) -> Any:
+    """``data_columns`` / ``data_sample_n`` on a handle or inline table.
+
+    File loads apply both inside the reader; these sources are already in
+    memory, so the same rule is applied here and recorded in provenance.
+    """
+    from ._data_loader import SAMPLE_METHOD, sample_loaded_frame
+
+    try:
+        out = sample_loaded_frame(df, columns=data_columns, sample_n=data_sample_n)
+    except ValueError as e:  # MethodIncompatibility
+        raise _ToolCallError(
+            _exception_kind(e, "invalid_arguments"),
+            str(e),
+            hint=getattr(e, "recovery_hint", None),
+        ) from e
+    if data_prov is not None:
+        if data_columns:
+            data_prov["columns_requested"] = list(data_columns)
+        if data_sample_n is not None:
+            data_prov["sample_n"] = int(data_sample_n)
+            data_prov["sample_seed"] = 0
+            data_prov["sample_method"] = SAMPLE_METHOD
+    return out
+
+
 def _resolve_tool_data(
     name: str, arguments: Dict[str, Any]
 ) -> "tuple[Any, Optional[Dict[str, Any]], str]":
@@ -1950,6 +2023,32 @@ def _resolve_tool_data(
     data_csv = arguments.pop("data_csv", None)
 
     from ._replay import data_comment
+
+    # A client that fills every schema slot sends "None", "" or [] for the
+    # sources it is not using; those are absent, not a second source.
+    def _absent(v: Any) -> bool:
+        if v is None or v == "" or v == [] or v == {}:
+            return True
+        return isinstance(v, str) and v.strip().lower() in ("none", "null", "nan")
+
+    if _absent(data_id):
+        data_id = None
+    if _absent(data_path):
+        data_path = None
+    if _absent(data_records):
+        data_records = None
+    if _absent(data_csv):
+        data_csv = None
+    # Next to a usable source, a data_id that names no live handle and a
+    # data_csv that is not a table cannot be what the caller meant to load.
+    if data_path is not None or data_records is not None:
+        if isinstance(data_id, str):
+            from ._data_cache import DATA_CACHE as _DC
+
+            if _DC.get(data_id) is None:
+                data_id = None
+        if isinstance(data_csv, str) and "\n" not in data_csv and "," not in data_csv:
+            data_csv = None
 
     sources = [
         k
@@ -2009,9 +2108,10 @@ def _resolve_tool_data(
                     f"data_columns not in handle {data_id}: {missing_cols}",
                     hint="describe_data(data_id=...) lists the columns.",
                 )
-            df = df[list(data_columns)]
-            data_prov["columns_requested"] = list(data_columns)
-        comment = data_comment(data_id=data_id, data_columns=data_columns)
+        df = _project_and_sample(df, data_prov, data_columns, data_sample_n)
+        comment = data_comment(
+            data_id=data_id, data_columns=data_columns, data_sample_n=data_sample_n
+        )
     elif data_records is not None or data_csv is not None:
         from ._data_cache import inline_frame
 
@@ -2025,7 +2125,12 @@ def _resolve_tool_data(
                 str(e),
                 hint=getattr(e, "recovery_hint", None),
             ) from e
-        comment = data_comment(inline_provenance=data_prov)
+        df = _project_and_sample(df, data_prov, data_columns, data_sample_n)
+        comment = data_comment(
+            inline_provenance=data_prov,
+            data_columns=data_columns,
+            data_sample_n=data_sample_n,
+        )
     elif data_path:
         if not isinstance(data_path, str):
             raise _ToolCallError(
@@ -2051,6 +2156,15 @@ def _resolve_tool_data(
             ) from e
         comment = data_comment(
             data_path=data_path, data_columns=data_columns, data_sample_n=data_sample_n
+        )
+    elif data_columns is not None or data_sample_n is not None:
+        # Nothing to project or sample: running on no data (or on a
+        # built-in dataset the tool loads itself) is not what was asked.
+        raise _ToolCallError(
+            "invalid_arguments",
+            "data_columns / data_sample_n need a data source "
+            "(data_path, data_id, data_records or data_csv).",
+            hint="Load the data first, or drop data_columns / data_sample_n.",
         )
     if name in _DATA_TOOLS:
         # Let the handle tools record where their input came from.
@@ -2101,6 +2215,37 @@ def _needs_data_error(result: Dict[str, Any]) -> bool:
     return bool(re.search(r"requires? (a )?data_path", str(result.get("error") or "")))
 
 
+#: Longest string an error result carries in one field. An estimator that
+#: interpolates the offending values into its message (``sp.match`` on a
+#: continuous treatment listed every distinct value) produced a 105 KB
+#: error: the message is repeated in ``error``, ``remediation`` and
+#: ``error_payload``.
+_ERROR_STRING_MAX = 1500
+
+
+def _cap_error_strings(node: Any, depth: int = 0) -> None:
+    """Shorten over-long strings of an error result, in place."""
+    if depth > 4:
+        return
+    items: Any
+    if isinstance(node, dict):
+        items = list(node.items())
+    elif isinstance(node, list):
+        items = list(enumerate(node))
+    else:
+        return
+    for key, value in items:
+        if isinstance(value, str) and len(value) > _ERROR_STRING_MAX:
+            head = _ERROR_STRING_MAX - 300
+            node[key] = (
+                value[:head]
+                + f" ...[{len(value) - head - 200} characters omitted]... "
+                + value[-200:]
+            )
+        elif isinstance(value, (dict, list)):
+            _cap_error_strings(value, depth + 1)
+
+
 def _phrase_error_for_mcp(
     result: Dict[str, Any], name: str, *, data_given: bool
 ) -> None:
@@ -2114,6 +2259,7 @@ def _phrase_error_for_mcp(
     """
     from .remediation import MCP_DATA_HINT, MCP_DATA_SOURCES, mcp_remediation
 
+    _cap_error_strings(result)
     rem = result.get("remediation")
     if isinstance(rem, dict):
         result["remediation"] = mcp_remediation(rem, tool=name)
@@ -2350,6 +2496,21 @@ def _run_tools_call(
         _phrase_error_for_mcp(result, name, data_given=df is not None)
 
     rid = result.get("result_id")
+    if not result.get("error"):
+        # A robustness check that ran is remembered on the fit it belongs
+        # to, so a later audit_result can see it (``_followup_evidence``).
+        from ._followup_evidence import record_followup
+
+        inner = arguments.get("arguments") if name == "call_function" else None
+        followup_args = dict(inner) if isinstance(inner, dict) else dict(arguments)
+        if isinstance(result_id, str):
+            followup_args["result_id"] = result_id
+        record_followup(
+            str(arguments.get("function")) if name == "call_function" else name,
+            followup_args,
+            result,
+            data_prov,
+        )
     capped = result.get("arrays_capped")
     if isinstance(capped, list):
         # The cut arrays stay readable in full, one at a time, while the

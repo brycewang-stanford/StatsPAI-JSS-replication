@@ -50,7 +50,7 @@ Publication-quality export
 ['results.xlsx']
 """
 
-__version__ = "1.40.2"
+__version__ = "1.46.7"
 __author__ = "Biaoyue Wang and Scott Rozelle"
 __email__ = "brycew6m@stanford.edu"
 
@@ -150,11 +150,15 @@ from .did import (
     CSReport,
     DIDAnalysis,
     DIDForestResult,
+    DiDStep,
+    DiDWorkflow,
+    FuzzyDiDResult,
     HarvestDIDResult,
     ParallelTrendsRobustnessResult,
     SensitivityResult,
     aggte,
     aggte_from_influence,
+    assign_placebo_dates,
     bacon_decomposition,
     bacon_plot,
     bjs,
@@ -188,11 +192,13 @@ from .did import (
     did_misclassified,
     did_multiplegt,
     did_plot,
+    did_protocol,
     did_report,
     did_summary,
     did_summary_plot,
     did_summary_to_latex,
     did_summary_to_markdown,
+    did_workflow,
     didregress,
     distributional_did,
     dl_propensity_score,
@@ -204,6 +210,7 @@ from .did import (
     event_study_convention,
     event_study_vcov,
     functional_form_test,
+    fuzzy_did,
     gardner_did,
     ggdid,
     group_time_plot,
@@ -276,11 +283,16 @@ from .inference import (
     BiTestResult,
     BootstrapResult,
     ClassicTestResult,
+    ConleySensitivityResult,
     FisherResult,
+    IbragimovMuellerResult,
     MetaAnalysisResult,
+    MetaRegressionResult,
     PATEEstimator,
+    RITestResult,
     SDTestResult,
     SuestResult,
+    TrimFillResult,
     TTestResult,
     aipw,
     bitest,
@@ -288,6 +300,7 @@ from .inference import (
     ci,
     cluster_robust_se,
     conley,
+    conley_sensitivity,
     cor_test,
     cr2_se,
     cr3_jackknife_vcov,
@@ -296,6 +309,7 @@ from .inference import (
     fisher_exact,
     front_door,
     g_computation,
+    ibragimov_mueller,
     ipw,
     iv_wild_bootstrap,
     jackknife_se,
@@ -306,6 +320,7 @@ from .inference import (
     loneway,
     median_test,
     meta_analysis,
+    meta_regression,
     multiway_cluster_vcov,
     oneway,
     pate,
@@ -322,6 +337,7 @@ from .inference import (
     subcluster_wild_bootstrap,
     suest,
     swilk,
+    trim_and_fill,
     ttest,
     twoway_cluster,
     vcov,
@@ -379,8 +395,10 @@ from .matching import (
 )
 from .mediation import (
     FourWayResult,
+    IVMediateResult,
     MediationAnalysis,
     four_way_decomposition,
+    iv_mediate,
     mediate,
     mediate_interventional,
     mediate_paths,
@@ -462,6 +480,7 @@ from .postestimation import (
     predictions,
     pwcompare,
     slopes,
+    standardize_coefs,
     test,
 )
 
@@ -757,6 +776,7 @@ from .datasets.ingest import from_fred, from_sdmx, from_worldbank
 from .decomposition import (  # Tier C additions
     GelbachResult,
     OaxacaResult,
+    ShapleyR2Result,
     YuElwertResult,
     available_methods,
     bauer_sinning,
@@ -783,6 +803,7 @@ from .decomposition import (  # Tier C additions
     rif_decomposition,
     rifreg,
     shapley_inequality,
+    shapley_r2,
     source_decompose,
     subgroup_decompose,
     yu_elwert_decompose,
@@ -828,7 +849,7 @@ from .frontier import (
 )
 
 # General GMM
-from .gmm import gmm, xtabond, xtdpdsys, xtlsdvc
+from .gmm import gmm, smm, xtabond, xtdpdsys, xtlsdvc
 
 # Unified help entry point (aggregates registry + docstring + category + search)
 from .help import HelpResult, help
@@ -1055,7 +1076,6 @@ from .qte import (
     beyond_average_late,
     dist_iv,
     distributional_te,
-    kan_dlate,
     panel_qtet,
     qdid,
     qte,
@@ -1110,6 +1130,7 @@ from .regression.count import nbreg, poisson, ppmlhdfe, xtnbreg
 from .regression.et_count import etpoisson
 
 # Fractional Response & Beta Regression
+from .regression.fmm import FMMResult, fmm
 from .regression.fracreg import betareg, fracreg
 from .regression.gam import GAMResult, gam
 from .regression.gee import gee
@@ -1258,6 +1279,7 @@ from .timeseries import (
     corrgram,
     cumulative_periodogram_test,
     cusum_test,
+    dm_test,
     engle_granger,
     forecast_accuracy,
     fourier_terms,
@@ -1489,6 +1511,10 @@ __all__ = [
     "event_study",
     "event_study_convention",
     "did_analysis",
+    "did_workflow",
+    "did_protocol",
+    "DiDWorkflow",
+    "DiDStep",
     "DIDAnalysis",
     "did_multiplegt",
     "did_imputation",
@@ -1497,6 +1523,9 @@ __all__ = [
     "stacked_did",
     "xtevent",
     "xtevent_smpath",
+    "fuzzy_did",
+    "FuzzyDiDResult",
+    "assign_placebo_dates",
     "panel_match",
     "cdlz_bunching",
     "gardner_did",
@@ -1691,6 +1720,11 @@ __all__ = [
     # Inference primitives
     "subcluster_wild_bootstrap",
     "wild_cluster_ci_inv",
+    "ibragimov_mueller",
+    "IbragimovMuellerResult",
+    "conley_sensitivity",
+    "ConleySensitivityResult",
+    "standardize_coefs",
     "multiway_cluster_vcov",
     "cluster_robust_se",
     "cr3_jackknife_vcov",
@@ -1926,6 +1960,7 @@ __all__ = [
     "PATEEstimator",
     "fisher_exact",
     "FisherResult",
+    "RITestResult",
     "jackknife_se",
     "cr2_se",
     "vcov",
@@ -1937,6 +1972,10 @@ __all__ = [
     # Meta-analysis (evidence synthesis)
     "meta_analysis",
     "MetaAnalysisResult",
+    "meta_regression",
+    "MetaRegressionResult",
+    "trim_and_fill",
+    "TrimFillResult",
     # Prediction-powered inference (AI/ML-labeled data)
     "ppi_mean",
     "ppi_ols",
@@ -2126,6 +2165,8 @@ __all__ = [
     "best_subset",
     "gam",
     "GAMResult",
+    "fmm",
+    "FMMResult",
     "gee",
     "ridge",
     "robreg",
@@ -2210,6 +2251,9 @@ __all__ = [
     "bonferroni",
     "holm",
     "benjamini_hochberg",
+    "sharpened_qvalues",
+    "summary_index",
+    "SummaryIndexResult",
     # AI / Agent Registry
     "list_functions",
     "support_tier",
@@ -2325,6 +2369,7 @@ __all__ = [
     "StructuralBreakResult",
     "cusum_test",
     "chow_test",
+    "dm_test",
     "bds",
     "rolling",
     # Experimental Design
@@ -2351,6 +2396,8 @@ __all__ = [
     "msprt_lambda",
     "MSPRTResult",
     "cuped",
+    "srm_test",
+    "SRMResult",
     # Design of experiments (factorial, optimal, space-filling, sensitivity)
     "space_filling",
     "design_augment",
@@ -2432,6 +2479,10 @@ __all__ = [
     "xtregar",
     "mmqreg",
     "xttobit",
+    "akm",
+    "AKMResult",
+    "leave_out_mean",
+    "two_step_bootstrap",
     "model_average",
     "ModelAverageResult",
     "jackknife",
@@ -2440,6 +2491,28 @@ __all__ = [
     "PCAResult",
     "factor",
     "FactorResult",
+    # Econometrica 94(5) round (2026-10-28)
+    "recentered_iv",
+    "spatial_treatment",
+    "SpatialTreatmentResult",
+    "eivreg",
+    "simex",
+    "noisy_covariates",
+    "positive_correlation_test",
+    "efc_welfare",
+    "pooled_price_ratio",
+    "PositiveCorrelationResult",
+    "EFCWelfareResult",
+    "PooledPriceRatioResult",
+    "risk_class_selection",
+    "RiskClassSelectionResult",
+    "private_info_bound",
+    "PrivateInfoBoundResult",
+    "ddc",
+    "dgp_ddc",
+    "DDCResult",
+    "semiparametric_bayes",
+    "SemiparametricBayesResult",
     "varsoc",
     "vec",
     "VECResult",
@@ -2481,6 +2554,9 @@ __all__ = [
     "blp",
     "blp_instruments",
     "BLPResult",
+    "choo_siow",
+    "ChooSiowResult",
+    "MatchingEquilibrium",
     "path_analysis",
     "PathAnalysisResult",
     # Production functions (proxy-variable estimators)
@@ -2524,6 +2600,7 @@ __all__ = [
     "preflight",
     "session",
     "reset_spec_counter",
+    "silence",
     "sensitivity_dashboard",
     "SensitivityDashboard",
     "pub_ready",
@@ -2566,6 +2643,7 @@ __all__ = [
     "te_summary",
     "te_rank",
     "gmm",
+    "smm",
     # ---- v0.9.3 __all__ completeness pass ----
     # Items below were imported at the top of the file but previously
     # missing from __all__, breaking `from statspai import *` and some
@@ -2673,6 +2751,8 @@ __all__ = [
     "diversity_index",
     "inequality_index",
     "shapley_inequality",
+    "shapley_r2",
+    "ShapleyR2Result",
     # Panel / DID extras
     "aggte",
     "cs_jackknife",
@@ -2751,6 +2831,8 @@ __all__ = [
     "kernel_iv",
     "zero_first_stage",
     "ZeroFirstStageResult",
+    "expected_instrument",
+    "ExpectedInstrumentResult",
     "KernelIVResult",
     "continuous_iv_late",
     "ContinuousLATEResult",
@@ -2845,6 +2927,8 @@ __all__ = [
     "DiagnosticTestResult",
     "ROCResult",
     "KappaResult",
+    "krippendorff_alpha",
+    "KrippendorffAlphaResult",
     # v0.9.17 additions (MR full suite)
     "mr",
     "mendelian",
@@ -2952,9 +3036,8 @@ __all__ = [
     "calibrate_confounding_strength",
     "FrontierSensitivityResult",
     # === v0.10 / v1.0 frontier additions (most are already exported above) ===
-    # Distributional / panel QTE — only the new dist_iv/kan_dlate/DistIVResult here
+    # Distributional / panel QTE — only the new dist_iv/DistIVResult here
     "dist_iv",
-    "kan_dlate",
     "DistIVResult",
     # RDD frontier — only the new rd_bayes_hte / rd_distributional_design here
     "rd_bayes_hte",
@@ -2984,6 +3067,9 @@ __all__ = [
     "TextTreatmentResult",
     "llm_annotator_correct",
     "LLMAnnotatorResult",
+    "llm_code_responses",
+    "LLMCodingResult",
+    "LLMClientRequired",
     # Causal RL
     "causal_dqn",
     "CausalDQNResult",
@@ -3121,7 +3207,6 @@ __all__ = [
     "SNMMResult",
     "SharpOPEResult",
     "StructuralMDPResult",
-    "SurrogateResult",
     "a_learning",
     "anthropic_client",
     "assimilative_causal",
@@ -3201,6 +3286,8 @@ __all__ = [
     "mediate_paths",
     "four_way_decomposition",
     "FourWayResult",
+    "iv_mediate",
+    "IVMediateResult",
     # Interrupted time series
     "its",
     "ITSResult",
@@ -3415,6 +3502,10 @@ _LAZY_ATTRS: dict = {}
 # that ``import statspai`` does not import numba.
 _register_lazy("timeseries._ets", "ets", "ETSResult")
 _register_lazy("timeseries.tvp_var_sv", "tvp_var_sv", "TVPVARSVResult")
+# Design-based recentred formula instruments (Borusyak-Hull 2023).
+_register_lazy(
+    "iv.expected_instrument", "expected_instrument", "ExpectedInstrumentResult"
+)
 _register_lazy("agent._translation._stata", "from_stata")
 _register_lazy("agent._translation._stata_run", "stata")
 _register_lazy("agent._translation._r", "from_r")
@@ -3433,11 +3524,39 @@ _register_lazy("panel.xtpcse", "xtpcse")
 _register_lazy("panel.xtintreg", "xtintreg")
 _register_lazy("panel.xtregar", "xtregar")
 _register_lazy("panel.mmqreg", "mmqreg")
+# AKM worker-firm effects (KSS leave-out variances), peer leave-out means and
+# the two-step generated-regressor bootstrap (AER 116(10) batch, 2026-10).
+_register_lazy("panel.akm", "akm", "AKMResult")
+_register_lazy("panel.leave_out", "leave_out_mean")
+_register_lazy("inference.two_step_bootstrap", "two_step_bootstrap")
 _register_lazy("panel.xtintreg", "xttobit")
 _register_lazy("regression.model_average", "model_average", "ModelAverageResult")
 _register_lazy("inference._jackknife_general", "jackknife", "JackknifeResult")
 _register_lazy("multivariate.pca", "pca", "PCAResult")
 _register_lazy("multivariate.factor", "factor", "FactorResult")
+# Econometrica 94(5) round (2026-10-28): design-based exposure, measurement
+# error, adverse selection, dynamic discrete choice, semiparametric Bayes.
+_register_lazy("iv.recentered", "recentered_iv")
+_register_lazy("spatial.treatments", "spatial_treatment", "SpatialTreatmentResult")
+_register_lazy("measurement_error.eivreg", "eivreg")
+_register_lazy("measurement_error.simex", "simex")
+_register_lazy("measurement_error.noisy_covariates", "noisy_covariates")
+_register_lazy("adverse_selection.tests", "positive_correlation_test", "efc_welfare")
+_register_lazy(
+    "adverse_selection._results",
+    "PositiveCorrelationResult",
+    "EFCWelfareResult",
+    "PooledPriceRatioResult",
+    "RiskClassSelectionResult",
+    "PrivateInfoBoundResult",
+)
+_register_lazy("adverse_selection.unraveling", "pooled_price_ratio")
+_register_lazy("adverse_selection.risk_class", "risk_class_selection")
+_register_lazy("adverse_selection.elicitation", "private_info_bound")
+_register_lazy("structural.ddc", "ddc", "dgp_ddc", "DDCResult")
+_register_lazy(
+    "mcmc.semiparametric", "semiparametric_bayes", "SemiparametricBayesResult"
+)
 _register_lazy(
     "plots.interactive",
     "interactive",
@@ -3446,6 +3565,7 @@ _register_lazy(
 _register_lazy("plots._legend_sync", "refresh_legend")
 # Session spec-search counter (core/_spec_counter.py): public reset.
 _register_lazy("core._spec_counter", "reset_spec_counter")
+_register_lazy("core._silence", "silence")
 _register_lazy(
     "geolift",
     "geolift",
@@ -3512,6 +3632,9 @@ _register_lazy(
     "TextTreatmentResult",
     "llm_annotator_correct",
     "LLMAnnotatorResult",
+    "llm_code_responses",
+    "LLMCodingResult",
+    "LLMClientRequired",
 )
 _register_lazy(
     "causal_rl",
@@ -3562,7 +3685,6 @@ _register_lazy(
     "surrogate_index",
     "long_term_from_short",
     "proximal_surrogate_index",
-    "SurrogateResult",
 )
 _register_lazy(
     "bounds",
@@ -3758,6 +3880,8 @@ _register_lazy(
     "DiagnosticTestResult",
     "ROCResult",
     "KappaResult",
+    "krippendorff_alpha",
+    "KrippendorffAlphaResult",
 )
 _register_lazy(
     "longitudinal",
@@ -3872,6 +3996,8 @@ _register_lazy(
     "msprt_lambda",
     "MSPRTResult",
     "cuped",
+    "srm_test",
+    "SRMResult",
 )
 _register_lazy(
     "doe",
@@ -3959,10 +4085,12 @@ _register_lazy(
     "ctree",
     "CTreeResult",
 )
+# ``mixed`` / ``MixedResult`` resolve from the leaf module: importing the
+# back-compat shim ``statspai.multilevel.mixed`` rebinds the package
+# attribute ``mixed`` to that module, and ``sp.mixed`` returned the module.
+_register_lazy("multilevel.lmm", "mixed", "MixedResult")
 _register_lazy(
     "multilevel",
-    "mixed",
-    "MixedResult",
     "meglm",
     "melogit",
     "mepoisson",
@@ -3978,6 +4106,9 @@ _register_lazy(
     "blp",
     "blp_instruments",
     "BLPResult",
+    "choo_siow",
+    "ChooSiowResult",
+    "MatchingEquilibrium",
     "path_analysis",
     "PathAnalysisResult",
     "prod_fn",
@@ -4015,6 +4146,9 @@ _register_lazy(
     "bonferroni",
     "holm",
     "benjamini_hochberg",
+    "sharpened_qvalues",
+    "summary_index",
+    "SummaryIndexResult",
 )
 _register_lazy(
     "robustness",
@@ -4153,11 +4287,27 @@ _ELSEWHERE_NAMES = {
     "get_margeff": "sp.margins",
 }
 
+#: Public names removed after their deprecation period, with what replaces
+#: them. Read by ``__getattr__`` so the AttributeError says where to go.
+_REMOVED_NAMES = {
+    "kan_dlate": (
+        "it was removed in 1.41; call sp.dist_iv, which returned the same "
+        "numbers (see MIGRATION.md)"
+    ),
+    "SurrogateResult": (
+        "it was removed in 1.41; sp.surrogate_index, sp.long_term_from_short "
+        "and sp.proximal_surrogate_index return sp.CausalResult"
+    ),
+}
+
 
 def _missing_name_message(name):
     message = f"module 'statspai' has no attribute {name!r}"
     if name.startswith("_"):
         return message
+    removed = _REMOVED_NAMES.get(name)
+    if removed is not None:
+        return f"{message}; {removed}"
     elsewhere = _ELSEWHERE_NAMES.get(name)
     if elsewhere is not None:
         return f"{message}; it is {elsewhere} here"

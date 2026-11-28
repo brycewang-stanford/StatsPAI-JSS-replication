@@ -621,21 +621,34 @@ def test_predicted_probabilities_of_categorical_models(df):
             df["ly"], [-np.inf, 0.6, 1.3, np.inf], labels=["lo", "mid", "hi"]
         ).astype(str)
     )
-    for fit_fn in (sp.mlogit, sp.ologit, sp.oprobit):
-        fit = fit_fn("grade ~ x1 + I(x2^2) + C(site)", data)
+    # an ordinal outcome needs its order declared (text labels are refused)
+    ordered = data.assign(
+        grade=pd.Categorical(
+            data["grade"], categories=["lo", "mid", "hi"], ordered=True
+        )
+    )
+    for fit_fn in (sp.ologit, sp.oprobit):
+        with pytest.raises(sp.MethodIncompatibility, match="ordered=True"):
+            fit_fn("grade ~ x1", data)
+    for fit_fn, frame, levels in (
+        (sp.mlogit, data, ["hi", "lo", "mid"]),
+        (sp.ologit, ordered, ["lo", "mid", "hi"]),
+        (sp.oprobit, ordered, ["lo", "mid", "hi"]),
+    ):
+        fit = fit_fn("grade ~ x1 + I(x2^2) + C(site)", frame)
         inside = fit.predict()
-        again = fit.predict(data)
-        assert list(inside.columns) == ["hi", "lo", "mid"]
+        again = fit.predict(frame)
+        assert list(inside.columns) == levels
         close(again.to_numpy(), inside.to_numpy(), 1e-10)
-        close(again.sum(axis=1), np.ones(len(data)), 1e-12)
-        plain = fit_fn("grade ~ x1 + x3", data)
+        close(again.sum(axis=1), np.ones(len(frame)), 1e-12)
+        plain = fit_fn("grade ~ x1 + x3", frame)
         close(
-            plain.predict(data.head(7)).to_numpy(),
+            plain.predict(frame.head(7)).to_numpy(),
             plain.predict().head(7).to_numpy(),
             1e-10,
         )
     with pytest.raises(sp.MethodIncompatibility, match="do not reproduce"):
-        fit.predict(data[data["site"] == 2].head())
+        fit.predict(frame[frame["site"] == 2].head())
 
 
 def test_string_outcome_with_a_built_formula_keeps_every_category(df):
@@ -1223,14 +1236,34 @@ def test_zero_inflated_fitted_vectors_moved_out_of_diagnostics(df):
     assert "predicted_overall" not in list(fit.diagnostics)
     assert all(np.ndim(v) == 0 for v in fit.diagnostics.values())
     assert len(fit.data_info["predicted_overall"]) == len(df)
-    with pytest.warns(DeprecationWarning, match="data_info"):
-        old = fit.diagnostics["predicted_overall"]
-    close(old, fit.data_info["predicted_overall"], 1e-12)
+    # the deprecated keys (1.39, DeprecationWarning) were removed in 1.41
+    for key in ("predicted_overall", "predicted_count", "predicted_structural_zero"):
+        assert key not in fit.diagnostics
+        assert fit.diagnostics.get(key) is None
+        with pytest.raises(KeyError):
+            fit.diagnostics[key]
     import pickle
 
     again = pickle.loads(pickle.dumps(fit))
-    with pytest.warns(DeprecationWarning):
-        assert len(again.diagnostics.get("predicted_count")) == len(df)
+    assert dict(again.diagnostics) == dict(fit.diagnostics)
+    np.testing.assert_array_equal(
+        again.data_info["predicted_overall"], fit.data_info["predicted_overall"]
+    )
+
+
+def test_zero_inflated_diagnostics_pickled_by_140_still_load():
+    """A 1.39 / 1.40 pickle of ``diagnostics`` unpickles as
+    ``_FittedArraysDict(scalars, arrays)``; it loads with the scalars kept
+    and the vectors (also in data_info) dropped, and re-pickles as a dict."""
+    import pickle
+
+    from statspai.regression.zeroinflated import _FittedArraysDict
+
+    back = _FittedArraysDict({"ll": -1.5, "aic": 7.0}, {"predicted_overall": [1.0]})
+    assert dict(back) == {"ll": -1.5, "aic": 7.0}
+    assert "predicted_overall" not in back
+    again = pickle.loads(pickle.dumps(back))
+    assert type(again) is dict and again == {"ll": -1.5, "aic": 7.0}
 
 
 # ---------------------------------------------------------------- sp.stata

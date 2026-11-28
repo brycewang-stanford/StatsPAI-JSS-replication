@@ -247,6 +247,7 @@ _CAUSAL_CHECKS: Tuple[_Check, ...] = (
         name="bacon_decomposition",
         question="Are TWFE weights non-negative across cohort comparisons?",
         applies_to=("did",),
+        applicability="multi_period",
         evidence_paths=_p("bacon_decomposition"),
         threshold=None,
         compare="exists",
@@ -371,7 +372,11 @@ _CAUSAL_CHECKS: Tuple[_Check, ...] = (
         name="balance_after",
         question="Is the post-match standardised mean difference acceptable?",
         applies_to=("matching",),
-        evidence_paths=_p("balance", "max_smd_after"),
+        evidence_paths=_pp(
+            ("balance", "max_smd_after"),
+            ("max_abs_smd_after",),
+            ("_audit_max_smd_after",),
+        ),
         threshold=_SMD_MAX,
         compare="less_passes",
         suggest_function="sp.balance_table",
@@ -397,7 +402,10 @@ _CAUSAL_CHECKS: Tuple[_Check, ...] = (
         name="placebo_inference",
         question="Has placebo-permutation inference been run on donor units?",
         applies_to=("synth",),
-        evidence_paths=_p("placebo_inference"),
+        # sp.sdid records the resampling behind its standard error:
+        # ``placebo_inference`` for the placebo variance, and
+        # ``resampling_inference`` for the bootstrap / jackknife.
+        evidence_paths=_pp(("placebo_inference",), ("resampling_inference",)),
         threshold=None,
         compare="exists",
         suggest_function="sp.synth_sensitivity",
@@ -467,7 +475,7 @@ _CAUSAL_CHECKS: Tuple[_Check, ...] = (
         name="ovb_sensitivity",
         question="Has omitted-variable bias sensitivity been quantified?",
         applies_to=("matching", "dml", "generic"),
-        evidence_paths=_p("oster"),
+        evidence_paths=_pp(("oster",), ("cinelli_hazlett",), ("evalue",)),
         threshold=None,
         compare="exists",
         suggest_function="sp.oster_delta",
@@ -517,7 +525,9 @@ _REGRESSION_CHECKS: Tuple[_Check, ...] = (
         name="robust_se",
         question="Are robust / clustered standard errors used?",
         applies_to=("regression",),
-        evidence_paths=_p("robust"),
+        # ``_audit_se_kind`` is what the fit recorded about its variance,
+        # whatever key the estimator uses (see _derived_evidence).
+        evidence_paths=_pp(("_audit_se_kind",), ("robust",)),
         threshold=None,
         compare="not_nonrobust",
         suggest_function=None,
@@ -590,6 +600,82 @@ _REGRESSION_CHECKS: Tuple[_Check, ...] = (
         "asymptotic normality; the wild cluster bootstrap is the "
         "standard remedy (Cameron-Gelbach-Miller 2008; "
         "MacKinnon-Webb 2017).",
+    ),
+)
+
+
+#: Causal-forest checks (``sp.causal_forest``). The evidence is built from
+#: the fitted forest by :func:`statspai.smart._audit_forest.forest_evidence`.
+_FOREST_OVERLAP_MAX_SHARE = 0.05  # = CausalForest.NUISANCE_OVERLAP_MAX_SHARE
+_FOREST_CHECKS: Tuple[_Check, ...] = (
+    _Check(
+        name="overlap",
+        question="Do the forest's propensities stay inside [0.01, 0.99] "
+        "(at most 5% of units outside)?",
+        applies_to=("forest",),
+        evidence_paths=_p("nuisance_overlap", "share_outside"),
+        threshold=_FOREST_OVERLAP_MAX_SHARE,
+        compare="less_passes",
+        suggest_function="sp.forest_diagnostics",
+        importance="high",
+        rationale="The doubly robust ATE / ATT divide by W_hat and 1 - W_hat; "
+        "with propensities near 0 or 1 they rest on a few units.",
+        applicability="forest_overlap",
+    ),
+    _Check(
+        name="calibration_mean",
+        question="Is the mean forest prediction calibrated (the 95% CI of "
+        "the calibration test's mean coefficient covers 1)?",
+        applies_to=("forest",),
+        evidence_paths=_p("calibration", "mean_distance_from_one"),
+        threshold=1.0,
+        compare="less_passes",
+        suggest_function="sp.calibration_test",
+        importance="high",
+        rationale="grf::test_calibration: a mean coefficient of 1 says the "
+        "average of the CATE predictions is right; the value is "
+        "|beta - 1| in CI half-widths.",
+        applicability="forest_calibration_mean",
+    ),
+    _Check(
+        name="heterogeneity_detected",
+        question="Does the calibration test detect heterogeneity (one-sided "
+        "p < 0.05 on the differential coefficient)?",
+        applies_to=("forest",),
+        evidence_paths=_p("calibration", "p_differential"),
+        threshold=0.05,
+        compare="less_passes",
+        suggest_function="sp.rate",
+        importance="medium",
+        rationale="Without a significantly positive differential coefficient "
+        "the CATE ranking is not distinguishable from a constant effect; "
+        "do not report subgroup effects from it.",
+        applicability="forest_heterogeneity",
+    ),
+    _Check(
+        name="honest_splitting",
+        question="Were the trees honest (splits and leaf estimates on "
+        "different subsamples)?",
+        applies_to=("forest",),
+        evidence_paths=_p("honest_splitting", "honesty_fraction"),
+        threshold=0.0,
+        compare="greater_passes",
+        suggest_function="sp.causal_forest",
+        importance="high",
+        rationale="The forest's confidence intervals rely on honesty "
+        "(Wager-Athey 2018); without it they are not valid.",
+    ),
+    _Check(
+        name="oob_predictions",
+        question="Does every training row have an out-of-bag prediction?",
+        applies_to=("forest",),
+        evidence_paths=_p("oob_predictions", "n_rows_without_oob_prediction"),
+        threshold=0.5,
+        compare="less_passes",
+        suggest_function="sp.causal_forest",
+        importance="low",
+        rationale="Training-sample statistics (ATE, calibration, RATE) must "
+        "use OOB predictions; rows without one need more trees.",
     ),
 )
 
@@ -669,8 +755,50 @@ def _rule_overidentified(model_info: Dict[str, Any]) -> Optional[str]:
 #: the check cannot be asked of this fit, or ``None`` when it can (or when the
 #: stored metadata is insufficient to decide -- the check is then evaluated
 #: normally rather than silently dropped).
+def _forest_rule(name: str) -> Any:
+    def rule(model_info: Dict[str, Any]) -> Optional[str]:
+        from ._audit_forest import not_applicable
+
+        return not_applicable(name, model_info)
+
+    return rule
+
+
+def _rule_multi_period(model_info: Dict[str, Any]) -> Optional[str]:
+    """A Goodman-Bacon decomposition needs staggered timing.
+
+    A two-period ``sp.did`` has one comparison, so there are no TWFE
+    weights to decompose and the check does not exist for the fit.
+    """
+    if model_info.get("_audit_two_period"):
+        return "two-period design: one 2x2 comparison, nothing to decompose"
+    return None
+
+
+#: Checks whose evidence cannot be produced from a two-period design. They
+#: stay ``missing`` -- parallel trends *is* untested, and that is a property
+#: of the design the reader must know -- but no function is suggested: the
+#: suggestion used to send the caller to ``sp.pretrends_test`` /
+#: ``sp.honest_did``, which fail without a pre-treatment period.
+_UNTESTABLE_ON_TWO_PERIODS = {
+    "parallel_trends": (
+        "cannot be tested on a two-period design: there is no pre-treatment "
+        "period. Parallel trends rests on the argument for the design, or on "
+        "earlier periods of data."
+    ),
+    "honest_did": (
+        "needs pre-treatment event-study coefficients, which a two-period "
+        "design does not have."
+    ),
+}
+
+
 _APPLICABILITY_RULES: Dict[str, Any] = {
     "overidentified": _rule_overidentified,
+    "multi_period": _rule_multi_period,
+    "forest_overlap": _forest_rule("overlap"),
+    "forest_calibration_mean": _forest_rule("calibration_mean"),
+    "forest_heterogeneity": _forest_rule("heterogeneity_detected"),
 }
 
 
@@ -960,8 +1088,150 @@ _OBSERVATIONAL_TREATMENT_CHECKS: Tuple[_Check, ...] = tuple(
 )
 
 
+def _recorded_se(model_info: Dict[str, Any]) -> Optional[str]:
+    """The variance estimator a regression fit recorded, in one vocabulary.
+
+    ``"cluster (<columns>)"`` for a cluster-robust fit, the estimator's own
+    label (``"hc1"``, ``"hetero"``) for a heteroskedasticity-robust one,
+    ``"nonrobust"`` for the classical variance, ``None`` when the fit
+    recorded nothing about it.
+    """
+    from ..core.next_steps import _se_kind
+
+    keys = ("robust", "vcov_type", "clustervar", "cluster", "cluster_var", "se_type")
+    if not any(model_info.get(k) not in (None, "", [], ()) for k in keys):
+        return None
+    view = dict(model_info)
+    if not view.get("vcov_type") and view.get("se_type"):
+        view["vcov_type"] = view["se_type"]  # FEOLSResult (sp.hdfe_ols)
+    kind = _se_kind(view)
+    if kind == "cluster":
+        cols = view.get("clustervar") or view.get("cluster") or view.get("cluster_var")
+        if isinstance(cols, (list, tuple)):
+            cols = " + ".join(str(c) for c in cols)
+        return f"cluster ({cols})" if cols else "cluster"
+    if kind == "robust":
+        robust = str(view.get("robust") or "").strip()
+        if robust and robust.lower() not in ("nonrobust", "none"):
+            return robust
+        return str(view.get("vcov_type") or "robust")
+    return "nonrobust"
+
+
+def _derived_evidence(model_info: Dict[str, Any], method_label: str) -> Dict[str, Any]:
+    """Evidence the fit already carries under an estimator's own key names.
+
+    The checklist looks for ``placebo_inference``, ``pretreatment_rmse_ratio``
+    and a post-matching SMD under names no estimator writes, so a
+    ``sp.synth`` fit that ran its in-space placebos and a ``sp.match`` fit
+    that stored its balance table were both told the check was missing.
+    Returns the keys to add; nothing here re-fits or reads data.
+    """
+    import numpy as np
+
+    from ..core._agent_summary import _max_covariate_smd
+
+    extra: Dict[str, Any] = {}
+    # sp.synth: in-space placebo inference ran as part of the fit.
+    n_placebos = _as_int(model_info.get("n_placebos"))
+    placebo_p = _as_float(model_info.get("placebo_pvalue"))
+    if n_placebos and placebo_p is not None and "placebo_inference" not in model_info:
+        extra["placebo_inference"] = {"n_placebos": n_placebos, "pvalue": placebo_p}
+    # sp.synth: pre-period RMSPE over the pre-period SD of the treated unit
+    # (the ratio result.violations() thresholds).
+    pre_rmspe = _as_float(model_info.get("pre_treatment_rmse"))
+    if (
+        pre_rmspe is not None
+        and "pretreatment_rmse_ratio" not in model_info
+        and model_info.get("Y_treated") is not None
+        and model_info.get("times") is not None
+        and model_info.get("treatment_time") is not None
+    ):
+        try:
+            y_treated = np.asarray(model_info["Y_treated"], dtype=float)
+            times = np.asarray(model_info["times"])
+            pre = y_treated[times < model_info["treatment_time"]]
+            pre_sd = float(np.std(pre, ddof=1)) if pre.size >= 2 else 0.0
+        except (TypeError, ValueError):
+            pre_sd = 0.0
+        if pre_sd > 0:
+            extra["pretreatment_rmse_ratio"] = pre_rmspe / pre_sd
+    # Regression: the variance estimator. sp.regress keeps ``robust`` and
+    # puts a cluster in ``cluster`` (leaving robust='nonrobust'); sp.feols
+    # uses ``vcov_type`` / ``clustervar``. A clustered fit read through
+    # ``robust`` alone was reported as failed (regress, panel) or missing
+    # (feols).
+    se_kind = _recorded_se(model_info)
+    if se_kind is not None:
+        extra["_audit_se_kind"] = se_kind
+    # Matching / weighting: the post-adjustment SMD, wherever it is stored.
+    smd = _max_covariate_smd(model_info)
+    if smd is not None:
+        extra["_audit_max_smd_after"] = smd
+    # Two-period DiD (sp.did without id, "Difference-in-Differences (2x2)"):
+    # no pre-period exists.
+    if "(2x2)" in method_label.lower():
+        extra["_audit_two_period"] = True
+    return extra
+
+
+def _verdict(result: Any, n_failed: int) -> Dict[str, Any]:
+    """One instruction for the reader: what to report, and why.
+
+    Built from ``result.report()`` (the interval the fit's own diagnostics
+    support). A checklist with every box ticked is not a verdict: a
+    sensitivity analysis that was run counts as evidence present whatever
+    it found.
+    """
+    rep = None
+    reporter = getattr(result, "report", None)
+    if callable(reporter):
+        try:
+            rep = reporter()
+        except Exception as exc:  # the audit must still return its checklist
+            from ..core._fallback import warn_fallback
+
+            warn_fallback(
+                "computing the audit verdict from result.report()",
+                exc,
+                "the verdict falls back to the count of failed checks",
+            )
+            rep = None
+    if not isinstance(rep, dict):
+        return {
+            "action": "review_failed_checks" if n_failed else "no_rule",
+            "reason": (
+                f"{n_failed} check(s) failed; no reporting rule covers this "
+                "result, so read the failed checks before reporting."
+                if n_failed
+                else "no reporting rule covers this result."
+            ),
+        }
+    action = {
+        "conventional": "report",
+        "adjusted": "report_adjusted",
+        "caution": "report_with_caveat",
+        "refuse": "do_not_report",
+    }[rep["status"]]
+    out: Dict[str, Any] = {
+        "action": action,
+        "estimate": rep.get("estimate"),
+        "ci": rep.get("ci"),
+        "ci_method": rep.get("ci_method"),
+        "reason": rep.get("refuse")
+        or " ".join(rep.get("basis") or [])
+        or "no diagnostic stored on the fit contradicts the conventional interval.",
+    }
+    return out
+
+
 @accepts_aliases(treat="treatment")
-def audit(result: Any, *, treatment: Optional[str] = None) -> "AuditReport":
+def audit(
+    result: Any,
+    *,
+    treatment: Optional[str] = None,
+    evidence: Optional[Dict[str, Any]] = None,
+) -> "AuditReport":
     """Reviewer-checklist audit of a fitted StatsPAI result.
 
     Returns the *missing-evidence* view: which robustness / sensitivity /
@@ -986,6 +1256,15 @@ def audit(result: Any, *, treatment: Optional[str] = None) -> "AuditReport":
         otherwise escape. Has no effect on designs whose family already carries
         these checks (matching / DML / IV / …). Descriptive regressions (no
         treatment declared) are never flagged.
+    evidence : dict, optional
+        Follow-up checks already run on this fit that the result object does
+        not hold, keyed by the checklist's evidence name (``"honest_did"``,
+        ``"bacon_decomposition"``, ``"bandwidth_sensitivity"``,
+        ``"placebo_cutoff"``, ``"anderson_rubin"``, ``"oster"``,
+        ``"cinelli_hazlett"``, ``"evalue"``), each a non-empty dict such as
+        ``{"has_run": True}``. A key the result already carries is not
+        overridden. The MCP server passes the checks a session ran on the
+        cached fit.
 
     Returns
     -------
@@ -996,14 +1275,20 @@ def audit(result: Any, *, treatment: Optional[str] = None) -> "AuditReport":
         - ``method`` (str) — the estimator's name
         - ``method_family`` (str) — one of ``"did"`` / ``"rd"`` / ``"iv"``
           / ``"synth"`` / ``"matching"`` / ``"dml"`` / ``"hte"`` /
-          ``"regression"`` / ``"generic"``
+          ``"regression"`` / ``"generic"``, or ``"forest"`` for a fitted
+          ``sp.causal_forest`` (overlap, calibration test, heterogeneity,
+          honest splitting, out-of-bag coverage; the calibration test is
+          computed from the forest's out-of-bag predictions)
         - ``checks`` (list[dict]) — every check the estimator family
           lists, each with ``name`` / ``question`` / ``status`` /
           ``severity`` / ``value`` / ``threshold`` / ``suggest_function``
           / ``rationale``. ``status`` is ``"passed"``, ``"failed"``,
           ``"missing"`` or ``"not_applicable"``; a not-applicable check
           (e.g. an over-identification test on a just-identified IV fit)
-          also carries a ``reason`` and never a ``suggest_function``.
+          also carries a ``reason`` and never a ``suggest_function``. A
+          ``missing`` check that the design cannot supply (a pre-trend test
+          on a two-period DiD) carries a ``reason`` and no
+          ``suggest_function`` either.
         - ``summary`` (dict) — count of ``passed`` / ``failed`` /
           ``missing`` / ``not_applicable``, and ``n_total``, the number
           of *applicable* checks (``passed + failed + missing``)
@@ -1032,8 +1317,12 @@ def audit(result: Any, *, treatment: Optional[str] = None) -> "AuditReport":
     >>> audit_card = sp.audit(r)
     >>> for c in audit_card['checks']:
     ...     if c['status'] == 'missing' and c['importance'] == 'high':
-    ...         print(c['suggest_function'])
-    sp.pretrends_test
+    ...         print(c['name'], c['suggest_function'])
+    parallel_trends None
+
+    Two periods leave parallel trends untested and untestable, so the check
+    is missing and no function is suggested (``c['reason']`` says why). On
+    a design with pre-periods the same entry names ``sp.pretrends_test``.
 
     See Also
     --------
@@ -1047,13 +1336,26 @@ def audit(result: Any, *, treatment: Optional[str] = None) -> "AuditReport":
         Action-oriented recommendations for what to do next.
     """
     from ..core.next_steps import _detect_family
+    from ._audit_forest import forest_evidence, is_causal_forest
 
     method = getattr(result, "method", None)
-    if method is None:
+    forest = is_causal_forest(result)
+    if forest:
+        # A fitted CausalForest has no method / model_info; it used to fall
+        # through to the regression pool (robust SEs, Oster bounds).
+        family = "forest"
+        method_label = "causal_forest"
+    elif method is None:
         # EconometricResults: family determined from model_type.
         mi = getattr(result, "model_info", None) or {}
         model_type = (mi.get("model_type", "") or "").lower()
-        if any(k in model_type for k in ("iv", "2sls", "liml", "gmm")):
+        # Whole-word "iv": "OLS (StatsPAI native)" contains the letters and
+        # an OLS fit was audited against the IV checklist.
+        import re as _re
+
+        if any(k in model_type for k in ("2sls", "liml", "gmm")) or _re.search(
+            r"\biv\b", model_type
+        ):
             family = "iv"
         elif any(k in model_type for k in ("panel", "fixed", "random")):
             family = "regression"
@@ -1068,14 +1370,36 @@ def audit(result: Any, *, treatment: Optional[str] = None) -> "AuditReport":
     # EconometricResults stores diagnostics under .diagnostics, not
     # model_info. Merge both so cross-class checks find their evidence.
     diag = getattr(result, "diagnostics", None) or {}
+    if forest:
+        model_info, diag = forest_evidence(result), {}
+    if not model_info and not diag:
+        # FEOLSResult (sp.hdfe_ols) has no model_info mapping: its variance
+        # choice is on attributes.
+        se_type = getattr(result, "se_type", None)
+        cluster_info = getattr(result, "cluster_info", None)
+        if isinstance(se_type, str):
+            model_info = {"se_type": se_type}
+            if isinstance(cluster_info, dict) and cluster_info.get("cluster"):
+                model_info["clustervar"] = cluster_info["cluster"]
     if diag:
         merged = dict(model_info)
         for k, v in diag.items():
             merged.setdefault(k, v)
         model_info = merged
 
+    if not forest:
+        derived = _derived_evidence(model_info, method_label)
+        if derived or evidence:
+            model_info = dict(model_info)
+            for k, v in derived.items():
+                model_info.setdefault(k, v)
+            for k, v in (evidence or {}).items():
+                model_info.setdefault(k, v)
+
     pool: Sequence[_Check] = (
-        _CAUSAL_CHECKS if family != "regression" else _REGRESSION_CHECKS
+        _FOREST_CHECKS
+        if forest
+        else _CAUSAL_CHECKS if family != "regression" else _REGRESSION_CHECKS
     )
 
     checks: List[Dict[str, Any]] = []
@@ -1128,23 +1452,36 @@ def audit(result: Any, *, treatment: Optional[str] = None) -> "AuditReport":
             # here to mark missing-but-important consistently.
             severity_out = "warning" if chk.importance == "high" else "info"
 
-        checks.append(
-            {
-                "name": chk.name,
-                "question": chk.question,
-                "status": status,
-                "severity": severity_out,
-                "importance": chk.importance,
-                "value": (
-                    value
-                    if (isinstance(value, (int, float, str, bool)) or value is None)
-                    else str(value)
-                ),
-                "threshold": chk.threshold,
-                "suggest_function": chk.suggest_function,
-                "rationale": chk.rationale,
-            }
-        )
+        entry: Dict[str, Any] = {
+            "name": chk.name,
+            "question": chk.question,
+            "status": status,
+            "severity": severity_out,
+            "importance": chk.importance,
+            "value": (
+                value
+                if (isinstance(value, (int, float, str, bool)) or value is None)
+                else str(value)
+            ),
+            "threshold": chk.threshold,
+            "suggest_function": chk.suggest_function,
+            "rationale": chk.rationale,
+        }
+        if chk.compare == "exists" and status == "passed":
+            # "passed" here records that the analysis was run. What it
+            # found is in ``value`` and in the audit's ``verdict``.
+            entry["note"] = (
+                "evidence recorded: the analysis was run. This is not a "
+                "finding that the estimate is robust; see 'verdict'."
+            )
+        if (
+            status == "missing"
+            and model_info.get("_audit_two_period")
+            and chk.name in _UNTESTABLE_ON_TWO_PERIODS
+        ):
+            entry["suggest_function"] = None
+            entry["reason"] = _UNTESTABLE_ON_TWO_PERIODS[chk.name]
+        checks.append(entry)
 
     # Model-type signature for checks that are specific to one estimator within
     # a family (e.g. Cox / Tobit / Heckman all share a broad family but each
@@ -1154,7 +1491,7 @@ def audit(result: Any, *, treatment: Optional[str] = None) -> "AuditReport":
     # evaluator already receives, so it sees the same data the check would
     # otherwise try to read. We rebuild the merge here rather than plumbing
     # the merged dict through (it is small; a few keys).
-    diag_for_gate = getattr(result, "diagnostics", None) or {}
+    diag_for_gate = {} if forest else (getattr(result, "diagnostics", None) or {})
 
     for chk in pool:
         if family not in chk.applies_to:
@@ -1239,6 +1576,7 @@ def audit(result: Any, *, treatment: Optional[str] = None) -> "AuditReport":
     report = {
         "method": method_label,
         "method_family": family,
+        "verdict": _verdict(result, n_failed),
         "checks": checks,
         "summary": {
             "passed": n_passed,

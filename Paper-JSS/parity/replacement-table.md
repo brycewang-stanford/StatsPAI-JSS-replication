@@ -62,7 +62,7 @@ a known truth on a controlled DGP is the only evidence that can exist.
 
 - Rows: 149
 - Relationship: 130 equivalent; 1 subset; 5 superset; 7 partial; 6 new
-- Evidence tier: 125 bit-exact; 13 aligned; 7 analytical; 3 test-covered, not tier-graded; 1 published
+- Evidence tier: 126 bit-exact; 13 aligned; 8 analytical; 2 test-covered, not tier-graded
 
 ## Table
 
@@ -99,7 +99,7 @@ a known truth on a controlled DGP is the only evidence that can exist.
 | Beta regression | `betareg::betareg` | `betareg` | `sp.betareg` | equivalent | **bit-exact** — vs `betareg::betareg(link.phi="log")` — `tests/r_parity/61_betareg.py` betareg SEs are expected-information (documented) |
 | Fractional response | `stats::glm(quasibinomial)` | `fracreg` | `sp.fracreg` | equivalent | **bit-exact** — vs `stats::glm(quasibinomial('logit')) [fractional response]` — `tests/reference_parity/test_glm_ext_parity.py` |
 | Quantile regression | `quantreg::rq` | `qreg`, `sqreg`, `ivqreg` | `sp.qreg`, `sp.sqreg`, `sp.ivqreg` | equivalent | **bit-exact** — vs `quantreg::rq` — `tests/r_parity/40_qreg.py` |
-| Bivariate probit | `GJRM::gjrm` | `biprobit` | `sp.biprobit` | equivalent | **bit-exact** — vs `R VGAM::vglm(binom2.rho) bivariate probit` — `tests/reference_parity/test_biprobit_parity.py` |
+| Bivariate probit | `GJRM::gjrm` | `biprobit` | `sp.biprobit` | equivalent | **bit-exact** — vs `GJRM::gjrm(margins = c("probit", "probit"), model = "B", copula = "N"); Stata side is the built-in biprobit (canonical). GJRM's bivariate normal CDF (VGAM::pbinorm) is accurate to about 1e-7, which is the size of the R gap` — `tests/r_parity/91_biprobit.py` |
 | Endogenous treatment | `sampleSelection` | `etregress` | `sp.etregress` | equivalent | **bit-exact** — vs `Stata 18 MP official `etregress` (Maddala 1983 model)` — `tests/reference_parity/test_etregress_stata_parity.py` |
 | **DiD: classical 2x2** | `did2s::did2s` | `didregress` | `sp.did_2x2` | equivalent | **bit-exact** — vs `Stata 18 MP regress [aw=w], robust (aweight HC1)` — `tests/reference_parity/test_did2x2_ddd_weighted_robust_parity.py` |
 | **DiD: Callaway--Sant'Anna** | `did::att_gt` + `aggte` | `csdid` | `sp.callaway_santanna` + `sp.aggte` | equivalent | **bit-exact** — vs `did::att_gt + aggte` — `tests/r_parity/04_csdid.py` modulo the simple-ATT variance convention |
@@ -159,7 +159,7 @@ a known truth on a controlled DGP is the only evidence that can exist.
 | **Weighting: overlap** | `PSweight::*` | --- | `sp.overlap_weights`, `sp.trimming` | equivalent | **bit-exact** — vs `WeightIt::weightit 1.7.0 (method='glm'), R 4.5.2` — `tests/reference_parity/test_overlap_weights_r_parity.py` |
 | **IPW** | `WeightIt::weightit` | `teffects ipw` | `sp.ipw` | equivalent | **bit-exact** — vs `base R stats::glm(binomial) + hand-rolled Hajek weighted means` — `tests/reference_parity/test_ipw_parity.py` |
 | **AIPW / doubly robust** | `AIPW::AIPW` | `teffects aipw`, `teffects ipwra` | `sp.aipw`, `sp.doubly_robust` | equivalent | **bit-exact** — vs `Stata teffects aipw (ATE, POmeans); R AIPW::AIPW 0.6.9.3 stratified_fit(k_split = 1)` — `tests/reference_parity/test_teffects_R_parity.py` |
-| **Balance diagnostics** | `cobalt::bal.tab` | `pstest` | `sp.balance_diagnostics`, `sp.love_plot`, `sp.ps_balance` | equivalent | **published** — vs `published reference values (tests/external_parity/PUBLISHED_REFERENCE_VALUES.md)` — `tests/external_parity/test_barrett_causal_inference_in_r.py` |
+| **Balance diagnostics** | `cobalt::bal.tab` | `pstest` | `sp.balance_diagnostics`, `sp.love_plot`, `sp.ps_balance` | equivalent | **bit-exact** — vs `cobalt::bal.tab and cobalt::col_w_smd / col_w_vr / col_w_ks / col_w_mean / col_w_sd; halfmoon::bal_energy and bal_vr` — `tests/reference_parity/test_matching_balance_r_parity.py` |
 | **Decomposition: Oaxaca** | `oaxaca::oaxaca`, `ddecompose::oaxaca_blinder_decomposition` | `oaxaca` | `sp.decompose(method="oaxaca")`, `sp.oaxaca` | superset | **bit-exact** — vs `oaxaca::oaxaca` — `tests/r_parity/30_oaxaca.py` five reference conventions |
 | **Decomposition: RIF** | `dineq::rif`, `rifreg` | `rifhdreg` | `sp.rifreg`, `sp.rif_decomposition` | equivalent | **bit-exact** — vs `R rifreg::rifreg (variance, quantiles) and dineq::rif + lm (Gini)` — `tests/reference_parity/test_decomp_R_parity.py` |
 | **Decomposition: DFL** | `ddecompose` | `dfl` (user-contrib) | `sp.dfl_decompose` | equivalent | **bit-exact** — vs `ddecompose::dfl_decompose` — `tests/r_parity/31_dfl.py` |
@@ -211,9 +211,9 @@ a known truth on a controlled DGP is the only evidence that can exist.
 | **Sensitivity: Oster** | `robomit::*` | `psacalc` | `sp.oster_bounds`, `sp.oster_delta` | equivalent | **bit-exact** — vs `Stata psacalc (Oster); R robomit::o_delta / o_beta` — `tests/reference_parity/test_inference_sens_R_parity.py` |
 | **Sensitivity: sensemakr** | `sensemakr::sensemakr` | `sensemakr` | `sp.sensemakr` | equivalent | **bit-exact** — vs `sensemakr::sensemakr` — `tests/r_parity/22_sensemakr.py` |
 | **Sensitivity: Rosenbaum bounds** | `rbounds::*` | `rbounds` | `sp.rosenbaum_bounds`, `sp.rosenbaum_gamma` | equivalent | **bit-exact** — vs `R DOS2::senWilcox (Rosenbaum); Stata rbounds; R stats::binom.test (sign test); R rbounds::psens (zero_method='wilcox', 4-dp)` — `tests/reference_parity/test_inference_sens_R_parity.py` |
-| **Sensitivity: specification curve** | `specr::specr` | --- | `sp.spec_curve` | equivalent | **analytical** — `tests/reference_parity/test_spec_curve_fe_Stata_parity.py` |
+| **Sensitivity: specification curve** | `specr::specr` | --- | `sp.spec_curve` | equivalent | **analytical** — `tests/reference_parity/test_gaps_econ_parity.py` |
 | **Sensitivity: breakdown frontier** | `breakdown`-style | --- | `sp.breakdown_frontier`, `sp.breakdown_m` | equivalent | **aligned** — vs `HonestDiD::findOptimalFLCI 0.2.8 (Rambachan & Roth), breakdown by uniroot on the bound facing zero` — `tests/reference_parity/test_did_synth_R_parity.py` |
-| **Output: regression tables** | `modelsummary::msummary`, `stargazer`, `texreg` | `esttab`, `outreg2` | `sp.modelsummary`, `sp.etable`, `sp.regtable` | superset | test-covered, not tier-graded — `tests/test_export_input_contract.py` |
+| **Output: regression tables** | `modelsummary::msummary`, `stargazer`, `texreg` | `esttab`, `outreg2` | `sp.modelsummary`, `sp.etable`, `sp.regtable` | superset | **analytical** — `tests/reference_parity/test_gaps_econ_parity.py` |
 | **Output: marginal effects** | `marginaleffects::*` | `margins` | `sp.margins`, `sp.margins_at`, `sp.marginsplot` | equivalent | **bit-exact** — vs `Stata 18 margins, at(...); R marginaleffects::avg_predictions` — `tests/reference_parity/test_r2_postest_parity.py` |
 | **Agent surface** | --- | --- | `sp.list_functions`, `sp.describe_function`, `sp.function_schema`, `sp.recommend` | new | test-covered, not tier-graded — `tests/reference_parity/test_vcov_refit_identity.py` |
 | **Workflow / paper assistant** | --- | --- | `sp.paper`, `sp.causal_question`, `sp.methods_appendix` | new | test-covered, not tier-graded — `tests/test_docs_call_signatures.py` |

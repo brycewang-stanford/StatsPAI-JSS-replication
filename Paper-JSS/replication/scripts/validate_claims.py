@@ -445,11 +445,11 @@ REQUIRED_SNIPPETS = {
         "multi-axis sensitivity workflow",
     ],
     "pyproject.toml": [
-        "Validation-tiered causal inference and econometrics workflows for Python",
+        "validation-tiered against Stata and R",
         "Development Status :: 4 - Beta",
     ],
     "docs/index.md": [
-        "Validation-tiered Python workflows",
+        "validation-tiered against Stata and R",
         "Registered functions are discoverable programmatically",
     ],
     "docs/guides/synth.md": [

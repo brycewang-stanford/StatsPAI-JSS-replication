@@ -28,19 +28,31 @@ from scipy import stats
 from scipy.optimize import linprog
 
 from .._aliases import accepts_formula_first
-from .._input_validation import check_columns, missing_named_columns
+from .._input_validation import (
+    MissingPolicy,
+    check_columns,
+    checks_input,
+    missing_named_columns,
+)
 from ..core._call_record import records_call
+from ..core._fitted_series import StoredFitMixin
 from ..core.results import CausalResult, EconometricResults
 from ..exceptions import ColumnNotFound, MethodIncompatibility
+from ..output._lineage import records_provenance
 
 
 def _as_float_array(value: object) -> np.ndarray:
     return np.asarray(value, dtype=float)
 
 
-class QuantileRegressionResult(CausalResult):
+class QuantileRegressionResult(StoredFitMixin, CausalResult):
     """``sp.qreg`` result: a ``CausalResult`` whose coefficient accessors
     cover every regressor.
+
+    ``fitted_values()`` is the fitted conditional quantile ``x'b`` and
+    ``residuals()`` is ``y - x'b`` on the estimation sample;
+    ``as_series=True`` labels them by the data rows used
+    (:attr:`sample_index`).
 
     ``estimate`` / ``se`` / ``ci`` stay the first regressor's (the headline
     of the causal-result interface), but ``params``, ``std_errors``,
@@ -87,6 +99,8 @@ class QuantileRegressionResult(CausalResult):
 
 @records_call("qreg")
 @accepts_formula_first()
+@checks_input("qreg", outcome=("formula", "y"))
+@records_provenance("sp.qreg")
 def qreg(
     data: pd.DataFrame,
     formula: Optional[str] = None,
@@ -98,6 +112,8 @@ def qreg(
     cluster: Optional[str] = None,
     kernel_scale: str = "mad",
     weights: Optional[object] = None,
+    *,
+    missing: MissingPolicy = "drop",
 ) -> CausalResult:
     """
     Quantile regression at a single quantile.
@@ -155,7 +171,8 @@ def qreg(
 
         Every choice reports t(N - k) p-values and intervals, as Stata
         ``qreg`` / ``qreg2`` and R ``quantreg::summary.rq`` do (normal
-        before 1.32).
+        before 1.32). Each may also be written in Stata's wrapper,
+        ``vce='vce(robust)'`` or ``vce='vce(cluster f)'``.
     cluster : str, optional
         Cluster column; implies ``vce='cluster'``. Rows with a missing
         cluster id are dropped, as ``qreg2`` does.
@@ -174,6 +191,15 @@ def qreg(
         sparsity has no meaning for a weighted sample (Stata ``qreg``
         switches to ``vce(robust)`` under ``pweight`` for the same reason).
         Weights must be positive; rows with a missing weight are dropped.
+    missing : {'drop', 'raise'} or dict, default 'drop'
+        Rows with a missing value in a column the call uses (outcome,
+        regressors, weights, cluster). ``'drop'`` deletes them listwise and
+        reports the count; ``'raise'`` refuses the data with a
+        ``DataInsufficient`` that names each column and its count.
+        A dict sets the rule per role, e.g. ``{'response': 'raise',
+        'predictors': 'drop'}``: ``'response'`` is the outcome,
+        ``'predictors'`` every other column the call uses (weights and
+        cluster included), and a role left out is ``'drop'``.
 
     Returns
     -------
@@ -221,13 +247,22 @@ def qreg(
     # Parse inputs
     if formula is not None:
         y_name, x_names = _parse_formula(formula)
-        if any(name not in data for name in [y_name] + x_names):
+        from ..core.utils import label_columns
+
+        # transformed / interaction terms, or a text / category regressor
+        # (patsy expands it into indicators; it used to be cast to float)
+        if any(name not in data for name in [y_name] + x_names) or label_columns(
+            data, x_names
+        ):
             # transformed, categorical or interaction terms: built as columns
             from ..core.utils import formula_to_columns
 
             data, y_name, x_names = formula_to_columns(formula, data)
     elif y is not None and x is not None:
         y_name, x_names = y, x
+        from ..core.utils import refuse_label_columns
+
+        refuse_label_columns(data, list(x_names), function="qreg")
     else:
         raise MethodIncompatibility("Provide either formula or (y, x)")
 
@@ -283,6 +318,8 @@ def qreg(
     X = np.column_stack(
         [np.ones(len(df))] + [df[v].values.astype(float) for v in x_names]
     )
+    # the unweighted design, for the stored fitted values / residuals
+    Y_raw, X_raw = Y, X
     if weights is not None:
         w_obs = df["__qreg_w__"].to_numpy(dtype=float)
         if not np.all(np.isfinite(w_obs)) or np.any(w_obs <= 0):
@@ -375,8 +412,10 @@ def qreg(
         )
         if kind == "cluster":
             model_info.update({"cluster": cluster, "n_clusters": n_clusters})
+    if isinstance(formula, str):
+        model_info["formula"] = formula
 
-    return QuantileRegressionResult(
+    out = QuantileRegressionResult(
         method=f"Quantile Regression (tau={quantile})",
         estimand=f"Q({quantile}) {x_names[0]}",
         estimate=main_coef,
@@ -389,6 +428,10 @@ def qreg(
         model_info=model_info,
         _citation_key="qreg",
     )
+    # fitted conditional quantile x'b and y - x'b, on the rows used
+    fitted = X_raw @ beta
+    out._store_fit(fitted, Y_raw - fitted, df.index, "qreg")
+    return out
 
 
 def sqreg(
@@ -720,7 +763,14 @@ def _parse_qreg_vce(
     """Resolve ``vce`` / ``cluster`` into ``(kind, cluster column)``."""
     import re
 
+    from ..core._vcov_spec import _VCE_WRAPPER
+
     raw = "" if vce is None else str(vce).strip()
+    # Stata's own spelling ``vce(cluster f)`` / ``vce(robust)`` is the bare
+    # one inside a wrapper, as the shared vce parser reads it.
+    wrapped = _VCE_WRAPPER.match(raw)
+    if wrapped is not None:
+        raw = wrapped.group("body").strip()
     m = re.fullmatch(r"(?i)cluster\s*(?:\(\s*([^()\s]+)\s*\)|\s+(\S+))?", raw)
     if m:
         named = m.group(1) or m.group(2)

@@ -28,6 +28,7 @@ import numpy as np
 import pandas as pd
 
 from .._aliases import accepts_aliases
+from .._input_validation import MissingPolicy, checks_input
 from ..core._call_record import records_call
 from ..core.results import CausalResult
 from ..exceptions import (
@@ -46,6 +47,7 @@ from ._staggered_rollout import (
     staggered_rollout,
     staggered_sa,
 )
+from ._workflow_spec import DiDStep, did_protocol
 from ._xtevent_smpath import xtevent_smpath
 from .aggte import aggte
 from .analysis import DIDAnalysis, did_analysis
@@ -88,6 +90,7 @@ from .functional_form import (
     distributional_did,
     functional_form_test,
 )
+from .fuzzy_did import FuzzyDiDResult, fuzzy_did
 from .gardner_2s import did_2stage, gardner_did
 from .harvest import HarvestDIDResult, harvest_did
 from .honest_did import (
@@ -100,6 +103,7 @@ from .influence import aggte_from_influence, influence_functions
 from .jwdid import jwdid
 from .misclassified import did_misclassified
 from .overlap_did import dl_propensity_score, overlap_weighted_did
+from .placebo_dates import assign_placebo_dates
 from .plots import bacon_plot, cohort_event_study_plot, did_plot, did_summary_plot
 from .plots import event_study_plot as enhanced_event_study_plot
 from .plots import (
@@ -135,6 +139,7 @@ from .summary import (
 from .sun_abraham import sun_abraham
 from .twowayfeweights import twowayfeweights
 from .wooldridge_did import drdid, etwfe, etwfe_emfx, twfe_decomposition, wooldridge_did
+from .workflow import DiDWorkflow, did_workflow
 from .xtevent import xtevent
 
 bjs = did_imputation
@@ -327,6 +332,7 @@ _CRIT_LEGACY = {
 @accepts_aliases(
     _strict=True, unit="id", controls="covariates", outcome="y", treatment="treat"
 )
+@checks_input("did", outcome=("y",), nan_ok=("treat",), inf_ok=("treat",))
 @_conv.track_explicit
 def did(
     data: pd.DataFrame,
@@ -363,6 +369,8 @@ def did(
     design: Any = None,
     parity: Optional[Literal["r", "stata"]] = None,
     crit_dist: Optional[str] = None,
+    *,
+    missing: MissingPolicy = "drop",
     **kwargs: Any,
 ) -> CausalResult:
     """
@@ -500,10 +508,9 @@ def did(
         Critical-value rule, forwarded to :func:`did_2x2` (``'t'`` /
         ``'residual'``) or :func:`sun_abraham` (``'t'`` / ``'normal'``)
         when ``method`` resolves to one of them; ``sp.did(...,
-        crit_dist=c)`` is then the same call as the estimator's. Both
-        warn (``FutureWarning``) when it is left unset and their default
-        would change in 1.41; pass ``'t'`` to adopt the Stata / fixest
-        rule now. ``'legacy'`` keeps the pre-1.41 rule of whichever
+        crit_dist=c)`` is then the same call as the estimator's. Left
+        unset, both use ``'t'``, the Stata / fixest rule (the default
+        since 1.41). ``'legacy'`` keeps the pre-1.41 rule of whichever
         estimator runs (``'residual'`` / ``'normal'``) and is a no-op for
         the methods without the option and under ``parity=``, so it can be
         passed before the method is known. Any other value with a method that has no
@@ -516,6 +523,16 @@ def did(
         ``pretrends`` / ``pretrend_method`` for the BJS imputation
         method, the synthetic-DiD options for ``'sdid'``. Anything else
         raises rather than being ignored.
+    missing : {'drop', 'raise'} or dict, default 'drop'
+        Rows with a missing value in a column the call uses (outcome,
+        regressors, weights, cluster). ``'drop'`` deletes them listwise and
+        reports the count; ``'raise'`` refuses the data with a
+        ``DataInsufficient`` that names each column and its count. A
+        missing cohort in ``treat`` means never treated and is not counted.
+        A dict sets the rule per role, e.g. ``{'response': 'raise',
+        'predictors': 'drop'}``: ``'response'`` is the outcome,
+        ``'predictors'`` every other column the call uses (weights and
+        cluster included), and a role left out is ``'drop'``.
 
     Returns
     -------
@@ -739,6 +756,22 @@ def did(
     # ── Normalize aliases ─────────────────────────────────────────── #
     _METHOD_ALIASES = {"did2s": "2x2"}
     method = _METHOD_ALIASES.get(method, method)
+
+    # A cohort estimator named explicitly gets the same reading of a 0/1
+    # treatment indicator as method='auto': the cohort is the first period
+    # with treat == 1 (0 = never treated).
+    if (
+        method in ("callaway_santanna", "cs", "sun_abraham", "sa", "sunab")
+        and id is not None
+        and treat != "_statspai_cohort"
+        and treat in data.columns
+        and set(data[treat].dropna().unique()) <= {0, 1, True, False}
+        and (data.groupby(id)[treat].nunique(dropna=True) > 1).any()
+    ):
+        derived = _indicator_to_cohort(data, treat=treat, id=id, time=time)
+        data = data.copy()
+        data["_statspai_cohort"] = derived
+        treat = "_statspai_cohort"
 
     # Methods whose estimator honours unit weights end-to-end (point
     # estimate, aggregation shares, and influence-function SEs).
@@ -995,6 +1028,9 @@ def did(
             panel=panel,
             allow_unbalanced_panel=allow_unbalanced_panel,
             design=design,
+            # cluster= used to be dropped on this branch, so the standard
+            # errors stayed clustered on the unit whatever was passed.
+            **({"clustervars": cluster} if cluster is not None else {}),
             **_parity_kw,
         )
         if aggregation is not None:
@@ -1209,6 +1245,10 @@ __all__ = [
     "event_study_convention",
     "did_analysis",
     "DIDAnalysis",
+    "did_workflow",
+    "did_protocol",
+    "DiDWorkflow",
+    "DiDStep",
     "did_multiplegt",
     "did_imputation",
     "bjs",
@@ -1217,6 +1257,9 @@ __all__ = [
     "cdlz_bunching",
     "xtevent",
     "xtevent_smpath",
+    "fuzzy_did",
+    "FuzzyDiDResult",
+    "assign_placebo_dates",
     "panel_match",
     "gardner_did",
     "did_2stage",

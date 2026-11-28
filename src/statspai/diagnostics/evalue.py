@@ -152,7 +152,6 @@ def evalue(
     sd: Optional[float] = None,
     delta: float = 1.0,
     true: Optional[float] = None,
-    rare_outcome: Optional[bool] = None,
     alpha: float = 0.05,
 ) -> "EValueResult":
     """Compute the E-value for sensitivity to unmeasured confounding.
@@ -170,8 +169,14 @@ def evalue(
           prefer :func:`evalue_rd` with cell counts for the exact value).
     se : float, optional
         Standard error of ``estimate``. Required for ``MD`` / ``OLS`` to
-        obtain a confidence-interval E-value; for ratio measures it is
-        used (with ``alpha``) to build a CI when ``ci`` is not given.
+        obtain a confidence-interval E-value. For ratio measures (``RR`` /
+        ``OR`` / ``HR``) it is the standard error of ``log(estimate)``, as
+        logit / Poisson / Cox fits report it, and the CI built from it when
+        ``ci`` is not given is ``estimate * exp(+/- z se)``.
+
+        .. versionchanged:: 1.41
+            For ratio measures ``se`` used to be applied on the ratio
+            scale (``estimate +/- z se``).
     ci : tuple (lower, upper), optional
         Confidence interval on the ``measure`` scale. Takes precedence
         over ``se`` for ratio measures.
@@ -183,6 +188,10 @@ def evalue(
         applies. ``rare=True`` treats OR/HR ~ RR; ``rare=False`` (the
         default) uses the exact common-outcome conversion to the RR
         scale (``sqrt(OR)`` for OR; the Ding-VanderWeele formula for HR).
+
+        .. versionchanged:: 1.41
+            The old spelling ``rare_outcome=`` (deprecated in 1.18) is
+            removed; pass ``rare=``.
     sd : float, optional
         Outcome standard deviation, required for ``measure='OLS'`` to
         standardise the coefficient.
@@ -193,8 +202,6 @@ def evalue(
         Reference value the confounding would have to move the estimate
         to. Defaults to the null: 1 for ratio measures, 0 for difference
         measures. A non-null ``true`` gives a "non-null" E-value.
-    rare_outcome : bool, optional
-        Deprecated alias for ``rare`` (kept for backwards compatibility).
     alpha : float, default 0.05
         Significance level used to build a CI from ``se`` when ``ci`` is
         not supplied (ratio measures).
@@ -231,8 +238,6 @@ def evalue(
                 "valid_measures": sorted(_VALID_MEASURES),
             },
         )
-    if rare is None and rare_outcome is not None:
-        rare = rare_outcome
     rare = _optional_bool(rare, "rare", context)
     if se is not None:
         se = _nonnegative_float(se, "se", context)
@@ -260,8 +265,15 @@ def evalue(
                 diagnostics={"context": context, "true": true_native},
             )
         if ci is None and se is not None:
+            # se is the standard error of log(estimate), what logit /
+            # poisson / cox report for a coefficient. Until 1.40.2 it was
+            # applied on the ratio scale (estimate +/- z se), which for
+            # RR = 2, se = 0.15 gave a lower limit of 1.71 instead of 1.49.
             z = sp_stats.norm.ppf(1 - alpha / 2)
-            ci = (estimate - z * se, estimate + z * se)
+            ci = (
+                float(estimate * np.exp(-z * se)),
+                float(estimate * np.exp(z * se)),
+            )
         rr = _ratio_to_rr(estimate, measure, rare)
         true_rr = _ratio_to_rr(true_native, measure, rare) if true_native > 0 else 0.0
         if ci is not None:
@@ -535,7 +547,6 @@ def evalue_from_result(
     result: Any,
     measure: str = "SMD",
     rare: Optional[bool] = None,
-    rare_outcome: Optional[bool] = None,
     true: Optional[float] = None,
     *,
     sd: Optional[float] = None,
@@ -552,7 +563,7 @@ def evalue_from_result(
         as a difference in means on the outcome's scale and divide it
         (with its SE and CI) by ``sd`` before converting to the risk-ratio
         scale; pass ``'RR'`` / ``'OR'`` / ``'HR'`` for ratio estimates.
-    rare, rare_outcome, true :
+    rare, true :
         Passed through to :func:`evalue`.
     sd : float, optional
         Standard deviation of the outcome, required for ``'SMD'`` /
@@ -642,7 +653,6 @@ def evalue_from_result(
         ci=ci,
         measure=measure,
         rare=rare,
-        rare_outcome=rare_outcome,
         true=true,
         alpha=getattr(result, "alpha", 0.05),
     )

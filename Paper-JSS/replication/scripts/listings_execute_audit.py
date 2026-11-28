@@ -68,6 +68,19 @@ OUT_MD = RESULTS_DIR / "listings_execute_audit.md"
 sys.path.insert(0, str(HERE))
 from _paths import STATSPAI_ROOT  # noqa: E402
 
+# The submission archive ships its source transliterated to ASCII
+# (StatsPAI scripts/ascii_source.py), string literals included, so a label
+# the released package prints as "Partial R\u00b2" reads "Partial R2" when
+# the archive runs. The manuscript prints what the released package
+# prints; a line also passes when the archive's own transliteration of it
+# is the output, and the audit reports how many lines needed that.
+if str(STATSPAI_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(STATSPAI_ROOT / "scripts"))
+from ascii_source import ascii_source_text  # noqa: E402
+
+#: Printed lines that matched only after the archive's ASCII transliteration.
+TRANSLITERATED_MATCHES: list[str] = []
+
 # The sections actually compiled into main.tex.
 ACTIVE_SECTIONS = [
     "01-introduction-compact.tex",
@@ -107,6 +120,7 @@ PRELUDE: dict[str, str] = {
     # The Section 4.1 transcripts continue the Listing 1 session, so their
     # prelude *is* Listing 1 -- reproduced here rather than re-imported so
     # a drift between the two shows up as a transcript mismatch.
+    "lst:card-summary": _CARD_SESSION,
     "lst:card-output": _CARD_SESSION,
     "lst:card-cate": _CARD_SESSION,
     "lst:csdid": "",
@@ -120,11 +134,14 @@ PRELUDE: dict[str, str] = {
         '                          control_group="nevertreated",\n'
         '                          estimator="reg")\n'
         'agg = sp.aggte(cs, type="simple")\n'
+        'es = sp.aggte(cs, type="dynamic")\n'
         'hd = sp.honest_did(cs, e=1, method="smoothness")\n'
-        'mpdta["post"] = ((mpdta["first_treat"] > 0) &\n'
-        '                 (mpdta["year"] >= mpdta["first_treat"])).astype(int)\n'
-        'bd = sp.bacon_decomposition(mpdta, y="lemp", treat="post",\n'
-        '                            time="year", id="countyreal")\n'
+    ),
+    # The workflow listing continues the same session: it needs the data.
+    "lst:did-workflow": (
+        "import pandas as pd\n"
+        "import statspai as sp\n"
+        'mpdta = pd.read_csv("tests/orig_parity/data/02_mpdta_original.csv")\n'
     ),
     "lst:typed-error": "import statspai as sp\ncard = sp.datasets.card_1995()\n",
     # Section 4.2: the ADH specification on the original Synth::basque bytes.
@@ -135,6 +152,9 @@ PRELUDE: dict[str, str] = {
     # Section 4.7 is self-contained: it imports and reads its own data, by
     # the archive-relative paths registered in FIXTURES below.
     "lst:fect": "",
+    # Section 4.5: the transcript continues Listing lst:fect, whose text is
+    # read from the manuscript so the two cannot drift apart.
+    "lst:fect-output": "@listing:lst:fect",
 }
 
 #: Files a listing reads by a path relative to the archive root. Listings
@@ -145,7 +165,12 @@ FIXTURES: dict[str, tuple[str, ...]] = {
     "lst:basque": ("tests/orig_parity/data/03_basque_original.csv",),
     "lst:csdid": ("tests/orig_parity/data/02_mpdta_original.csv",),
     "lst:csdid-output": ("tests/orig_parity/data/02_mpdta_original.csv",),
+    "lst:did-workflow": ("tests/orig_parity/data/02_mpdta_original.csv",),
     "lst:fect": (
+        "tests/r_parity/data/86_fect.csv",
+        "tests/r_parity/data/87_interflex.csv",
+    ),
+    "lst:fect-output": (
         "tests/r_parity/data/86_fect.csv",
         "tests/r_parity/data/87_interflex.csv",
     ),
@@ -206,6 +231,27 @@ EXPECTED: dict[str, str] = {
     "lst:csdid": (
         "assert abs(float(agg.estimate) - (-0.03995)) < 1e-4\n"
     ),
+    "lst:did-workflow": (
+        # Step 4 of the workflow is the simple ATT of the listing above.
+        "assert abs(float(wf.estimate) - (-0.03995)) < 1e-4, wf.estimate\n"
+    ),
+    "lst:fect-output": (
+        # The three ATTs are those of the three-way table of Section 4.5.
+        "assert abs(fe.estimate - 2.500105) < 5e-7\n"
+        "assert abs(ife.estimate - 2.241884) < 5e-7\n"
+        "assert abs(mc.estimate - 2.398529) < 5e-7\n"
+        # Section 4.5 quotes what the same calls return at the default
+        # tolerance (1e-3, as R fect): 2.2404 and 2.4346.
+        "_kw = dict(y='Y', treat='D', id='id', time='time', covariates=['X1', 'X2'])\n"
+        "assert round(sp.fect(panel, **_kw, method='ife', r=2).estimate, 4) == 2.2404\n"
+        "assert round(sp.fect(panel, **_kw, method='mc', lam=0.002).estimate, 4) == 2.4346\n"
+    ),
+    "lst:card-summary": (
+        # The report replaces the Wald interval by the Anderson-Rubin one.
+        "_rep = iv.report()\n"
+        "assert _rep['ci_method'] == 'anderson_rubin', _rep['ci_method']\n"
+        "assert abs(_rep['ci'][0] - 0.0384) < 5e-4 and abs(_rep['ci'][1] - 0.2612) < 5e-4\n"
+    ),
     "lst:csdid-output": (
         # Table of Section 4.3: at e = 1 the interval excludes zero at M = 0.
         "assert bool(hd['rejects_zero'].iloc[0])\n"
@@ -246,6 +292,16 @@ def extract_listings() -> list[dict[str, str]]:
                 {"section": name, "label": label, "body": match.group("body")}
             )
     return listings
+
+
+def _prelude(label: str) -> str:
+    """The setup code of a listing; ``@listing:<label>`` is that listing's text."""
+    prelude = PRELUDE.get(label, "")
+    if prelude.startswith("@listing:"):
+        wanted = prelude.split(":", 1)[1]
+        bodies = {x["label"]: x["body"] for x in extract_listings()}
+        return bodies[wanted] + "\n"
+    return prelude
 
 
 def _split_transcript(body: str) -> list[tuple[str, list[str]]]:
@@ -303,6 +359,13 @@ def _replay_transcript(label: str, body: str, prelude: str) -> list[str]:
             expected.pop()
         while actual and not actual[-1]:
             actual.pop()
+        if actual != expected and len(actual) == len(expected) and all(
+            x == y or x == ascii_source_text(y) for x, y in zip(actual, expected)
+        ):
+            TRANSLITERATED_MATCHES.extend(
+                f"{label}: {y!r}" for x, y in zip(actual, expected) if x != y
+            )
+            continue
         if actual != expected:
             first = next(
                 (
@@ -328,7 +391,7 @@ def _prepare_source(label: str, body: str) -> str:
     code = _repl_to_script(body) if is_repl else body
     # A bare expression line used for display (e.g. ``ife.detail``) is
     # valid Python already; nothing to strip. Comments survive verbatim.
-    prelude = PRELUDE.get(label, "")
+    prelude = _prelude(label)
     expected = EXPECTED.get(label, "")
     return prelude + code + "\n" + expected
 
@@ -364,7 +427,7 @@ def run_listing(label: str, body: str) -> dict[str, object]:
                 # transcript proves the manuscript prints what they print.
                 if is_repl and label not in TRANSCRIPT_ELIDED:
                     mismatches = _replay_transcript(
-                        label, body, PRELUDE.get(label, "")
+                        label, body, _prelude(label)
                     )
                 else:
                     mismatches = []
@@ -408,6 +471,7 @@ def main() -> int:
         "n_pass": len(rows) - n_fail,
         "n_fail": n_fail,
         "status": "PASS" if n_fail == 0 else "FAIL",
+        "transliterated_matches": TRANSLITERATED_MATCHES,
         "rows": rows,
     }
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -428,6 +492,13 @@ def main() -> int:
             f"| {r.get('section', '?')} | `{r['label']}` | {r['status']} | "
             f"{r.get('seconds', '—')} |"
         )
+    if TRANSLITERATED_MATCHES:
+        lines.append("")
+        lines.append(
+            "Printed lines that matched only after the archive's ASCII "
+            "transliteration of the source:"
+        )
+        lines.extend(f"- {m}" for m in TRANSLITERATED_MATCHES)
     if n_fail:
         lines.append("")
         for r in rows:

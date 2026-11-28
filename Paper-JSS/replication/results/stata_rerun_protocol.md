@@ -13,7 +13,7 @@ This generated file does not require Stata, does not mark absence of Stata as a 
 - `claimed_current_machine_live_rerun`: `False`
 - `frozen_json_do_provenance_is_upload_evidence`: `True`
 - `no_section_4_7_headline_depends_on_live_stata`: `True`
-- `expected_stata_modules`: `85`
+- `expected_stata_modules`: `87`
 
 ## Commands
 
@@ -31,7 +31,7 @@ This generated file does not require Stata, does not mark absence of Stata as a 
 | `confirm_license` | Confirm that a licensed Stata executable is available and record the executable path used as STATA_EXE. | STATA_EXE path and Stata edition/version |
 | `inspect_environment` | Read tests/stata_parity/STATA_ENVIRONMENT.md and decide whether to refresh the local ado inventory before rerunning. | whether environment note was refreshed |
 | `run_tier3_or_direct_verifier` | Run either the Paper-JSS Tier-3 driver or the direct tests/stata_parity/verify_reproduce_stata.py command. | command, exit code, and elapsed time |
-| `compare_report_counts` | Confirm that REPRODUCIBILITY_REPORT_STATA.md lists 85/85 reproduced modules and zero non-reproduced rows. | reproduced/non-reproduced counts |
+| `compare_report_counts` | Confirm that REPRODUCIBILITY_REPORT_STATA.md lists 87/87 reproduced modules and zero non-reproduced rows. | reproduced/non-reproduced counts |
 | `inspect_drift_rows` | If any row drifts, inspect the module, Stata version, ado version, tolerance override, and generated log before changing golden JSON. | drift rationale or 'none' |
 | `preserve_golden_files` | Do not overwrite committed *_Stata.json golden files unless the drift is explained and the manuscript/audits are refreshed in the same reviewed change. | golden files unchanged or justified refresh |
 | `interpret_missing_stata` | If Stata is absent, record an optional-runtime skip rather than a JSS upload failure; no Section 4-7 headline number depends on live Stata. | skip reason if applicable |
@@ -41,10 +41,10 @@ This generated file does not require Stata, does not mark absence of Stata as a 
 
 - `stata_bridge_status`: `PASS`
 - `reproduction_environment_status`: `PASS`
-- `stata_modules`: `85`
-- `r_joined_stata_modules`: `85`
-- `repro_report_modules`: `85`
-- `reproduced_report_rows`: `85`
+- `stata_modules`: `87`
+- `r_joined_stata_modules`: `87`
+- `repro_report_modules`: `87`
+- `reproduced_report_rows`: `87`
 - `non_reproduced_report_rows`: `0`
 - `checklist_item_count`: `8`
 - `command_count`: `4`
@@ -54,7 +54,7 @@ This generated file does not require Stata, does not mark absence of Stata as a 
 - `claimed_current_machine_live_rerun`: `False`
 - `frozen_json_do_provenance_is_upload_evidence`: `True`
 - `no_section_4_7_headline_depends_on_live_stata`: `True`
-- `expected_stata_modules`: `85`
+- `expected_stata_modules`: `87`
 
 Failures: none
 

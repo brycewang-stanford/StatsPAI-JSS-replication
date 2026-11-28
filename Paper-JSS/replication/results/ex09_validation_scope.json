@@ -1,0 +1,141 @@
+{
+  "statspai_version": "1.46.7",
+  "rows": [
+    {
+      "estimator": "sp.regress",
+      "configuration": "default",
+      "status": "covered",
+      "estimate": "reference",
+      "se": "reference",
+      "coverage": "not_covered"
+    },
+    {
+      "estimator": "sp.regress",
+      "configuration": "vce=\"hc1\"",
+      "status": "covered",
+      "estimate": "reference",
+      "se": "reference",
+      "coverage": "coverage_simulation"
+    },
+    {
+      "estimator": "sp.iv",
+      "configuration": "default",
+      "status": "covered",
+      "estimate": "reference",
+      "se": "reference",
+      "coverage": "not_covered"
+    },
+    {
+      "estimator": "sp.iv",
+      "configuration": "method=\"liml\", vce=\"hc3\"",
+      "status": "estimate_only",
+      "estimate": "reference",
+      "se": "not_covered",
+      "coverage": "not_covered"
+    },
+    {
+      "estimator": "sp.fast.feols",
+      "configuration": "default",
+      "status": "covered",
+      "estimate": "reference",
+      "se": "reference",
+      "coverage": "not_covered"
+    },
+    {
+      "estimator": "sp.callaway_santanna",
+      "configuration": "default",
+      "status": "covered",
+      "estimate": "reference",
+      "se": "reference",
+      "coverage": "not_covered"
+    },
+    {
+      "estimator": "sp.callaway_santanna",
+      "configuration": "estimator=\"reg\"",
+      "status": "covered",
+      "estimate": "reference",
+      "se": "reference",
+      "coverage": "coverage_simulation"
+    },
+    {
+      "estimator": "sp.sun_abraham",
+      "configuration": "default",
+      "status": "covered",
+      "estimate": "reference",
+      "se": "reference",
+      "coverage": "coverage_simulation"
+    },
+    {
+      "estimator": "sp.rdrobust",
+      "configuration": "default",
+      "status": "covered",
+      "estimate": "reference",
+      "se": "reference",
+      "coverage": "coverage_simulation"
+    },
+    {
+      "estimator": "sp.rdrobust",
+      "configuration": "kernel=\"uniform\"",
+      "status": "covered",
+      "estimate": "reference",
+      "se": "reference",
+      "coverage": "not_covered"
+    },
+    {
+      "estimator": "sp.rddensity",
+      "configuration": "default",
+      "status": "covered",
+      "estimate": "reference",
+      "se": "reference",
+      "coverage": null
+    },
+    {
+      "estimator": "sp.synth",
+      "configuration": "default",
+      "status": "covered",
+      "estimate": "reference",
+      "se": "reference",
+      "coverage": null
+    },
+    {
+      "estimator": "sp.sdid",
+      "configuration": "default",
+      "status": "estimate_only",
+      "estimate": "reference",
+      "se": "stochastic_screen",
+      "coverage": "coverage_simulation"
+    },
+    {
+      "estimator": "sp.sdid",
+      "configuration": "se_method=\"jackknife\"",
+      "status": "covered",
+      "estimate": "reference",
+      "se": "reference",
+      "coverage": "not_covered"
+    },
+    {
+      "estimator": "sp.dml",
+      "configuration": "model=\"plr\"",
+      "status": "stochastic_only",
+      "estimate": "not_covered",
+      "se": "not_covered",
+      "coverage": "coverage_simulation"
+    },
+    {
+      "estimator": "sp.causal_forest",
+      "configuration": "default",
+      "status": "stochastic_only",
+      "estimate": "seed_equivalence",
+      "se": "stochastic_screen",
+      "coverage": "coverage_simulation"
+    },
+    {
+      "estimator": "sp.psm",
+      "configuration": "method=\"nn\"",
+      "status": "covered",
+      "estimate": "reference",
+      "se": "reference",
+      "coverage": null
+    }
+  ]
+}

@@ -166,6 +166,17 @@ def _local_linear_weights(
     return W[0], W[1]
 
 
+# A leave-one-out residual divides by one minus the point's own smoother
+# weight; below this the point is fitted by itself alone.
+_MIN_LEAVE_OUT = 1e-8
+
+
+# A density weight above this means a single observation dominates the
+# smoother near its dose. With a correctly specified constant-variance
+# density the largest weight at n = 500 was below 20 in nine draws of ten.
+_DENSITY_RATIO_ALARM = 100.0
+
+
 def loo_risk(T: np.ndarray, xi: np.ndarray, h: float) -> float:
     """Leave-one-out squared error of the local linear smoother; ``inf``
     when the bandwidth leaves some observed dose without neighbours."""
@@ -177,7 +188,13 @@ def loo_risk(T: np.ndarray, xi: np.ndarray, h: float) -> float:
         except NumericalInstability:
             return float("inf")  # the bandwidth cannot fit every point
         fit = float(w0 @ xi)
-        err[i] = (xi[i] - fit) / (1.0 - w0[i])
+        leave = 1.0 - w0[i]
+        if leave <= _MIN_LEAVE_OUT:
+            # The point's own weight is one: its fit is its own value and
+            # there is nothing left to predict it from. The ratio was 0/0,
+            # the risk NaN, and ``argmin`` then returned this bandwidth.
+            return float("inf")
+        err[i] = (xi[i] - fit) / leave
     return float(np.mean(err**2))
 
 
@@ -203,10 +220,43 @@ def dr_curve(
     xi, info = _pseudo_outcomes(
         Y, T, X, treatment_model, outcome_model, n_folds, random_state
     )
+    if info["max_density_ratio"] > _DENSITY_RATIO_ALARM:
+        import warnings
+
+        from ..exceptions import AssumptionWarning
+
+        warnings.warn(
+            AssumptionWarning(
+                "sp.dose_response(method='dr'): one observation carries a "
+                f"density weight of {info['max_density_ratio']:.0f} (the "
+                "marginal over the conditional density of its dose). The "
+                "curve near that dose rests on it and the reported standard "
+                "errors do not reflect how unstable that is. The usual cause "
+                "is a fitted conditional variance of the treatment that is "
+                "too small for some covariate values: the variance is a "
+                "linear regression of squared residuals on the covariates "
+                "and can fall towards zero at extreme ones. In simulation on "
+                "a homoskedastic design the sampling SD of a contrast "
+                "between two doses was 5.0 with this variance model and "
+                "0.15 with a constant variance (120 draws, n = 500).",
+                recovery_hint=(
+                    "Narrow dose_range to doses with support, drop covariates "
+                    "that do not move the spread of the treatment, or use the "
+                    "GPS path / sp.dml(model='plr') for an average slope."
+                ),
+            ),
+            stacklevel=4,
+        )
     sd_t = float(np.std(T, ddof=1))
     if bandwidth is None:
         grid = sd_t * np.geomspace(0.05, 1.5, 25)
         risks = np.array([loo_risk(T, xi, h) for h in grid])
+        if not np.isfinite(risks).any():
+            raise NumericalInstability(
+                "dose_response(method='dr'): no bandwidth on the search grid "
+                "can predict every observed dose from the others.",
+                recovery_hint="Pass bandwidth= or narrow dose_range.",
+            )
         h = float(grid[int(np.argmin(risks))])
         bw_risk = {"bandwidth": grid.tolist(), "risk": risks.tolist()}
         if h in (grid[0], grid[-1]):

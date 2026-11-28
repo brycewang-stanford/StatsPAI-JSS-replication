@@ -84,7 +84,9 @@ def dml(
 
         - ``'plr'`` : partially linear (continuous or binary D)
         - ``'irm'`` : interactive regression (binary D; ATE via AIPW)
-        - ``'pliv'`` : partially linear IV (endogenous D with instrument Z)
+        - ``'pliv'`` : partially linear IV (endogenous D with instrument Z;
+          the estimand is the model's coefficient ``theta``, labelled
+          ``'theta'``, not a LATE in general)
         - ``'iivm'`` : interactive IV (binary D, binary Z; LATE via Wald ratio)
 
     instrument : str, optional
@@ -109,7 +111,23 @@ def dml(
         target that is not 0/1 is refused. Up to 1.38.0 these two models
         called ``predict`` on a classifier and residualised on the hard
         label.
-        ``None`` falls back to the per-model gradient-boosting default.
+        ``None`` falls back to the per-model default: short stacking
+        (``'stack'``, below) for the ``ml_g`` and ``ml_m`` of
+        ``model='plr'``, gradient boosting elsewhere.
+        For ``model='plr'``, ``ml_g`` and ``ml_m`` also take a roster,
+        combined by short stacking (Ahrens, Hansen, Schaffer and Wiemann
+        2025 [@ahrens2025model]): ``'stack'`` is Lasso, Ridge, random
+        forest and gradient boosting, the roster of
+        ``sp.dml_model_averaging``; a list gives the candidates
+        (estimators, aliases, or ``(label, estimator)`` pairs). Each
+        candidate is cross-fitted on the partition of the fit and the
+        out-of-fold predictions are combined with non-negative weights
+        summing to one that minimise the squared error on the full sample,
+        one set per nuisance. Every PLR option applies to the stacked
+        nuisances (``score='IV-type'``, where the third nuisance is stacked
+        as well, ``sample_weight``, one- and two-way ``cluster``,
+        ``design``, ``n_rep``); ``model_info['stacking']`` holds the
+        weights and each candidate's risk. Other models refuse a roster.
     n_folds : int, default 5
     n_rep : int, default 1
         Repeated cross-fitting splits (median aggregation).
@@ -248,19 +266,37 @@ def dml(
       (unit-clustered panel PLR), not in this cross-sectional entry
       point.
 
-    Default learners and coverage. When no learners are passed, the
-    nuisances are fitted by gradient boosting (100 trees, depth 3). That
-    default is a convenience, not a validated choice: on the Track B PLR
-    design (n = 500, nonlinear nuisances) its regularisation bias is about
-    half a Monte Carlo SD and the 95% interval covers 0.89 (0.94 at
-    n = 2,000), while the true nuisance functions give 0.95 and a random
-    forest or a spline Lasso about 0.94
-    (``tests/coverage_monte_carlo/mechanisms/dml_plr_learners.py``). The
+    Default learners and coverage. When no learners are passed, the PLR
+    nuisances are fitted by short stacking over Lasso, Ridge, random
+    forest and gradient boosting, and the nuisances of the other models
+    by gradient boosting (100 trees, depth 3). A default is a
+    convenience, not a validated choice. Gradient boosting alone, the PLR
+    default before 1.45, has a regularisation bias of about half a Monte
+    Carlo SD on the Track B PLR design (n = 500, nonlinear nuisances) and
+    its 95% interval covers 0.89 (0.94 at n = 2,000), while the true
+    nuisance functions give 0.95 and a random forest or a spline Lasso
+    about 0.94
+    (``tests/coverage_monte_carlo/mechanisms/dml_plr_learners.py``).
+    Short stacking covers 0.96 there (0.949 over the 1,000 draws of the
+    Track B row) and better than gradient boosting
+    under linear confounding, but less under smooth additive confounding
+    in ten covariates (0.72 against 0.86 at n = 500), and no learner of
+    the roster covers when the confounders interact
+    (``tests/reliability/dml_default_candidates.py``). It cross-fits four
+    learners, so a default fit takes six to seven times as long. The
     orthogonal score makes nuisance error second order, not zero; pass
     learners suited to the problem, and check ``sp.validation_scope`` for
     which learner configurations carry evidence.
     A PLR fit that used the defaults records this in
     ``model_info["learner_note"]``, which ``summary()`` prints.
+
+    .. versionchanged:: 1.45
+       A PLR nuisance left unset (``ml_g`` or ``ml_m``) is fitted by short
+       stacking over Lasso, Ridge, random forest and gradient boosting,
+       the estimator of ``sp.dml_model_averaging``; it was gradient
+       boosting alone. ``ml_g='gbm', ml_m='gbm'`` builds exactly the
+       earlier default learners and reproduces the earlier estimates.
+       IRM, PLIV and IIVM defaults did not change.
 
     Examples
     --------
@@ -297,7 +333,7 @@ def dml(
     ...                 covariates=['age', 'edu'],
     ...                 model='pliv', instrument='Z')
     >>> result.method, result.estimand
-    ('Double ML (PLIV)', 'LATE')
+    ('Double ML (PLIV)', 'theta')
 
     >>> # Interactive IV — binary D, binary Z (LATE)
     >>> df['lottery_win'] = rng.binomial(1, 0.5, n)

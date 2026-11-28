@@ -1,8 +1,8 @@
 {
   "counts": {
-    "agent_cards": 1026,
-    "functions": 1216,
-    "tools": 738
+    "agent_cards": 1063,
+    "functions": 1253,
+    "tools": 762
   },
   "files": [
     "tools.json",
@@ -11,5 +11,5 @@
     "result.schema.json"
   ],
   "schema_version": "1",
-  "statspai_version": "1.40.2"
+  "statspai_version": "1.46.7"
 }

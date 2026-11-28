@@ -11,6 +11,8 @@ from scipy import stats
 from scipy.linalg import solve_triangular
 
 from .._aliases import accepts_aliases
+from .._frame_input import accepts_frames
+from .._input_validation import ZERO_DF_COEF_ONLY_HINT, MissingPolicy, checks_input
 from ..core._call_record import records_call
 from ..core._vcov_spec import markout_clusters
 from ..core.base import BaseEstimator, BaseModel
@@ -591,11 +593,22 @@ class OLSEstimator(BaseEstimator):
                 "explain any variation and R-squared is undefined.",
                 stacklevel=2,
             )
-        if n <= k:
+        # coef_only=True: the point estimates of a full-rank design need only
+        # n >= k; the residual variance (and every inferential quantity built
+        # on it) needs n > k. statsmodels / R ``lm`` return the coefficients
+        # at zero residual df with undefined inference; here that is opt-in.
+        coef_only = bool(kwargs.pop("coef_only", False))
+        if n < k or (n == k and not coef_only):
             raise DataInsufficient(
                 "OLS requires more observations than parameters to estimate "
                 "residual variance and standard errors: "
-                f"nobs={n}, parameters={k}, residual df={n - k}."
+                f"nobs={n}, parameters={k}, residual df={n - k}.",
+                recovery_hint=(
+                    ZERO_DF_COEF_ONLY_HINT
+                    if n == k
+                    else "Provide more complete observations or drop regressors."
+                ),
+                diagnostics={"nobs": n, "n_params": k, "df_resid": n - k},
             )
         # Stata ``regress, vce(robust)`` is HC1; ``True`` means the same.
         robust_key = "hc1" if robust is True else str(robust).lower()
@@ -733,7 +746,10 @@ class OLSEstimator(BaseEstimator):
                     warnings.warn("X'X matrix is singular, using pseudo-inverse")
 
         # Variance-covariance via accelerated sandwich kernels
-        if cluster is not None:
+        if coef_only:
+            # no variance is estimated: every inferential field stays NaN
+            var_cov = np.full((k, k), np.nan)
+        elif cluster is not None:
             cluster_arr = np.asarray(cluster)
             if cluster_arr.shape[0] != n:
                 raise MethodIncompatibility(
@@ -829,7 +845,11 @@ class OLSEstimator(BaseEstimator):
             adj_r_squared = np.nan
         else:
             r_squared = 1 - rss / tss
-            adj_r_squared = 1 - (rss / (n - k)) / (tss / (n - 1 if has_const else n))
+            adj_r_squared = (
+                1 - (rss / (n - k)) / (tss / (n - 1 if has_const else n))
+                if n > k
+                else np.nan
+            )
 
         # F statistic: every slope is zero (with a constant), every
         # coefficient is zero (without one).
@@ -852,7 +872,9 @@ class OLSEstimator(BaseEstimator):
         # Wald statistic b'V^{-1}b / q on that covariance, as Stata and
         # R's lmtest::waldtest(vcov=) report it. Its denominator degrees of
         # freedom are N - K, or G - 1 with G clusters.
-        if (
+        if coef_only:
+            f_stat = f_pvalue = np.nan
+        elif (
             (robust_key != "nonrobust" or cluster is not None)
             and df_model > 0
             and n > k
@@ -1027,15 +1049,17 @@ class OLSRegression(BaseModel):
             Independent variables (alternative to formula)
         var_names : List[str], optional
             Variable names when using y, X directly
-        collinear : {'omit', 'raise'}, default 'omit'
+        collinear : {'omit', 'raise', 'pinv'}, default 'omit'
             Rank-deficient design: omit the later member of each collinear
-            set with a warning (Stata ``regress``), or raise
-            :class:`NumericalInstability`.
+            set with a warning (Stata ``regress``), raise
+            :class:`NumericalInstability`, or keep every column and return
+            the minimum-norm least-squares coefficients without inference
+            (``'pinv'``, see :func:`regress`).
         """
         super().__init__()
-        if collinear not in ("omit", "raise"):
+        if collinear not in ("omit", "raise", "pinv"):
             raise MethodIncompatibility(
-                f"collinear must be 'omit' or 'raise', got {collinear!r}"
+                f"collinear must be 'omit', 'raise' or 'pinv', got {collinear!r}"
             )
         self.collinear = collinear
 
@@ -1195,6 +1219,14 @@ class OLSRegression(BaseModel):
         # fail loudly (``collinear='raise'``). Never return unidentified
         # coefficients.
         collinear = getattr(self, "collinear", "omit")
+        # 'pinv' finds the deficiency exactly as 'omit' does (so the two
+        # agree on which designs are rank-deficient), fits the identified
+        # reduced design, then puts every column back with the minimum-norm
+        # coefficients. A full-rank design is fitted as usual.
+        pinv_mode = collinear == "pinv"
+        X_written, names_written = self.X, list(self.var_names)
+        if pinv_mode:
+            collinear = "omit"
         omitted: List[Dict[str, str]] = []
         if collinear == "omit":
             order = _written_column_order(
@@ -1310,6 +1342,18 @@ class OLSRegression(BaseModel):
                 self.X = np.delete(self.X, j, axis=1)
                 self.var_names = [v for i, v in enumerate(self.var_names) if i != j]
 
+        aliased: List[Dict[str, str]] = []
+        if pinv_mode and omitted:
+            aliased, omitted = omitted, []
+            results = _minimum_norm_results(
+                results,
+                self.y,
+                X_written,
+                kwargs.get("weights", None),
+                rank=self.X.shape[1],
+            )
+            self.X, self.var_names = X_written, names_written
+
         if omitted:
             warnings.warn(
                 "regress: "
@@ -1401,12 +1445,15 @@ class OLSRegression(BaseModel):
                     stacklevel=2,
                 )
 
-        model_info = {
+        model_info: Dict[str, Any] = {
             "model_type": "OLS",
             "method": "Least Squares",
             "robust": robust,
             "cluster": cluster,
         }
+        if isinstance(self.formula, str):
+            # the specification as written (RE4.4); predict / margins read it
+            model_info["formula"] = self.formula
         if kwargs.get("weights", None) is not None:
             model_info["weighted"] = True
             from ..core._agent_summary import warn_if_weights_extreme
@@ -1425,6 +1472,29 @@ class OLSRegression(BaseModel):
                 model_info["weights_as"] = _weights_as
         if omitted:
             model_info["omitted"] = omitted
+        if aliased:
+            # every column kept: the fit, not the individual coefficients,
+            # is identified
+            model_info["collinear"] = "pinv"
+            model_info["rank"] = int(results["rank"])
+            model_info["rank_deficient"] = True
+            model_info["aliased"] = aliased
+            model_info["inference"] = "unavailable"
+            model_info["inference_reason"] = (
+                "collinear='pinv': the design has rank "
+                f"{results['rank']} with {len(names_written)} columns, so the "
+                "minimum-norm coefficients are a convention, not identified "
+                "estimates (aliased: " + ", ".join(a["variable"] for a in aliased) + ")"
+            )
+        coef_only = bool(kwargs.get("coef_only", False))
+        if coef_only:
+            model_info["coef_only"] = True
+            model_info["inference"] = "unavailable"
+            model_info["inference_reason"] = (
+                "zero residual degrees of freedom: no residual variance exists"
+                if results["df_resid"] == 0
+                else "coef_only=True: no variance was estimated"
+            )
         if cluster_var is not None:
             model_info["n_clusters"] = n_clusters_obs
             model_info["n_clusters_effective"] = n_clusters_eff
@@ -1473,7 +1543,11 @@ class OLSRegression(BaseModel):
             data_info["hotelling_df"] = int(results["ewc_df"])
 
         rss_per_obs = results["rss"] / results["nobs"]
-        if rss_per_obs <= 0:
+        if results["df_resid"] == 0:
+            # an exact fit: the "residuals" are rounding error, and the
+            # Gaussian likelihood on them is meaningless
+            log_likelihood = aic = bic = np.nan
+        elif rss_per_obs <= 0:
             log_likelihood = np.inf
             aic = -np.inf
             bic = -np.inf
@@ -1484,7 +1558,7 @@ class OLSRegression(BaseModel):
             # -2 log L + 2k and -2 log L + k log N with k the number of
             # coefficients: Stata's `estat ic`. (R's AIC() counts the error
             # variance as one more parameter.)
-            n_coef = len(params)
+            n_coef = int(results["rank"]) if aliased else len(params)
             aic = -2.0 * log_likelihood + 2 * n_coef
             bic = -2.0 * log_likelihood + np.log(results["nobs"]) * n_coef
 
@@ -1510,6 +1584,7 @@ class OLSRegression(BaseModel):
         self.is_fitted = True
         return fitted_result
 
+    @accepts_frames
     def predict(
         self,
         data: Optional[pd.DataFrame] = None,
@@ -1787,8 +1862,88 @@ def _refuse_weights(weights: Any, what: str) -> None:
         )
 
 
+def _minimum_norm_results(
+    results: Dict[str, Any],
+    y: np.ndarray,
+    X: np.ndarray,
+    weights: Optional[np.ndarray],
+    rank: int,
+) -> Dict[str, Any]:
+    """Put every column of a rank-deficient design back into a fit.
+
+    ``results`` is the fit of the identified reduced design, whose fitted
+    values, sums of squares, R-squared and degrees of freedom (``n - rank``)
+    belong to the column space and are kept. The coefficients become the
+    minimum-norm least-squares solution on all of ``X`` (``pinv(X) @ y``, on
+    the ``sqrt(w)``-scaled design under analytic weights, the statsmodels
+    ``OLS.fit(method='pinv')`` convention), from the singular value
+    decomposition truncated at ``rank``. No variance is reported: the
+    individual coefficients are not identified.
+    """
+    Xw = np.asarray(X, dtype=float)
+    yw = np.asarray(y, dtype=float)
+    if weights is not None:
+        sw = np.sqrt(np.asarray(weights, dtype=float))
+        Xw = Xw * sw[:, None]
+        yw = yw * sw
+    U, s, Vt = np.linalg.svd(Xw, full_matrices=False)
+    params = Vt[:rank].T @ ((U[:, :rank].T @ yw) / s[:rank])
+    k = X.shape[1]
+    out = dict(results)
+    fitted = np.asarray(X, dtype=float) @ params
+    out.update(
+        params=params,
+        std_errors=np.full(k, np.nan),
+        var_cov=np.full((k, k), np.nan),
+        fitted_values=fitted,
+        residuals=np.asarray(y, dtype=float) - fitted,
+        rank=int(rank),
+    )
+    return out
+
+
+_NONROBUST_SPELLINGS = ("nonrobust", "false", "none", "ols", "oim", "iid", "classical")
+
+
+def _refuse_coef_only_variance_options(**opts: Any) -> None:
+    """``coef_only=True`` estimates no variance: refuse every option that
+    only chooses one, rather than accept it and return NaN for it."""
+    robust = opts.pop("robust")
+    pinv = bool(opts.pop("pinv", False))
+    asked = []
+    if robust is not False and str(robust).lower() not in _NONROBUST_SPELLINGS:
+        asked.append(f"robust={robust!r}")
+    defaults = {"hac_small": False, "dfadjust": False}
+    for name, value in opts.items():
+        if value is not None and value is not defaults.get(name, None):
+            asked.append(f"{name}={value!r}")
+    if asked and pinv:
+        raise MethodIncompatibility(
+            "regress(collinear='pinv') reports no variance when the design is "
+            "rank-deficient and the classical one otherwise, so it cannot be "
+            "combined with " + ", ".join(asked) + ".",
+            recovery_hint=(
+                "Drop the variance options, or use collinear='omit' (the "
+                "default), which keeps an identified set of columns and "
+                "supports every variance estimator."
+            ),
+            diagnostics={"conflicting_options": asked},
+        )
+    if asked:
+        raise MethodIncompatibility(
+            "regress(coef_only=True) returns coefficients without a variance, "
+            "so it cannot be combined with " + ", ".join(asked) + ".",
+            recovery_hint=(
+                "Drop the variance options, or drop coef_only=True when the "
+                "design leaves residual degrees of freedom."
+            ),
+            diagnostics={"conflicting_options": asked},
+        )
+
+
 @records_call("regress")
 @accepts_aliases(vce="robust")
+@checks_input("regress", outcome=("formula",))
 @markout_clusters
 def regress(
     formula: str,
@@ -1810,6 +1965,8 @@ def regress(
     dfadjust: bool = False,
     weights_as: Optional[str] = None,
     design: Optional[Any] = None,
+    missing: MissingPolicy = "drop",
+    coef_only: bool = False,
     **kwargs: Any,
 ) -> EconometricResults:
     """
@@ -1823,8 +1980,10 @@ def regress(
         Data containing variables
     robust : str, default 'nonrobust'
         Type of standard errors ('nonrobust', 'hc0'–'hc4', 'hac', 'ewc';
-        case-insensitive). ``'hac'`` is Newey-West with normal critical
-        values. ``'ewc'`` is the equal-weighted cosine estimator of
+        case-insensitive). ``'hac'`` is Newey-West; its p-values and
+        confidence intervals use t critical values with ``N - K`` degrees
+        of freedom, as Stata ``newey`` reports (not the normal
+        distribution). ``'ewc'`` is the equal-weighted cosine estimator of
         Lazarus, Lewis, Stock and Watson (2018), with t and F critical
         values whose degrees of freedom are the number of cosine terms: in
         time-series regressions it rejects a true null much less often than
@@ -1926,6 +2085,49 @@ def regress(
         Additional options. Unrecognised keywords raise ``TypeError``
         rather than being ignored — a misspelled option must not
         silently fall back to default standard errors.
+    missing : {'drop', 'raise'} or dict, default 'drop'
+        Rows with a missing value in a column the call uses (outcome,
+        regressors, weights, cluster). ``'drop'`` deletes them listwise and
+        reports the count; ``'raise'`` refuses the data with a
+        ``DataInsufficient`` that names each column and its count.
+        A dict sets the rule per role, e.g. ``{'response': 'raise',
+        'predictors': 'drop'}``: ``'response'`` is the outcome,
+        ``'predictors'`` every other column the call uses (weights and
+        cluster included), and a role left out is ``'drop'``.
+    collinear : {'omit', 'raise', 'pinv'}, default 'omit'
+        What to do with a rank-deficient design. ``'omit'`` drops the later
+        member of each collinear set with a warning (Stata ``regress``) and
+        lists it in ``model_info['omitted']``. ``'raise'`` raises
+        ``NumericalInstability``. ``'pinv'`` keeps every column and returns
+        the minimum-norm least-squares coefficients, ``pinv(X) @ y`` (the
+        statsmodels ``OLS.fit(method='pinv')`` convention; under weights,
+        on the ``sqrt(w)``-scaled design). The fitted values, R-squared,
+        residual degrees of freedom (``n - rank``) and the F statistic
+        belong to the column space and are reported as for ``'omit'``; the
+        individual coefficients are a convention, not identified estimates,
+        so standard errors, t statistics, p-values and intervals are NaN and
+        ``model_info`` carries ``inference='unavailable'``,
+        ``rank_deficient=True``, ``rank`` and ``aliased`` (the columns
+        ``'omit'`` would have dropped). ``predict(newdata)`` then uses all
+        columns, so a forecast differs from the ``'omit'`` one wherever the
+        collinearity does not hold in ``newdata``. A full-rank design is
+        fitted as usual, with classical inference. Cannot be combined with
+        a variance option (the list under ``coef_only``).
+    coef_only : bool, default False
+        Return the least-squares coefficients without estimating a
+        variance. Needed when a full-rank design has exactly as many
+        complete observations as parameters (zero residual degrees of
+        freedom), which otherwise raises ``DataInsufficient``: the
+        coefficients are identified, but no residual variance exists.
+        Standard errors, t statistics, p-values, confidence intervals,
+        the F statistic, adjusted R-squared and (at zero residual df) the
+        log likelihood, AIC and BIC are NaN, and
+        ``model_info['inference']`` is ``'unavailable'`` with the reason
+        in ``model_info['inference_reason']``. Cannot be combined with a
+        variance option (``robust=`` other than ``'nonrobust'``,
+        ``cluster=``, ``vce=``, ``vcov=``, Conley / HAC / EWC options,
+        ``dfadjust=``, ``design=``). A rank-deficient design still has
+        its collinear columns omitted or refused per ``collinear=``.
 
     Returns
     -------
@@ -1952,6 +2154,41 @@ def regress(
     >>> "education" in results.params.index
     True
     """
+    if coef_only:
+        _refuse_coef_only_variance_options(
+            robust=robust,
+            cluster=cluster,
+            vce=vce,
+            vcov=vcov,
+            conley_lat=conley_lat,
+            conley_lon=conley_lon,
+            conley_cutoff=conley_cutoff,
+            hac_lags=hac_lags,
+            hac_small=hac_small,
+            hac_panel=hac_panel,
+            ewc_df=ewc_df,
+            dfadjust=dfadjust,
+            design=design,
+            weights_as=weights_as,
+        )
+    elif collinear == "pinv":
+        _refuse_coef_only_variance_options(
+            pinv=True,
+            robust=robust,
+            cluster=cluster,
+            vce=vce,
+            vcov=vcov,
+            conley_lat=conley_lat,
+            conley_lon=conley_lon,
+            conley_cutoff=conley_cutoff,
+            hac_lags=hac_lags,
+            hac_small=hac_small,
+            hac_panel=hac_panel,
+            ewc_df=ewc_df,
+            dfadjust=dfadjust,
+            design=design,
+            weights_as=weights_as,
+        )
     if design is not None:
         _args = dict(locals())
         from ..survey._regression_design import (
@@ -2120,6 +2357,25 @@ def regress(
     # take the native efficient path on the stored design; vce=cluster=[a,b]
     # runs CGM-2011 two-way; vce='jackknife' is an alias of CR3).
     vce_kw = kwargs.pop("vce", None) or robust
+    # The branches below (dfadjust, CR2/CR3, Conley, jackknife, wild, two-way
+    # cluster) return before the final check, so an unknown keyword --
+    # ``cluster=[a, b], ssc=...`` -- used to vanish without a word. Refuse it
+    # here; the wild bootstrap's own options are known only on that path.
+    _is_wild = isinstance(vce_kw, str) and vce_kw.lower() in (
+        "wild",
+        "wildbootstrap",
+        "wild_cluster",
+        "wcr",
+        "boottest",
+    )
+    from ..core._vcov_spec import reject_unknown_kwargs
+
+    reject_unknown_kwargs(
+        kwargs,
+        function="regress",
+        known=("weights",)
+        + (("wild_reps", "wild_weight_type", "seed") if _is_wild else ()),
+    )
     if dfadjust:
         kind_adj = vce_kw.lower() if isinstance(vce_kw, str) else ""
         if kind_adj not in ("hc2", "cr2") or (kind_adj == "cr2" and cluster is None):
@@ -2328,10 +2584,15 @@ def regress(
                 n_boot=wild_reps,
                 weight_type=wild_weight_type,
                 seed=seed,
+                alpha=base.alpha,
+                confidence_set=True,
             )
             se[var] = out["se_cluster"]
             pvals[var] = out["p_boot"]
-            ci_lo[var], ci_hi[var] = out["ci_boot"]
+            # The set of null values the bootstrap test does not reject
+            # (what Stata boottest prints): the interval that agrees with
+            # the p-value beside it.
+            ci_lo[var], ci_hi[var] = out["ci_inverted"]
         base.std_errors = se
         base.pvalues = pvals
         base.conf_int_lower = ci_lo
@@ -2339,7 +2600,17 @@ def regress(
         base.model_info = dict(base.model_info)
         # These SEs replace the fitted ones and their p-values are normal;
         # mark the fit so conf_int() / tidy() / sp.test use z as well.
-        base.data_info = dict(base.data_info, inference="z")
+        base.data_info = dict(
+            base.data_info,
+            inference="z",
+            stored_ci={
+                "alpha": float(base.alpha),
+                "method": (
+                    "wild cluster bootstrap confidence sets (null values "
+                    "the test does not reject, as Stata boottest)"
+                ),
+            },
+        )
         base.model_info["vcov_type"] = (
             f"WCR wild cluster bootstrap (Cameron-Gelbach-Miller 2008, "
             f"{wild_reps} reps, {wild_weight_type})"
@@ -2445,6 +2716,8 @@ def regress(
                 recovery_hint="The default is floor(0.4 * T ** (2 / 3)).",
             )
         kwargs["ewc_df"] = int(ewc_df)
+    if coef_only:
+        kwargs["coef_only"] = True
     _result = model.fit(robust=robust_kw, cluster=cluster, **kwargs)
     if is_ewc:
         _result.model_info["ewc_df"] = int(_result.data_info["df_inference"])
@@ -2470,6 +2743,8 @@ def regress(
         cluster=cluster,
         vcov="hac" if is_hac else ("ewc" if is_ewc else robust_kw),
         weights=weights,
+        count_specification=not coef_only
+        and _result.model_info.get("inference") != "unavailable",
     )
     try:
         from ..output._lineage import attach_provenance as _attach_prov

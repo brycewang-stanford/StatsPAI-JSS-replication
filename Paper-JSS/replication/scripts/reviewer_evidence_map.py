@@ -271,7 +271,7 @@ def _routes(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "replication/results/agent_interface_audit.md",
                 "replication/results/agent_benchmark_protocol.md",
                 "replication/results/ex07_agent_trace.txt",
-                "schemas/tools.json",
+                "src/statspai/schemas/tools.json",
                 "manuscript/sections/07-agent-eval.tex",
             ],
             verification_gate="make agent-interface-audit",
@@ -718,7 +718,7 @@ def _cards(artifacts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
                 if data_summary.get("public_original_extract_csv_count") != 7
                 else "",
                 "data provenance R/Stata fixture CSV count drift"
-                if data_summary.get("same_byte_r_stata_fixture_csv_count") != 94
+                if data_summary.get("same_byte_r_stata_fixture_csv_count") != 96
                 else "",
             ],
         )
@@ -950,7 +950,7 @@ def _cards(artifacts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
                 "replication/results/agent_interface_audit.md",
                 "replication/results/agent_benchmark_protocol.md",
                 "replication/results/ex07_agent_trace.txt",
-                "schemas/tools.json",
+                "src/statspai/schemas/tools.json",
             ],
             verification_gate="make agent-interface-audit + make agent-benchmark-protocol",
             metrics={

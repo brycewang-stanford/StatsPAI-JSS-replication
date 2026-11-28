@@ -30,6 +30,7 @@ import pandas as pd
 from scipy import stats
 
 from .._result_serialize import ResultProtocolMixin
+from ..exceptions import MethodIncompatibility
 
 
 class MRResult(ResultProtocolMixin):
@@ -177,6 +178,26 @@ def mr_ivw(
     """
     if model not in ("default", "fixed", "random"):
         raise ValueError(f"model must be 'default', 'fixed' or 'random', got {model!r}")
+    # Positional arrays: pandas Series would align on their labels and their
+    # sums skip NaN while n still counted the row.
+    beta_exposure = np.asarray(beta_exposure, dtype=float)
+    beta_outcome = np.asarray(beta_outcome, dtype=float)
+    se_outcome = np.asarray(se_outcome, dtype=float)
+    if not (beta_exposure.shape == beta_outcome.shape == se_outcome.shape):
+        raise MethodIncompatibility(
+            "mr_ivw: beta_exposure, beta_outcome and se_outcome must have the "
+            "same length.",
+            recovery_hint="Pass one value per variant in each array.",
+        )
+    if not (
+        np.isfinite(beta_exposure).all()
+        and np.isfinite(beta_outcome).all()
+        and np.isfinite(se_outcome).all()
+    ):
+        raise MethodIncompatibility(
+            "mr_ivw: the associations and standard errors must be finite.",
+            recovery_hint="Drop the variants with missing summary statistics.",
+        )
     # Weighted regression of beta_Y on beta_X through the origin.
     w = 1 / se_outcome**2
     n = len(beta_exposure)
@@ -490,8 +511,10 @@ def mendelian_randomization(
 
     Parameters
     ----------
-    data : pd.DataFrame
-        Summary statistics with one row per SNP/instrument.
+    data : pd.DataFrame, optional
+        Summary statistics with one row per SNP/instrument. Without it,
+        pass the four statistics below as arrays (one value per SNP)
+        instead of column names.
     beta_exposure : str
         Column name for SNP-exposure association beta.
     beta_outcome : str
@@ -536,8 +559,6 @@ def mendelian_randomization(
     >>> summary_text = result.summary()
     >>> ax = result.plot()
     """
-    if data is None:
-        raise ValueError("data must be provided.")
     if (
         beta_exposure is None
         or beta_outcome is None
@@ -548,8 +569,53 @@ def mendelian_randomization(
             "beta_exposure, beta_outcome, se_exposure, and se_outcome "
             "must all be provided."
         )
+    if data is None:
+        # The four summary statistics as arrays, the way every single
+        # method of the family takes them.
+        given = {
+            "beta_exposure": beta_exposure,
+            "beta_outcome": beta_outcome,
+            "se_exposure": se_exposure,
+            "se_outcome": se_outcome,
+        }
+        names = [k for k, v in given.items() if isinstance(v, str)]
+        if names:
+            raise MethodIncompatibility(
+                "mendelian_randomization: "
+                + ", ".join(f"{k}={given[k]!r}" for k in names)
+                + " name columns, but no data= was passed.",
+                recovery_hint=(
+                    "Pass data=<DataFrame> with those columns, or pass the "
+                    "four summary statistics as arrays."
+                ),
+            )
+        arrays = {k: np.asarray(v, dtype=float) for k, v in given.items()}
+        lengths = {k: a.shape for k, a in arrays.items()}
+        if any(a.ndim != 1 for a in arrays.values()) or len(set(lengths.values())) != 1:
+            raise MethodIncompatibility(
+                "mendelian_randomization: the four summary-statistic arrays "
+                f"must be one-dimensional and of equal length; got {lengths}.",
+                recovery_hint="Pass one value per SNP in each array.",
+            )
+        data = pd.DataFrame(arrays)
+        beta_exposure, beta_outcome = "beta_exposure", "beta_outcome"
+        se_exposure, se_outcome = "se_exposure", "se_outcome"
     if methods is None:
         methods = ["ivw", "egger", "weighted_median"]
+    known = ("ivw", "egger", "weighted_median", "penalized_median")
+    unknown = [m for m in methods if m not in known]
+    if unknown:
+        # these used to be skipped without a word, so the table silently
+        # lacked the rows the caller asked for
+        raise MethodIncompatibility(
+            f"mendelian_randomization: unknown method(s) {unknown}; "
+            f"methods= takes {list(known)}.",
+            recovery_hint=(
+                "Use those names, or sp.mr(method=...) / sp.mr_mode for the "
+                "other estimators."
+            ),
+            diagnostics={"unknown": unknown, "known": list(known)},
+        )
 
     bx = data[beta_exposure].values.astype(float)
     by = data[beta_outcome].values.astype(float)

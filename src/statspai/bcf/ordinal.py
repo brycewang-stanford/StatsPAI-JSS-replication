@@ -36,6 +36,7 @@ import pandas as pd
 from .._aliases import accepts_aliases
 from .._input_validation import check_columns
 from .._result_serialize import ResultProtocolMixin
+from ..core._covariates import expands_categorical_covariates as _expands_categorical
 from ..exceptions import DataInsufficient, MethodIncompatibility
 from .bcf import _bcf_fit as _bcf_binary
 
@@ -172,6 +173,7 @@ class BCFOrdinalResult(ResultProtocolMixin):
 
 
 @accepts_aliases(seed="random_state")
+@_expands_categorical("covariates")
 def bcf_ordinal(
     data: pd.DataFrame,
     *,
@@ -202,7 +204,8 @@ def bcf_ordinal(
         Dose level used as the reference ``k=0``.  Defaults to the
         smallest observed value of ``treat``.
     n_trees_mu, n_trees_tau, n_bootstrap, n_folds, alpha, random_state
-        Forwarded to :func:`sp.bcf.bcf` for each incremental BCF fit.
+        Forwarded to the BCF-style ensemble fit
+        (``sp.BayesianCausalForest``) for each incremental fit.
 
     Returns
     -------
@@ -235,7 +238,7 @@ def bcf_ordinal(
     # --- Validation --------------------------------------------------------
     if not isinstance(data, pd.DataFrame):
         raise _bcf_ordinal_error(
-            "data must be a pandas DataFrame.",
+            "sp.bcf_ordinal: data must be a pandas DataFrame.",
             diagnostics={"type": type(data).__name__},
             recovery_hint=(
                 "Pass a pandas DataFrame with outcome, treatment, and " "covariates."

@@ -17,8 +17,9 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 import numpy as np
 import pandas as pd
 
+from .._frame_input import accepts_frames
 from .._result_serialize import ResultProtocolMixin
-from ..core.utils import create_design_matrices
+from ..core.utils import create_design_matrices, refuse_label_columns
 from ..exceptions import DataInsufficient, MethodIncompatibility
 
 
@@ -77,6 +78,7 @@ class RidgeResult(ResultProtocolMixin):
     def coef(self) -> pd.Series:
         return self.params
 
+    @accepts_frames
     def predict(self, data: Optional[pd.DataFrame] = None) -> np.ndarray:
         """Fitted values, on ``data`` when given."""
         if data is None:
@@ -154,6 +156,7 @@ def _ridge_design(formula, data, y, x):
             "x=['x1', 'x2'] and data.",
         )
     cols = [x] if isinstance(x, str) else list(x)
+    refuse_label_columns(data, [y] + cols, function="ridge")
     frame = data[[y] + cols].dropna()
     return (
         frame[y].to_numpy(dtype=float),

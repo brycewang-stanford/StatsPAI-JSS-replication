@@ -25,44 +25,19 @@ Klein, J.P. & Moeschberger, M.L. (2003). *Survival Analysis:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import List, Literal
+from typing import List, Literal, Optional
 
 import numpy as np
 import pandas as pd
 from scipy import stats as sp_stats
-from scipy.optimize import minimize
 
+from .._aliases import accepts_aliases
 from .._result_serialize import ResultProtocolMixin
+from ..core._call_record import records_call
+from ..exceptions import MethodIncompatibility
 from .models import _parse_formula
 
 AFTFamily = Literal["exponential", "weibull", "lognormal", "loglogistic"]
-
-
-def _aft_log_likelihood(
-    beta: np.ndarray,
-    sigma: float,
-    X: np.ndarray,
-    logT: np.ndarray,
-    E: np.ndarray,
-    family: AFTFamily,
-) -> float:
-    """AFT log-likelihood with right-censoring."""
-    eta = X @ beta
-    z = (logT - eta) / sigma
-    if family in ("exponential", "weibull"):
-        # Gumbel (minimum): f(z) = exp(z - exp(z)), S(z) = exp(-exp(z))
-        log_f = z - np.exp(z) - np.log(sigma)
-        log_S = -np.exp(z)
-    elif family == "lognormal":
-        log_f = sp_stats.norm.logpdf(z) - np.log(sigma)
-        log_S = sp_stats.norm.logsf(z)
-    elif family == "loglogistic":
-        log_f = sp_stats.logistic.logpdf(z) - np.log(sigma)
-        log_S = sp_stats.logistic.logsf(z)
-    else:
-        raise ValueError(f"unknown family {family!r}")
-    ll = float(np.sum(E * log_f + (1 - E) * log_S))
-    return ll
 
 
 @dataclass
@@ -78,6 +53,14 @@ class AFTResult(ResultProtocolMixin):
     n: int
     n_events: int
     se_log_sigma: float | None = None
+    #: ``log_likelihood`` is of the log durations (Stata ``streg``); R
+    #: ``survreg`` and ``sp.survreg`` report the likelihood of the
+    #: durations, lower by the sum of ``log t`` over the events.
+    log_likelihood_scale: str = "log time (Stata streg)"
+    #: ``"nonrobust"`` (observed information), ``"robust"`` or
+    #: ``"cluster(<column>)"``.
+    vcov_type: str = "nonrobust"
+    n_clusters: Optional[int] = None
 
     # ------------------------------------------------------------------
     # Agent-native accessors (consistent with EconometricResults /
@@ -129,6 +112,13 @@ class AFTResult(ResultProtocolMixin):
             f"log σ = {np.log(self.sigma):.4f}  (σ = {self.sigma:.4f})",
             f"Log-Lik = {self.log_likelihood:.4f}",
             f"AIC = {self.aic:.2f}, BIC = {self.bic:.2f}",
+        ]
+        if self.vcov_type != "nonrobust":
+            extra = (
+                f" ({self.n_clusters} clusters)" if self.n_clusters is not None else ""
+            )
+            lines.append(f"Std. errors: {self.vcov_type}{extra}")
+        lines += [
             "",
             "Coefficients (on log-time scale):",
         ]
@@ -144,18 +134,50 @@ class AFTResult(ResultProtocolMixin):
         return self.summary()
 
 
+@records_call("aft")
+@accepts_aliases(vce="robust")
 def aft(
     formula: str,
     data: pd.DataFrame,
     family: AFTFamily = "weibull",
+    robust: str = "nonrobust",
+    cluster: Optional[str] = None,
 ) -> AFTResult:
     """Fit an Accelerated Failure Time model by MLE.
 
     Parameters
     ----------
     formula : str
-        ``"duration + event ~ x1 + x2"``.
+        ``"duration + event ~ x1 + x2"``. Durations must be positive and
+        the event coded 0/1.
     family : {"exponential", "weibull", "lognormal", "loglogistic"}
+    robust : {"nonrobust", "robust", "cluster"}, default "nonrobust"
+        Variance estimator. ``"nonrobust"`` is the inverse observed
+        information. ``"robust"`` is the sandwich of the score
+        contributions with Stata's ``N / (N - 1)`` factor (``streg,
+        vce(robust)``); R ``survreg(robust = TRUE)`` is the same sandwich
+        without the factor.
+    cluster : str, optional
+        Cluster column. Gives the clustered sandwich with ``G / (G - 1)``
+        (``streg, vce(cluster c)``; R ``survreg(cluster = )`` has no
+        factor). Implies ``robust="cluster"``.
+
+    Returns
+    -------
+    AFTResult
+        Coefficients and standard errors are those of :func:`sp.survreg`
+        (the same model and maximum-likelihood fit). ``log_likelihood``
+        (and the AIC / BIC built on it) is the likelihood of the log
+        durations, as Stata ``streg`` prints it; ``sp.survreg``'s
+        ``'Log-likelihood'`` is R ``survreg``'s likelihood of the
+        durations, lower by the sum of ``log t`` over the events.
+        ``log_likelihood_scale`` names the convention.
+
+        .. versionchanged:: 1.41
+            The fit is the exact MLE of ``sp.survreg``. Before, L-BFGS-B
+            stopped about 1e-5 from it and the standard errors came from a
+            finite-difference Hessian; zero durations were clamped to 1e-12
+            and an event code of 2 entered the likelihood, both now refused.
 
     Examples
     --------
@@ -183,52 +205,47 @@ def aft(
         raise ValueError("formula LHS must be 'duration + event'")
     dur_col, event_col = lhs_parts
 
-    df = data[[dur_col, event_col] + covariates].dropna()
-    T_raw = df[dur_col].to_numpy(float)
-    E = df[event_col].to_numpy(float).astype(int)
-    X = np.column_stack(
-        [np.ones(len(df))] + [df[c].to_numpy(float) for c in covariates]
+    if family not in ("exponential", "weibull", "lognormal", "loglogistic"):
+        raise MethodIncompatibility(
+            f"aft: unknown family {family!r}.",
+            recovery_hint="Use 'exponential', 'weibull', 'lognormal' or "
+            "'loglogistic'.",
+            diagnostics={"family": family},
+        )
+    # The same model as sp.survreg, fitted by its exact maximum likelihood
+    # (Newton-polished, observed-information SEs; Stata streg / R survreg
+    # parity). Until 1.40.2 this ran L-BFGS-B at its default tolerance
+    # (coefficients ~1e-5 from the MLE) with SEs from a finite-difference
+    # Hessian of finite-difference gradients, clamped zero durations to
+    # 1e-12 and read an event code of 2 into the likelihood; sp.survreg
+    # refuses both.
+    from .models import survreg
+
+    fit = survreg(
+        data=data,
+        duration=dur_col,
+        event=event_col,
+        x=covariates,
+        dist=family,
+        robust=robust,
+        cluster=cluster,
     )
-    n, k = X.shape
-    logT = np.log(np.maximum(T_raw, 1e-12))
-    n_events = int(E.sum())
-
     fix_sigma = family == "exponential"
+    k = len(covariates) + 1
+    est = fit.params.to_numpy(dtype=float)
+    se_all = fit.std_errors.to_numpy(dtype=float)
+    beta = est[:k]
+    se = se_all[:k]
+    sigma = 1.0 if fix_sigma else float(np.exp(est[k]))
+    se_log_sigma = None if fix_sigma else float(se_all[k])
+    n = int(fit.data_info["nobs"])
+    n_events = int(fit.data_info["n_events"])
+    n_params = k + (0 if fix_sigma else 1)
 
-    def neg_ll(theta: np.ndarray) -> float:
-        beta = theta[:k]
-        sigma = 1.0 if fix_sigma else np.exp(theta[k])
-        return -_aft_log_likelihood(beta, sigma, X, logT, E, family)
-
-    beta0 = np.linalg.lstsq(X, logT, rcond=None)[0]
-    sigma0 = float(np.std(logT - X @ beta0))
-    x0 = np.concatenate([beta0, [] if fix_sigma else [np.log(max(sigma0, 0.1))]])
-    opt = minimize(neg_ll, x0, method="L-BFGS-B", options={"maxiter": 500})
-    beta = opt.x[:k]
-    sigma = 1.0 if fix_sigma else float(np.exp(opt.x[k]))
-
-    # SE from Hessian
-    from scipy.optimize import approx_fprime
-
-    n_params = len(opt.x)
-    H = np.zeros((n_params, n_params))
-    h = 1e-5
-    for i in range(n_params):
-        e = np.zeros(n_params)
-        e[i] = h
-        H[i] = (
-            approx_fprime(opt.x + e, neg_ll, h) - approx_fprime(opt.x - e, neg_ll, h)
-        ) / (2 * h)
-    try:
-        V = np.linalg.inv(H)
-        se_full = np.sqrt(np.maximum(np.diag(V), 0))
-        se = se_full[:k]
-        se_log_sigma = float(se_full[k]) if not fix_sigma else None
-    except np.linalg.LinAlgError:
-        se = np.full(k, np.nan)
-        se_log_sigma = None
-
-    ll = float(-opt.fun)
+    # Log-likelihood of the log durations, the scale Stata streg prints
+    # (sp.survreg's 'Log-likelihood' is R survreg's, of the durations; the
+    # two differ by the sum of log t over the events).
+    ll = float(fit.model_info["ll_log_time"])
     aic = -2 * ll + 2 * n_params
     bic = -2 * ll + n_params * np.log(n)
 
@@ -244,6 +261,8 @@ def aft(
         n=n,
         n_events=n_events,
         se_log_sigma=se_log_sigma,
+        vcov_type=str(fit.model_info.get("robust", "nonrobust")),
+        n_clusters=fit.model_info.get("n_clusters"),
     )
     try:
         from ..output._lineage import attach_provenance as _attach_prov
@@ -251,7 +270,12 @@ def aft(
         _attach_prov(
             _result,
             function="sp.survival.aft",
-            params={"formula": formula, "family": family},
+            params={
+                "formula": formula,
+                "family": family,
+                "robust": robust,
+                "cluster": cluster,
+            },
             data=data,
             overwrite=False,
         )

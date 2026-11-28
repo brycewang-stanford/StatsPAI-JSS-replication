@@ -32,8 +32,29 @@ from sklearn.base import BaseEstimator, clone
 from sklearn.ensemble import GradientBoostingRegressor
 
 from .._aliases import accepts_aliases
+from .._frame_input import accepts_frames
 from .._input_validation import check_columns
+from ..core._covariates import expands_categorical_covariates as _expands_categorical
 from ..core.results import CausalResult
+
+
+def _split_conformal_quantile(scores: np.ndarray, alpha: float) -> float:
+    """The ``ceil((n + 1)(1 - alpha))``-th smallest score (split conformal).
+
+    When that rank exceeds ``n`` the largest score is returned (the finite
+    band of ``cfcausal``'s ``useInf = FALSE``), and with no scores ``inf``.
+    Before 1.43 this was ``np.quantile`` at level ``rank / n``, which
+    interpolates linearly between the rank-th and the next order statistic,
+    so the bands were wider than the conformal quantile whenever the rank
+    was below ``n``.
+    """
+    s = np.sort(np.asarray(scores, dtype=float))
+    n_s = len(s)
+    if n_s == 0:
+        return float(np.inf)
+    rank = int(np.ceil((1 - alpha) * (n_s + 1)))
+    return float(s[min(rank, n_s) - 1])
+
 
 # ======================================================================
 # Public API
@@ -41,6 +62,7 @@ from ..core.results import CausalResult
 
 
 @accepts_aliases(seed="random_state")
+@_expands_categorical("covariates")
 def conformal_cate(
     data: pd.DataFrame,
     y: str,
@@ -75,7 +97,12 @@ def conformal_cate(
     Returns
     -------
     CausalResult
-        Includes CATE point estimates and prediction intervals.
+        ``estimate`` / ``se`` are the average treatment effect and its
+        standard error from the cross-fitted AIPW score (``model`` for the
+        outcome in each arm, a gradient-boosting propensity, 5 folds), as in
+        :func:`sp.metalearner`. The mean of the split-sample CATE
+        predictions is ``model_info['cate_mean']`` and has no standard
+        error. Includes CATE point estimates and prediction intervals.
         model_info contains:
         - 'cate': point estimates
         - 'cate_lower': lower bounds of prediction intervals
@@ -233,7 +260,10 @@ class ConformalCATE:
 
         unique_d = np.unique(D)
         if not (len(unique_d) == 2 and set(unique_d.astype(int)) == {0, 1}):
-            raise ValueError("Treatment must be binary (0/1)")
+            raise ValueError(
+                "ConformalCATE.fit(): "
+                f"Treatment must be binary (0/1); got values {sorted(unique_d)}."
+            )
 
         rng = np.random.RandomState(self.random_state)
 
@@ -267,16 +297,8 @@ class ConformalCATE:
         # Quantile for prediction intervals
         # For ITE interval, we need to account for uncertainty in both arms
         # Use the max of the two arm quantiles (conservative)
-        def _conformal_quantile(scores: np.ndarray, alpha: float) -> float:
-            n_s = len(scores)
-            if n_s == 0:
-                return np.inf
-            level = np.ceil((1 - alpha) * (n_s + 1)) / n_s
-            level = min(level, 1.0)
-            return float(np.quantile(scores, level))
-
-        q1 = _conformal_quantile(scores_1, self.alpha / 2)
-        q0 = _conformal_quantile(scores_0, self.alpha / 2)
+        q1 = _split_conformal_quantile(scores_1, self.alpha / 2)
+        q0 = _split_conformal_quantile(scores_0, self.alpha / 2)
 
         # Predict on full dataset
         mu1_all = mu1.predict(X)
@@ -286,14 +308,31 @@ class ConformalCATE:
         cate_lower = cate - (q1 + q0)
         cate_upper = cate + (q1 + q0)
 
-        ate = float(np.mean(cate))
         interval_width = float(np.mean(cate_upper - cate_lower))
 
-        # Bootstrap SE for ATE
-        boot_means = np.array(
-            [rng.choice(cate, size=n, replace=True).mean() for _ in range(500)]
+        # ATE and its standard error from the cross-fitted AIPW score, the
+        # convention sp.metalearner has used since 1.11.4. The intervals
+        # above are about individual effects; the average needs a sampling
+        # SE. Before the Oct 2026 scan ``estimate`` was mean(cate) and
+        # ``se`` a bootstrap of the fitted CATEs, which treats the fitted
+        # effect function as data: with a flat fit the SE was near zero
+        # whatever the sampling error of the average.
+        from ..metalearners.metalearners import (
+            _cross_fit_aipw_phi,
+            _default_propensity_model,
         )
-        se = float(np.std(boot_means, ddof=1))
+
+        phi, aipw_diag = _cross_fit_aipw_phi(
+            X,
+            Y,
+            D,
+            self.model,
+            _default_propensity_model(),
+            n_folds=5,
+            seed=self.random_state,
+        )
+        ate = float(np.mean(phi))
+        se = float(np.std(phi, ddof=1) / np.sqrt(n))
 
         if se > 0:
             z_stat = ate / se
@@ -316,6 +355,14 @@ class ConformalCATE:
             "n_train": len(train_idx),
             "coverage_level": 1 - self.alpha,
             "cate_mean": float(np.mean(cate)),
+            "ate_method": "aipw_dr_pseudo_outcome",
+            "se_method": "aipw_influence_function",
+            "se_refers_to": "estimate (AIPW average), not cate_mean",
+            "aipw_diagnostics": {
+                "n_clipped_below": aipw_diag["n_clipped_below"],
+                "n_clipped_above": aipw_diag["n_clipped_above"],
+                "clip": aipw_diag["clip"],
+            },
             "cate_std": float(np.std(cate)),
             "n_treated": int(np.sum(D == 1)),
             "n_control": int(np.sum(D == 0)),
@@ -340,6 +387,7 @@ class ConformalCATE:
             _citation_key="conformal_cate",
         )
 
+    @accepts_frames
     def predict(self, X_new: np.ndarray) -> Dict[str, np.ndarray]:
         """
         Predict CATE with conformal intervals for new data.

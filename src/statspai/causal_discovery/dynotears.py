@@ -267,7 +267,10 @@ def dynotears(
     >>> print(res.summary())  # doctest: +SKIP
     """
     if not isinstance(data, pd.DataFrame):
-        raise TypeError("`data` must be a pandas DataFrame.")
+        raise TypeError(
+            "sp.dynotears: "
+            f"`data` must be a pandas DataFrame; got {type(data).__name__}."
+        )
     if variables is None:
         # ``pd.api.types.is_numeric_dtype`` (not ``np.issubdtype(... .dtype,
         # np.number)``) so a pandas extension dtype — e.g. a ``StringDtype``
@@ -280,6 +283,9 @@ def dynotears(
         raise ValueError("Need at least 2 variables for DYNOTEARS.")
     if lag < 0:
         raise ValueError("`lag` must be >= 0.")
+    from ._data import check_no_missing
+
+    check_no_missing(data[variables], "dynotears")
     X_full = data[variables].to_numpy(dtype=float)
     T = X_full.shape[0]
     scale = float(np.median(np.nanstd(X_full, axis=0)))
@@ -344,6 +350,9 @@ def dynotears(
     if lag > 0:
         A = np.asarray(np.where(np.abs(A) > threshold, A, 0.0), dtype=float)
     loss = float(result.fun)
+    from ._data import warn_if_cyclic
+
+    warn_if_cyclic(W, "dynotears", _h_acyclicity(W))
 
     _result = DYNOTEARSResult(
         variables=variables,

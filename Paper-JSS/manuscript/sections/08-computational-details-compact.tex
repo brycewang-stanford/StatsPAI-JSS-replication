@@ -2,7 +2,8 @@
 
 \statspai{} installs from PyPI (Section~\ref{sec:install}), and the article
 describes release \StatsPAIVersion{} (tag \code{v\StatsPAIVersion{}}). Every artifact of
-this article was regenerated in one environment, recorded in
+this article was regenerated, or re-derived and compared with its stored
+copy, in one environment, recorded in
 \path{requirements-jss-lock.txt}: \proglang{Python} 3.10.20 with
 \pkg{NumPy} 2.2.6, \pkg{SciPy} 1.15.3, \pkg{pandas} 2.3.3, \pkg{statsmodels}
 0.14.6, \pkg{scikit-learn} 1.6.1, \pkg{linearmodels} 7.0, \pkg{Numba} 0.65.1,
@@ -48,7 +49,7 @@ stored fixtures sit outside that lockfile and are pinned in the fixtures:
 official/community command versions in
 \path{tests/stata_parity/STATA_ENVIRONMENT.md}. All \StataParityModuleCount{} \proglang{Stata}
 modules and all \RParityModuleCount{} \proglang{R} modules reproduce their stored
-JSON outputs within the \(10^{-9}\) floor. \proglang{Stata} requires a licence,
+JSON outputs within the \(10^{-9}\) floor in this environment. \proglang{Stata} requires a licence,
 so the archive ships the stored results and matching do-files, and the paper
 remains auditable from the \proglang{Python} and \proglang{R} results.
 
@@ -77,46 +78,49 @@ things a reader might mean by ``reproduced''. Its default licence-free
 path, \code{-{}-tier 1}, takes a few minutes on the laptop of
 Section~\ref{sec:performance}, well inside an hour. It
 runs every generator the manuscript reads, then accounts for each of the
-thirteen generated inputs of the compiled article, one by one, in
+fifteen generated inputs of the compiled article, one by one, in
 \path{replication/results/reproduce_manifest.json}.
-Five are \emph{recomputed} from the installed package on that run: the
-figures and tables of the worked examples, every printed listing and
-transcript (replayed statement by statement and compared line for line),
-the registry census behind every count in the text, and the MCP trace.
+Seven are \emph{recomputed} from the installed package on that run: the two
+figures and two tables of the worked examples, the scope table of
+Section~\ref{sec:validation-tiers}, the registry census behind every count
+in the text, and the MCP trace. The same run replays every printed listing
+and transcript statement by statement and compares it line for line.
 Eight are \emph{re-tabulated} from stored experiment results: the parity
 tables, the coverage table, the forest seed and DML design tables, and the
 timing table and figure. The frozen
 experiments have their own entry points (Table~\ref{tab:reproduction}).
 Each writes the artifact its table reads, so a recompute followed by
-Tier~1 rebuilds the tables from fresh numbers. A group whose reference
+the licence-free path rebuilds the tables from fresh numbers. A group whose reference
 side needs \proglang{R} fails when \proglang{R} is missing instead of
 reusing the frozen reference, so fresh \proglang{Python} numbers are
-never silently paired with old reference numbers. The timing comparator
-likewise refuses rows whose two sides read different input bytes or
-came from different runs. The \emph{\proglang{R} path} (\code{-{}-tier 2})
+never silently paired with old reference numbers. The \emph{\proglang{R} path} (\code{-{}-tier 2})
 adds the pinned \code{renv} environment and re-executes every
-\proglang{R} reference of the parity study on the stored data. (One module needs an archived release of its reference; the archive says which.) Auditing
+\proglang{R} reference of the parity study on the stored data. (Modules 81 and 90 need archived releases of their references, and
+\path{tests/r_parity/R_ENVIRONMENT.md} gives the commands.) Auditing
 the parity claim at full strength requires this path. The \emph{\proglang{Stata} path} (\code{-{}-tier 3}) re-executes the
 \proglang{Stata} comparisons and requires a \proglang{Stata} licence.
 
-Tier~1 was verified from a clean start. A fresh virtual environment was
+The licence-free path was verified from a clean start. A fresh virtual environment was
 built from the lock and the \code{v\StatsPAIVersion{}} source, in an unpacked
 copy of the submission archive whose generated inputs had been deleted first
-(\code{-{}-clean}), and it rebuilt all thirteen. Both sides of every parity row
+(\code{-{}-clean}), and it rebuilt all fifteen. Both sides of every parity row
 can also be re-derived on their own.
 \path{tests/r_parity/verify_reproduce.py} re-runs each \proglang{R} reference
 on the stored data, and \path{tests/r_parity/verify_reproduce_py.py} does the
-same for the \statspai{} side, regenerating each fixture CSV byte for byte. All
-\RParityModuleCount{} modules clear a \(10^{-9}\) reproduction floor with no
-exemptions.
+same for the \statspai{} side, regenerating each fixture CSV byte for byte. On the \proglang{R} side all \RParityModuleCount{} modules clear a \(10^{-9}\)
+reproduction floor. On the \statspai{} side all but one do. Module 76, a
+pre-trend power calculation, integrates a multivariate normal density
+numerically, and its stored values are those of \pkg{SciPy} 1.17. Under
+the \pkg{SciPy} 1.15.3 of the lock, which is the newest for
+\proglang{Python} 3.10, they reproduce to \(3.4\times10^{-8}\).
 
 \begin{table}[!ht]
 \centering\scriptsize
 \begin{tabular}{@{}L{0.21\linewidth}L{0.13\linewidth}L{0.27\linewidth}L{0.15\linewidth}L{0.11\linewidth}@{}}
 \toprule
-Artifact & Tier~1 & Full recomputation & Needs & Time \\
+Artifact & Licence-free path & Full recomputation & Needs & Time \\
 \midrule
-Worked examples, listings, census (Sec.~\ref{sec:examples}) & recomputes & \code{reproduce.py} (Tier~1) & \proglang{Python} & a few min \\
+Worked examples, listings, census (Sec.~\ref{sec:examples}) & recomputes & \code{reproduce.py} (default) & \proglang{Python} & a few min \\
 Parity, \statspai{} side (Tab.~\ref{tab:track-a-parity}) & re-tabulates & \code{-{}-recompute parity-py} (and fixture bytes) & \proglang{Python} & \(\sim\)15 min \\
 Parity, \proglang{R} side & re-tabulates & \code{-{}-tier 2} & \proglang{R} 4.5.2, \code{renv.lock} & 30--60 min \\
 Parity, \proglang{Stata} side & re-tabulates & \code{-{}-tier 3} & \proglang{Stata} 18 & \(\sim\)30 min \\

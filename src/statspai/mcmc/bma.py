@@ -29,6 +29,7 @@ import numpy as np
 import pandas as pd
 from scipy import linalg, special
 
+from .._frame_input import accepts_frames
 from .._result_serialize import ResultProtocolMixin
 from ..core.utils import create_design_matrices
 from ..exceptions import (
@@ -37,7 +38,8 @@ from ..exceptions import (
     MethodIncompatibility,
     NumericalInstability,
 )
-from ._core import design_for
+from ..output._lineage import records_provenance
+from ._core import prediction_design
 
 _FAMILIES = {
     "gaussian": "identity",
@@ -509,6 +511,7 @@ class BMAResult(ResultProtocolMixin):
             },
         }
 
+    @accepts_frames
     def predict(self, data: Optional[pd.DataFrame] = None) -> np.ndarray:
         """Model-averaged prediction of the mean.
 
@@ -520,7 +523,7 @@ class BMAResult(ResultProtocolMixin):
         if data is None:
             X = self._fits["X"]
         else:
-            X = design_for(self._design_info, list(self.table.index), data)
+            X = prediction_design(self._design_info, list(self.table.index), data)
         inv = _glm_parts(self.family, self.link)[0]
         out = np.zeros(X.shape[0])
         for prob, coef in zip(self._fits["probs"], self._fits["coefs"]):
@@ -562,6 +565,7 @@ def _term_groups(
     return names, [np.array([j]) for j in range(len(names))]
 
 
+@records_provenance("sp.bma", record_defaults=("seed",))
 def bma(
     formula: str,
     data: pd.DataFrame,
@@ -593,6 +597,10 @@ def bma(
         is always included. The columns of a categorical term enter or
         leave together.
     data : DataFrame
+        Rows with a missing value in the outcome or in any candidate regressor
+        are dropped before fitting (listwise deletion), with an
+        ``AssumptionWarning`` that counts them; ``n_obs`` on the result is the
+        number of rows used.
     family : {'gaussian', 'binomial', 'poisson', 'gamma'}
     method : {'bic', 'gprior'}
         ``'bic'``: posterior model probabilities proportional to
@@ -701,7 +709,9 @@ def bma(
             f"choose from {allowed}."
         )
     if not isinstance(data, pd.DataFrame):
-        raise MethodIncompatibility("data must be a pandas DataFrame.")
+        raise MethodIncompatibility(
+            f"sp.bma: data must be a pandas DataFrame; got {type(data).__name__}."
+        )
     if not occam_ratio > 1:
         raise MethodIncompatibility("occam_ratio must exceed 1.")
 
@@ -751,7 +761,9 @@ def bma(
     if family == "binomial" and not np.all(np.isin(np.unique(y), (0.0, 1.0))):
         raise MethodIncompatibility("family='binomial' needs a 0/1 outcome.")
     if family == "poisson" and (np.any(y < 0) or np.any(y != np.round(y))):
-        raise MethodIncompatibility("family='poisson' needs non-negative counts.")
+        raise MethodIncompatibility(
+            "sp.bma: family='poisson' needs non-negative counts."
+        )
     if family == "gamma" and np.any(y <= 0):
         raise MethodIncompatibility("family='gamma' needs a positive outcome.")
 
@@ -825,8 +837,12 @@ def bma(
                 far = _glm_fit(y, X, family, link, max_iter=60, probe=True)
                 with warnings.catch_warnings(record=True) as caught:
                     warnings.simplefilter("always")
-                    _warn_if_separated(y, _glm_parts(family, link)[0](X @ far.coef))
-                for item in caught:
+                    verdict = _warn_if_separated(
+                        y, _glm_parts(family, link)[0](X @ far.coef), X
+                    )
+                # boundary probabilities on data that are not separated
+                # are a finite optimum: nothing diverges
+                for item in caught if verdict != "boundary" else ():
                     text = (
                         f"{item.message} The inclusion probabilities and "
                         "averaged coefficients of the terms involved are "

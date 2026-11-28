@@ -10,25 +10,24 @@ row and for a stochastic estimator a seed-replicated equivalence test.
 \code{validated} requires known-truth recovery or replication of published
 numbers. This paper never adds the two up, since a combined figure would
 let the second borrow the first's authority. Coverage runs and disclosed
-disagreements are recorded against a function but earn no tier. A tier
+disagreements are recorded against a function but earn no label. A label
 also requires a stable API, which is why \ParityCrossLanguage{} symbols
 have cross-language evidence but only \RegistryCertified{} are
 \code{certified}: \ParityCrossNotCertifiedNames{} is still experimental.
-A tier is earned by parity, so it can coexist with poor calibration.
-\code{sp.dml} is \code{certified} on a linear-learner row although its
-default learner under-covers (Section~\ref{sec:track-b}).
+A label is earned by parity, so it can coexist with poor calibration.
+\code{sp.dml} is \code{certified} on a linear-learner row, and was while
+its default learner under-covered (Section~\ref{sec:track-b}).
 
 Of the \ParityCrossLanguage{} symbols with cross-language evidence,
 \ParityTrackACrossCount{} rest on modules of the parity study or tested
 aliases, and \ParityFrozenCrossCount{} on stored reference fixtures, each
 held by its own test. The call trace and row-level register below cover
-only the former. Of the \RegistryTotal{} callables, \ParityClassTotal{} are
-classes, nearly all result or exception types that carry no grade, and
-\ParityInfraTotal{} are infrastructure. Against the
-\ParityEstimatorTotal{} estimator callables that remain, cross-language
-coverage is \ParityEstimatorCrossLanguage{}
-(\ParityEstimatorCrossLanguagePct{}), and \code{sp.parity\_summary()}
-returns this split at call time.
+only the former. Setting aside the \ParityClassTotal{} classes and
+\ParityInfraTotal{} infrastructure helpers among the \RegistryTotal{}
+callables, cross-language coverage is \ParityEstimatorCrossLanguage{} of
+\ParityEstimatorTotal{} estimator callables
+(\ParityEstimatorCrossLanguagePct{}), a split \code{sp.parity\_summary()}
+returns at call time.
 
 A label is only as good as the chain that attaches it to the evidence
 (Figure~\ref{fig:evidence-chain}). Each link has its own check, and each
@@ -51,7 +50,7 @@ least once in this package.
 \foreach \x/\y in {a/b,b/c,c/d,d/e,e/f} \draw[arr] (\x) -- (\y);
 \node[note, right=0.35cm of a] {Known truth (T1), same-byte parity with a
   named reference (T2), seed-replicated equivalence (T3), a disclosed
-  disagreement (T4), or a coverage run (B).};
+  disagreement (T4), or a coverage run.};
 \node[note, right=0.35cm of b] {\emph{Check:} a call trace bound to every
   source file on the estimation path. \emph{Broke when} two Honest-DiD
   rows handed the computation to the \proglang{R} package and so compared
@@ -67,9 +66,9 @@ least once in this package.
 \node[note, right=0.35cm of e] {\emph{Check:} explicit applicability
   rules in \code{sp.audit}. \emph{Broke when} the audit asked for an
   over-identification test on a just-identified IV fit.};
-\node[note, right=0.35cm of f] {Registry tier, scope status per output,
-  and audit status. Coverage runs (B) and disclosures (T4) are reported and
-  earn no tier.};
+\node[note, right=0.35cm of f] {Registry label, scope status per output,
+  and audit status. Coverage runs and disclosures (T4) are reported and
+  earn no label.};
 \end{tikzpicture}
 \caption{From an evidence artifact to the label a user or agent sees. Each
 link is checked mechanically; the right column names the check and the
@@ -82,38 +81,14 @@ failure it caught in this package. Sections~\ref{sec:track-a}
 
 The validation design centres on a suite of twelve estimators
 (Table~\ref{tab:decathlon}) studied in four ways: a parity study against
-\proglang{R} and \proglang{Stata} (Track A in the archive), a Monte Carlo
-coverage study on known data-generating processes (DGPs; Track B), a timing
-study (Track C, Section~\ref{sec:performance}), and mechanical checks of
-the agent interface (Track D, Section~\ref{sec:agentbench}). The suite is
-representative, not exhaustive. Table~\ref{tab:terminology} fixes the
-vocabulary. A \emph{row} is one statistic compared across programs, and a
-\emph{module} is the script that produces a set of rows for one method.
-
-\begin{table}[tbp]
-\centering\small
-\begin{tabular}{p{0.24\linewidth}p{0.70\linewidth}}
-\toprule
-Vocabulary & Meaning \\
-\midrule
-Registry tiers & \code{certified} / \code{validated} / \code{api\_stable} /
-\code{experimental}: the per-function label (Section~\ref{sec:registry}). \\
-Evidence grades & T1, known-truth recovery. T2, same-data parity: headline
-estimates within \(10^{-6}\), or \(2\times10^{-4}\) for
-\RParityIterativeCount{} modules whose references stop short, and every
-other row above \(10^{-6}\) registered with its reason. T3, seed-replicated
-equivalence: both engines refitted under many seeds on fixed data, with a
-two-one-sided test against a margin in sampling-SE units. T4, a documented
-convention or identification boundary. \\
-Stochastic screen (S) & A stochastic comparison held to a stated Monte
-Carlo tolerance that is not an equivalence test. Reported, never graded
-T3. \\
-\bottomrule
-\end{tabular}
-\caption{Terminology of the validation sections. A \code{certified}
-function can carry T2 and T4 rows on different data.}
-\label{tab:terminology}
-\end{table}
+\proglang{R} and \proglang{Stata}, a Monte Carlo coverage study on known
+data-generating processes (DGPs), a timing study
+(Section~\ref{sec:performance}), and mechanical checks of the agent
+interface (Section~\ref{sec:agentbench}); the archive calls these Tracks A
+to D. The suite covers the identification designs of
+Section~\ref{sec:architecture}. It is not exhaustive, and it was not sampled
+at random.
+Table~\ref{tab:terminology} fixes the vocabulary.
 
 \subsection{Twelve-estimator validation suite}\label{sec:decathlon}
 
@@ -123,27 +98,26 @@ function can carry T2 and T4 rows on different data.}
 \setlength{\tabcolsep}{3pt}
 \begin{tabular}{@{}rL{0.17\linewidth}L{0.26\linewidth}L{0.24\linewidth}L{0.15\linewidth}l@{}}
 \toprule
-\# & Method & Entry point & Reference & Data / DGP & Tracks \\
+\# & Method & Entry point & Reference & Data / DGP & Studies \\
 \midrule
-1  & OLS + HC SE             & \code{sp.regress}         & \code{lm}+\pkg{sandwich}; \code{regress} & Card 1995 & A,\(B\),D \\
-2  & 2SLS                    & \code{sp.iv}              & \pkg{AER}; \code{ivregress} & Card 1995 & A,\(B\),D \\
-3  & HDFE                    & \code{sp.fast.feols}      & \pkg{fixest}; \code{reghdfe} & HDFE panel & A,\(B\),C,D \\
-4  & Callaway--Sant'Anna     & \code{sp.callaway\_santanna} & \pkg{did}; \code{csdid} & \texttt{mpdta} & A,\(B\),C,D \\
-5  & Sun--Abraham            & \code{sp.sun\_abraham}    & \pkg{fixest}; \code{eventstudyinteract} & \texttt{mpdta} & A,\(B\),D \\
-6  & Bias-corrected RD       & \code{sp.rdrobust}        & \pkg{rdrobust}; \code{rdrobust} & RDsenate & A,\(B\),D \\
-7  & RD density test         & \code{sp.rddensity}       & \pkg{rddensity}; \code{rddensity} & RDsenate & A,D \\
-8  & Classical SCM           & \code{sp.synth}           & \pkg{Synth}; \code{synth} & Basque; unique DGP & A,C,D \\
-9  & Synthetic DID           & \code{sp.sdid}            & \pkg{synthdid}; \code{sdid} & California-99 & A,\(B\),D \\
-10 & DML PLR                 & \code{sp.dml}             & \pkg{DoubleML}; \code{ddml} & Card/401(k) & A,\(B\),C,D \\
-11 & Causal forest           & \code{sp.causal\_forest}  & \pkg{grf} & Clean-overlap DGP & A,\(B\),D \\
-12 & PSM                     & \code{sp.psm}             & \pkg{MatchIt}; \code{teffects} & NSW-DW & A,D \\
+1  & OLS + HC SE             & \code{sp.regress}         & \code{lm}+\pkg{sandwich}; \code{regress} & Card 1995 & P, C \\
+2  & 2SLS                    & \code{sp.iv}              & \pkg{AER}; \code{ivregress} & Card 1995 & P, C \\
+3  & HDFE                    & \code{sp.fast.feols}      & \pkg{fixest}; \code{reghdfe} & HDFE panel & P, C, T \\
+4  & Callaway--Sant'Anna     & \code{sp.callaway\_santanna} & \pkg{did}; \code{csdid} & \texttt{mpdta} & P, C, T \\
+5  & Sun--Abraham            & \code{sp.sun\_abraham}    & \pkg{fixest}; \code{eventstudyinteract} & \texttt{mpdta} & P, C \\
+6  & Bias-corrected RD       & \code{sp.rdrobust}        & \pkg{rdrobust}; \code{rdrobust} & RDsenate & P, C \\
+7  & RD density test         & \code{sp.rddensity}       & \pkg{rddensity}; \code{rddensity} & RDsenate & P \\
+8  & Classical SCM           & \code{sp.synth}           & \pkg{Synth}; \code{synth} & Basque; unique DGP & P, T \\
+9  & Synthetic DID           & \code{sp.sdid}            & \pkg{synthdid}; \code{sdid} & California-99 & P, C \\
+10 & DML PLR                 & \code{sp.dml}             & \pkg{DoubleML}; \code{ddml} & Card/401(k) & P, C, T \\
+11 & Causal forest           & \code{sp.causal\_forest}  & \pkg{grf} & Clean-overlap DGP & P, C \\
+12 & PSM                     & \code{sp.psm}             & \pkg{MatchIt}; \code{teffects} & NSW-DW & P \\
 \bottomrule
 \end{tabular}
 \endgroup
 \caption{Twelve-estimator validation suite. In the Reference column the
-\proglang{R} package precedes the \proglang{Stata} command. Tracks are A
-(parity), \(B\) (1,000-draw coverage), C (timing), and D (agent-interface
-checks); row 8 dispatches as \code{sp.synth(method="classic")} and row 10 as
+\proglang{R} package precedes the \proglang{Stata} command. Studies are P
+(parity), C (1,000-draw coverage), and T (timing). Row 8 dispatches as \code{sp.synth(method="classic")} and row 10 as
 \code{sp.dml(model="plr")}. Named data are calibrated replicas in the parity
 study (RDsenate is used as \pkg{rdrobust} ships it) and original extracts in
 Table~\ref{tab:headline-parity}.}
@@ -171,19 +145,17 @@ the \proglang{Stata} commands \code{csdid} \citep{rios2022csdid},
 Numerical agreement does not establish identification. Two programs can
 compute the same quantity, and both can be inappropriate for a design
 that violates exogeneity, parallel trends, continuity, or overlap. The
-suite's estimands are the standard ones: linear-projection coefficients
-with a causal reading only under the relevant exogeneity or instrument
-conditions, group-time effects
-\(\operatorname{ATT}(g,t) = E[Y_t(1)-Y_t(0)\mid G=g]\) under no
-anticipation, parallel trends with a stated comparison group, overlap, and
-no interference, the cutoff effect under continuity, weighted untreated
-counterfactuals for synthetic control, the PLR coefficient \(\theta\) in
-\(Y=\theta D+g(X)+\varepsilon\), and AIPW averages of the forest's
-\(\tau(x)\). Failure to reject a pre-trend test is not proof of parallel
-trends, and placebo distributions for synthetic control are design-based
-diagnostics, not sampling distributions.
+suite's estimands are the standard ones of each design, and each carries
+its usual conditions: a linear-projection coefficient is causal only under
+exogeneity or valid instruments, a group-time average treatment effect on the treated
+\(\operatorname{ATT}(g,t) = E[Y_t(1)-Y_t(0)\mid G=g]\) under no anticipation,
+no interference, and parallel trends against a stated comparison group, and the PLR
+coefficient and the forest's average effect under conditional exogeneity.
+Failure to reject a pre-trend test is not proof of parallel trends, and
+placebo distributions for synthetic control are design-based diagnostics,
+not sampling distributions.
 
-\subsection{Numerical parity (Track A)}\label{sec:track-a}
+\subsection[Numerical parity with R and Stata]{Numerical parity with \proglang{R} and \proglang{Stata}}\label{sec:track-a}
 
 The parity study runs each method three ways. Known DGP truths are used
 whenever a truth exists. \statspai{} and the canonical \proglang{R}
@@ -199,7 +171,7 @@ The same file need not give the same doubles. The \proglang{Python} side
 parses each value with correct rounding, as \proglang{Stata} does.
 \proglang{R}'s \code{read.csv} differs in the last bit on about 2\% of
 values, a \(10^{-16}\) floor for \proglang{Python}--\proglang{R} agreement.
-The package's test suite adds 13{,}214 reference-recovery tests, 469 tests
+The package's test suite adds 15{,}618 reference-recovery tests, 531 tests
 of published and replica values, and 32 slow coverage checks, as counted by
 \code{sp.validation\_report(collect\_tests=True)}.
 
@@ -210,7 +182,8 @@ of published and replica values, and 32 slow coverage checks, as counted by
 tolerance, \(10^{-6}\) unless the verdict says otherwise; the forest row is
 a single draw from each engine, and the classical-SCM row is a disclosure
 with no tolerance. ``Max rel. err.'' is the larger of the \proglang{R} and
-\proglang{Stata} gaps. Data marked ``replica'' are calibrated replicas, so
+\proglang{Stata} gaps for the statistic shown, whereas Appendix~\ref{app:parity}
+reports the worst headline row of each module. Data marked ``replica'' are calibrated replicas, so
 their coefficients differ from Table~\ref{tab:headline-parity}.}
 \label{tab:track-a-cross-language-snapshot}
 \end{table}
@@ -224,7 +197,7 @@ Appendix~\ref{app:parity} reports the observed gaps. The two non-T2 Track A rows
 stay visible. Classical SCM on the calibrated Basque replica is a T4
 identification/reference-disagreement disclosure. The causal forest is a
 stochastic T3 case, but its row here is one draw from each engine, so it is a
-stochastic screen; the T3 grade rests on the seed study of Section~\ref{sec:validation-tiers}. Native \code{sp.sdid} matches
+stochastic screen; the T3 grade rests on the seed study of Section~\ref{sec:hard-cases}. Native \code{sp.sdid} matches
 \pkg{synthdid}'s ATT at \TrackASdidGap{} and native \code{sp.rddensity}
 matches \pkg{rddensity}'s \(p\)~value at \TrackARddensityPGap{}.
 
@@ -237,18 +210,18 @@ script, of every \statspai{} source file that ran, and of the committed
 result. A contract test fails if the registered classification and the
 trace disagree, if one of those files has changed since the trace, or if
 the trace meets a package outside the reviewed lists. Of the
-\RParityModuleCount{} modules, \ParityNativeModuleCount{} run native code,
+\RParityModuleCount{} modules, \ParityNativeModuleCount{} run native code (not the same set as the T2
+modules),
 with \pkg{scikit-learn} appearing only as a user-chosen nuisance learner.
 The other \ParityThirdPartyModuleCount{} wrap a third-party library (panel
 fixed and random effects through \pkg{linearmodels}, ARIMA through
 \pkg{statsmodels}) and are evidence about the wrapper's conventions. None
-calls the reference it is compared against. Before 1.31 three did: the
-Honest-DiD modules handed the computation to the \proglang{R} package, and
-the RD headline used the official \pkg{rdrobust} \proglang{Python} port.
-All three now run native code. The same trace found one more case in the
-original-data results below, whose RD row agreed with \proglang{R} to
-\(3.5\times10^{-16}\) because it was the authors' code compared with
-itself; the native selector now agrees to \(3\times10^{-14}\). Five of the
+calls the reference it is compared against. That was not always so. The trace
+found two Honest-DiD modules whose \proglang{Python} side handed the
+computation to the \proglang{R} package, an RD headline that ran the
+reference authors' own \proglang{Python} port, and one more such row among
+the original-data results below; Table~\ref{tab:findings} lists all four. All four now
+run native code. Five of the
 six NHEFS modules there fit their propensity or outcome regressions with
 \pkg{statsmodels}, and their rows are marked.
 
@@ -258,8 +231,7 @@ the exact one (the unmodified package sits \(3\times10^{-4}\) away on that
 module's data). At \(M=0\) the native solver is within \(5\times10^{-16}\)
 of the closed form. The native relative-magnitudes set, a port of
 \citet{andrews2023inference}, accepts the same points of \pkg{HonestDiD}'s
-finite \(\theta\) grid on sixteen cases. The native RD selector returns
-\pkg{rdrobust}'s bandwidth and robust estimate to \TrackARdNativeGap{}.
+finite \(\theta\) grid on sixteen cases.
 
 \paragraph{Headline original-data rows.}
 A second set of results runs \statspai{} and the canonical \proglang{R}
@@ -284,10 +256,9 @@ regression with \pkg{statsmodels}.}
 \label{tab:headline-parity}
 \end{table}
 
-\subsection{Evidence tiers and hard cases}\label{sec:validation-tiers}
+\subsection{What a label covers: configurations and outputs}\label{sec:validation-tiers}
 
-\paragraph{Evidence is attached to configurations and outputs.}
-A tier is attached to a function, but every artifact exercises one
+A label is attached to a function, but every artifact exercises one
 configuration (a method variant, an inference option, a data condition,
 a code path) and compares only some outputs. A parity row that pins the limited-information maximum likelihood (LIML) coefficient and its classical,
 HC1, and CR1 standard errors says nothing about the HC3 standard error
@@ -319,39 +290,59 @@ covered and the HC3 standard error is not.},label={lst:scope},captionpos=b]
 >>> scope = sp.validation_scope(fit)
 >>> scope["status"], scope["outputs"]["se"]["status"]
 ('estimate_only', 'not_covered')
+>>> evidence = scope["outputs"]["estimate"]["evidence"][0]
+>>> evidence["kind"], evidence["artifact"]
+('T2', 'tests/reference_parity/test_iv_small_Stata_parity.py')
+>>> scope["outputs"]["se"]
+{'status': 'not_covered', 'evidence': []}
 \end{lstlisting}
 
+Table~\ref{tab:scope-suite} puts the same question to each suite member.
+A default fit is \code{covered} for most of them, and the coverage evidence
+often sits on another configuration than the default: the coverage rows for
+\code{sp.regress} and \code{sp.iv} ran HC1 errors, and the one for
+Callaway--Sant'Anna the outcome-regression estimator. The two machine-learning
+members have no reference row for a default fit, since their estimates depend
+on the learner or the seed.
+
+\begin{table}[!ht]
+\centering\footnotesize
+\begingroup\setlength{\tabcolsep}{2.5pt}
+\resizebox{\linewidth}{!}{%
+\input{../replication/tables/ex09_validation_scope.tex}}
+\endgroup
+\caption{What \code{sp.validation\_scope} returns for fits of the suite
+members, read from each fitted object. ``Reference'' is a T1 or T2 row,
+``simulation'' a coverage row, ``screen'' a stochastic screen, and ``none''
+no matching evidence; ``---'' marks an output the estimator's records do not
+grade. The evidence can be a reference test outside the parity modules, so a
+cell need not have a counterpart in Table~\ref{tab:track-a-parity}.}
+\label{tab:scope-suite}
+\end{table}
+
 The query has a limit that matters. It reads the configuration of a fit,
-and no fit records its data. \code{sp.synth(method="classic")} on the
-Basque replica therefore returns \code{covered}, on the strength of module
-52, which ran the same configuration on a DGP with a unique solution. On
-those Basque data the same call has no reference row
-(Table~\ref{tab:basque-specs}). \code{covered} means ``this configuration
-matched a reference on the data of that row''.
+and no fit records its data, so \code{covered} means ``this configuration
+matched a reference on the data of that row''. Synthetic control shows why
+that is not enough and what can be done. The rows for
+\code{sp.synth(method="classic")} with fixed \(V\) hold only where the donor
+weights are unique. The scope therefore credits them to a fit only when the
+fit's own optimum is certified unique, by its optimality conditions, and
+reports the dimension as unchecked otherwise. The default call on the Basque
+replica passes that certificate and has a reference row on those data
+(Table~\ref{tab:basque-specs}). Matching shows the other side.
+\code{sp.psm} is \code{covered} through its \proglang{Stata} reference,
+and on \code{MatchIt::lalonde} it differs from \pkg{MatchIt} by 1.9\%
+through ties (Section~\ref{sec:ex-lalonde}). \code{covered} names a
+reference that agreed, not every reference.
 
 Building these records at this resolution found defects in the package and in
-the records themselves. \code{sp.iv(..., vce="cr2", cluster=...)} silently
-returned CR1 standard errors, because the option fell through a keyword
-catch-all that the k-class fit ignored. It now reproduces
-\code{sp.ivreg}'s covariance bit for bit, or raises for a method that
-cannot compute it. The fixed-effects member \code{sp.fast.feols} was
-pinned to \pkg{fixest} with \code{ssc="fixest"}. Its default, however,
-charged absorbed effects that are nested in the cluster variable. A
-coverage row run through that entry point (the previous row ran
-\code{sp.panel}) found its CR1 errors 8\% above the Monte Carlo standard deviation
-(SD), with
-coverage 0.979. The default now follows \pkg{fixest} (coverage 0.955,
-SE/SD 0.99).
-The record's LIML row cited a module that runs \code{sp.liml}, which is a
-separate code path from \code{sp.iv(method="liml")}. It now rests on a
-test that runs the latter on the same data. \code{sp.sun\_abraham}'s
-default aggregate, the equal-weighted average of post-treatment
-event-time effects, had no reference row, since its parity module pins the
-cohort-weighted aggregate. It now matches the same linear combination of
-\pkg{fixest}'s coefficients to \(8\times10^{-12}\). An earlier pass found that \code{sp.iv}'s default classical covariance, printed
-in Listing~\ref{lst:card-output}, was likewise unpinned. It is now held
-to \pkg{AER}\code{::ivreg} on the original Card extract at
-\(8\times10^{-11}\).
+the records themselves (Table~\ref{tab:findings}). One shows the pattern.
+\code{sp.iv(..., vce="cr2", cluster=...)} silently returned CR1 standard
+errors, because the option fell through a keyword catch-all that the k-class
+fit ignored. No parity row had requested CR2, so the comparison tables showed nothing. The call now reproduces \code{sp.ivreg}'s covariance bit for
+bit, or raises for a method that cannot compute it.
+
+\subsection{Stochastic estimators and non-unique solutions}\label{sec:hard-cases}
 
 \paragraph{Causal forest: which Monte Carlo error?}
 For a stochastic estimator two uncertainties must be kept apart. One is
@@ -380,16 +371,13 @@ Table~\ref{tab:forest-seed-mc} reports the result. At every tree count
 on both datasets, a two-one-sided test (TOST) establishes equivalence within
 \(\delta = 0.1\) sampling standard errors, with an upper bound of at
 most 0.049. A difference of that size moves a 95\% interval endpoint by
-at most 2.5\% of its half-width. With Welch--Satterthwaite \(t\) critical
-values in place of normal ones (20 seeds per side at 8{,}000 trees), the
-bound rises by less than \(10^{-3}\). The engines' seed-to-seed
+at most 2.5\% of its half-width. The engines' seed-to-seed
 standard deviations are of the same order, but we do not claim they are
 equal. Their ratio ranges from 0.79 to 1.48. Both fall with the number
 of trees, from about 13--14\% of the sampling standard error at 500
 trees to 6--7\% at the default 2{,}000. The claim is equivalence, not
-identity. The engines are independent implementations, and at 8{,}000
-trees, where Monte Carlo error is smallest, their seed means differ by
-up to 0.019 sampling standard errors.
+identity: at 8{,}000 trees the seed means differ by up to 0.019 sampling
+standard errors.
 
 \begin{table}[!ht]
 \centering\footnotesize
@@ -430,25 +418,32 @@ combination of donors, the three implementations agree to
 \(1.1\times10^{-9}\), the tolerance of the reference solvers, and the native
 weights recover the true ones to \(2\times10^{-14}\).
 
-\subsection{Monte Carlo coverage (Track B)}\label{sec:track-b}
+\subsection{Monte Carlo coverage}\label{sec:track-b}
 
 The coverage study checks 95\% intervals on known DGPs, and it reports with
-each rate the bias, the Monte Carlo SD, the mean reported standard error,
+each rate the bias, the Monte Carlo standard deviation (SD), the mean reported standard error,
 their ratio, and the interval length (Table~\ref{tab:track-b-b1000}). The artifact holds
-thirteen \(B=1{,}000\) rows. Nine correspond to suite members, each run
-through the member's own entry point or one asserted bit-identical to it.
+fifteen \(B=1{,}000\) rows. Eleven cover nine suite members, each run
+through the member's own entry point or one asserted bit-identical to it;
+Sun--Abraham and DML PLR have one row for the current default and one for
+the default it replaced, on the same draws.
 The others are supplemental (2x2 DiD, entropy balancing, the interactive
-DML model, and fixed effects through \code{sp.panel}). The RD density test,
+DML model, and fixed effects through \code{sp.panel}). The designs are small: between 500 and
+1{,}000 observations for the cross-sectional rows, 200 units over eight
+periods for the staggered rows, and one treated unit with 20 controls for
+SDID. Each row is one DGP, so a rate describes that design, and
+\path{tests/coverage_monte_carlo/run_b1000.py} states every DGP in full.
+The RD density test,
 classical SCM, and matching have no coverage row: the first is a diagnostic,
-the second has no analytic interval, and matching's only inference row is a
-\proglang{Stata} match for the non-default variance of
-\citet{abadie2016matching}.
+the second has no analytic interval, and matching has reference rows for its standard errors, among them the
+variance of \citet{abadie2016matching}, and no coverage design.
 
-Ten of the thirteen rates lie in the binomial acceptance region
-\([0.931,0.967]\) of the table caption, and in all ten the mean standard
+Twelve of the fifteen rates lie in the binomial acceptance region
+\([0.931,0.967]\) of the table caption, and in all twelve the mean standard
 error is within 4\% of the Monte Carlo SD. Three fall outside it: SDID
 just below (0.928), the interactive DML model just above (0.968; ratio
-1.04, mildly conservative), and DML PLR well below (0.883). Sharp RD
+1.04, mildly conservative), and DML PLR under gradient boosting, its
+default learner until release 1.45, well below (0.883). Sharp RD
 (0.934) is inside the region but at its lower edge, and it over-rejects
 at the null (see below), so it is examined together with SDID. For \emph{sharp RD} and \emph{SDID} the
 mean standard error is within 2\% of the Monte Carlo SD, so the
@@ -471,53 +466,44 @@ quantile covers 0.932 and the \(t_{19}\) quantile 0.946. The shortfall
 therefore lies in the critical value on a design with few controls, not in
 the port.
 
-\emph{DML PLR} clearly under-covers (0.883), and two things contribute.
-Its bias is half a Monte Carlo SD, and its mean standard error is 12\%
-below the Monte Carlo SD (ratio 0.88). \code{sp.dml} returns
+\emph{DML PLR} is the row where the coverage study changed the package.
+Until release 1.45 the default nuisance learner was gradient boosting, and
+it under-covers clearly (0.883). Its bias is half a Monte Carlo SD, and its
+mean standard error is 12\% below that SD. \code{sp.dml} returns
 \pkg{DoubleML}'s numbers to \(10^{-16}\) on the same folds and learners,
-which rules out a porting difference. That does not make the interval
-adequate, and the package says so where a user will see it.
-\code{sp.validation\_scope} reports the default-learner PLR
-configuration as \code{stochastic\_only}, with this row and its 0.883
-attached, and \code{sp.dml}'s documentation states the limitation. We
-varied one thing at a time on the same design
-(\(B=500\)), and this locates the problem in the nuisance fit. With the
-true nuisance functions, coverage is 0.952 and the bias vanishes. With a
-random forest or a spline Lasso it is 0.940 and 0.938. With the default
-gradient boosting it is 0.892 at \(n=500\) and 0.936 at \(n=2{,}000\),
-where the bias is still 0.41 SD. DML's orthogonal score makes nuisance
-error second order, but not zero. On this design the default learner's
-regularization bias shrinks too slowly to be negligible at these sample
-sizes.
+which rules out a porting difference. Varying one thing at a time on the
+same design, in separate runs of 500 draws, locates the problem in the
+nuisance fit. With the true nuisance functions coverage is 0.952 and the
+bias vanishes. With a random forest or a spline Lasso it is 0.940 and 0.938.
+With gradient boosting it is 0.892 at \(n=500\) and 0.936 at \(n=2{,}000\),
+where the bias is still 0.41 SD (three runs of the first design give 0.883,
+0.890, and 0.892).
+DML's orthogonal score makes nuisance error second order, but not zero, and
+on this design that learner's regularization bias shrinks too slowly.
 
-The package offers an alternative a user can apply without choosing a
-learner. On the same 500 draws, \code{sp.dml\_model\_averaging} with its
-default roster (Lasso, Ridge, random forest, gradient boosting) and
-short-stacking \citep{ahrens2025model} covers 0.948, with bias 0.07 of a
-Monte Carlo SD and a standard-error ratio of 1.02.
-One design cannot say whether the default learner is miscalibrated or was
-unlucky, so Table~\ref{tab:dml-designs} repeats the comparison on six designs
-that differ in what a nuisance learner has to get right. The default learner
-under-covers on all six, from 0.890 down to 0.540, and its bias is always
-toward zero, between half a Monte Carlo SD and almost two. It under-covers
-even on step functions and interactions (0.816), the shape boosted trees fit
-best. Short-stacking covers between 0.940 and 0.950 on five designs. On the
-sixth, heteroskedastic interactions at \(n=2{,}000\), it covers 0.848 with a bias of
-0.87 SD, because no learner in the default roster fits those interactions
-well. Stacking does better on these six designs and is not a guarantee. Nor
-is it better everywhere. A screen in the package's repository with smooth
-nonlinear confounding in ten covariates
+Since release 1.45 the default is short stacking \citep{ahrens2025model}
+over Lasso, Ridge, a random forest, and gradient boosting. On the same
+1{,}000 draws it covers 0.949, with a bias of 0.05 of a Monte Carlo SD and a
+standard-error ratio of 1.01. One design cannot say whether a learner is
+miscalibrated or was unlucky, so Table~\ref{tab:dml-designs} repeats the
+comparison on six designs. Gradient boosting under-covers on all six, from
+0.890 down to 0.540, with a bias always toward zero. Short stacking covers
+between 0.940 and 0.950 on five designs and 0.848 on the sixth,
+heteroskedastic interactions at \(n=2{,}000\), which no learner in the roster
+fits well. Nor is stacking better everywhere. A screen in the package's
+repository with smooth nonlinear confounding in ten covariates
 (\path{tests/reliability/dml_learners.py}, 300 draws) has gradient boosting
 covering 0.867 at \(n=500\) and 0.900 at \(n=2{,}000\), against 0.727 and
-0.870 for stacking. In 52\%
-to 92\% of the draws on the six designs the stacked estimate lies more than
-half a default standard error from the default-learner one, so fitting both
-exposes the problem, and we recommend reporting both. The default learner is
-not a safe default, and we intend to replace it by short-stacking, which
-the screen above shows is not better on every design. Under the release rules of
-Section~\ref{sec:parity-gaps} that change is announced a release ahead, so
-release \StatsPAIVersion{} keeps gradient boosting, and a user of it should
-pass learners explicitly or call \code{sp.dml\_model\_averaging}.
+0.870 for stacking. The new default is therefore better on most designs
+measured here and is not a guarantee, and the package says so where a user
+will see it. A default fit prints a note with the lowest coverage short stacking
+reached in the package's simulations (0.72), and \code{sp.validation\_scope} reports it as
+\code{stochastic\_only}, with the 0.949 row attached. In 52\% to 92\% of the
+draws on the six designs the two estimates lie more than half a
+gradient-boosting standard error apart, so fitting both exposes a nuisance
+problem, and \code{ml\_g="gbm", ml\_m="gbm"} restores the earlier learner.
+The change followed the release rules of Section~\ref{sec:parity-gaps}: a
+warning announced it in release 1.44, and 1.45 made it.
 
 \begin{table}[!ht]
 \centering\small
@@ -525,9 +511,10 @@ pass learners explicitly or call \code{sp.dml\_model\_averaging}.
 \input{tables/dml_plr_designs.tex}
 \endgroup
 \caption{DML PLR on six designs with true coefficient 1, 500 draws each,
-five folds: \code{sp.dml} with its default learner against
-\code{sp.dml\_model\_averaging} with its default roster under short-stacking,
-on the same data. Bias/SD is the bias in units of the Monte Carlo SD, and
+five folds: gradient boosting, the default learner until release 1.45,
+against short stacking over the default roster, the default since, on the
+same data. The stacking arm ran through \code{sp.dml\_model\_averaging},
+which a test holds equal to the \code{sp.dml} default to \(10^{-12}\). Bias/SD is the bias in units of the Monte Carlo SD, and
 SE/SD the mean reported standard error over that SD. The first row redraws
 the design of Table~\ref{tab:track-b-b1000}.}
 \label{tab:dml-designs}
@@ -558,107 +545,161 @@ The other rows are within Monte Carlo error of 0.05. This includes
 entropy balancing, whose size was 0.000 under the old standard error.
 Each curve is monotone on its own effect grid and reaches at least 0.90
 at the largest effect. Effect grids and DGPs differ, so this is not a
-cross-estimator ranking. DML, the forest, and SDID have no packaged
-power sweep, and the paper makes no power claim for them. Full rejection
-probabilities are in the archive.
+cross-estimator ranking. DML, the forest, SDID, Sun--Abraham, and
+\code{sp.fast.feols} have no power sweep.
 
-\subsection{Further checks}\label{sec:cross-estimator}\label{sec:high-n}
-
-Estimators that should collapse to the same estimand on a given DGP are
-held to each other, a loose screen for gross disagreement that can catch a
-bug a single reference shares. Honest-DiD is pinned to the closed-form
-breakdown value of \citet{rambachan2023more}. Event-study \emph{paths} need a
-different test, because implementations differ in what each half of a path
-is differenced against \citep{roth2026interpreting}.
-\code{sp.event\_study\_convention()} records that choice per estimator.
-Running it showed that \code{sp.did\_imputation} documented Stata's
-\code{pretrends(k)} but shipped leads equal to the symmetric benchmark times
-\(N_0/N\) \citep{li2025benchmarking}. The default now reproduces Stata's
-leads and their standard errors to \(9\times10^{-13}\) and
-\(5\times10^{-14}\).
-
-\subsection{Adjudicating a disagreement}\label{sec:adjudication}
+\subsection{Rows that do not agree}\label{sec:adjudication}
 
 A set of parity results is only as credible as its procedure for the rows
-that do \emph{not} agree, so every registered tolerance records its outcome. A disagreement on
-identical data is assumed to be a \statspai{} defect until the first
-diverging intermediate quantity (design matrix, weights, residuals,
-sandwich meat) has been located. If the divergence is a documented
-choice on both sides (a degrees-of-freedom divisor, a small-sample
-cluster correction, an analytic versus influence-function variance),
-the default follows the method's own authors. The alternative is exposed as a keyword,
-and the gap is registered with its mechanism and bounded by the
-tolerance. If the reference itself is the problem, or the solution is
-not unique, the row is graded T4 and must carry independent evidence (a
-second reference, an analytic identity, or a uniquely identified DGP). If exact agreement is impossible by
-construction, as with forest randomization or the bootstrap, the row is
-graded T3 only when both engines are refitted on fixed data under many
-seeds and pass an equivalence test against a margin stated in
-sampling-SE units. A single draw per side, a handful of seeds, or a
-Monte Carlo tolerance is reported as a stochastic screen and earns no
-grade. A gap that cannot be located is not called parity. It is graded
-``unexplained'' in the tolerance audit and reported here as an open
-item.
-Contract tests enforce the procedure row by row, because a budget
-justified by one row can silently cover another. Every joined row of a
-T2 module that differs by more than \(10^{-6}\), estimate or standard
-error, against either reference, must match an entry of a register that
-states its mechanism (\RowGapEntryCount{} entries in
-\RowGapModuleCount{} modules): a documented convention
-(\RowGapConventionCount{}), the reference's numerics stopping short
-(\RowGapNumericsCount{}), or a simulated quantity
+that do \emph{not} agree, so every registered tolerance records its outcome.
+A disagreement on identical data is assumed to be
+a \statspai{} defect until the first diverging intermediate quantity (design
+matrix, weights, residuals, sandwich meat) has been located. Four outcomes are then possible. If the divergence is a documented choice on both sides (a
+degrees-of-freedom divisor, a small-sample cluster correction, an analytic
+versus influence-function variance), the default follows the method's own
+authors, the alternative is exposed as a keyword, and the gap is registered
+with its mechanism and bounded by a tolerance. If the reference itself is
+the problem, or the solution is not unique, the row is graded T4 and must
+carry independent evidence (a second reference, an analytic identity, or a
+uniquely identified DGP). If exact agreement is impossible by construction,
+as with forest randomization or the bootstrap, the row is graded T3 only when
+both engines are refitted on fixed data under many seeds and pass an
+equivalence test against a margin stated in sampling-SE units. A single draw
+per side, a handful of seeds, or a Monte Carlo tolerance is reported as a
+stochastic screen and earns no grade. A gap that cannot be located is not
+called parity. It is marked ``unexplained'' in the tolerance audit and
+reported as an open item.
+
+Contract tests enforce the procedure row by row, because a tolerance
+justified by one row can silently cover another. Every joined row of a T2 module
+that differs by more than \(10^{-6}\), estimate or standard error, against
+either reference, must match an entry of a register that states its
+mechanism (\RowGapEntryCount{} entries in \RowGapModuleCount{} modules): a
+documented convention (\RowGapConventionCount{}), the reference's numerics
+stopping short (\RowGapNumericsCount{}), or a simulated quantity
 (\RowGapStochasticCount{}, a stochastic screen). \RowGapPinnedCount{}
-entries name rows that run \statspai{} under the reference's convention,
-or a second reference, and join at \(10^{-6}\) or better. In release
-\StatsPAIVersion{} every such row is registered. Three older Stata entries
-predate it: two reconstructed from \statspai{}'s own quantities, the
-group-average SE of \code{csdid} (fixed cohort shares,
-\(6\times10^{-15}\)) and the PLIV factor \(N/(N-K)\) of
-\code{ddml} \citep{ahrens2024ddml}, and a quantile tie-break
-in the changes-in-changes command \code{cic} that touches one decile
-(\(6\times10^{-3}\)) and the ATT integrating it (\(1.2\times10^{-3}\)).
+entries name rows that run \statspai{} under the reference's convention, or
+a second reference, and agree at \(10^{-6}\) or better. In release
+\StatsPAIVersion{} every such row is registered. Three older
+\proglang{Stata} entries predate that practice. Two are reconstructed from
+\statspai{}'s own quantities, the group-average SE of \code{csdid} (fixed
+cohort shares, \(6\times10^{-15}\)) and the PLIV factor \(N/(N-K)\) of
+\code{ddml} \citep{ahrens2024ddml}. The third is a quantile tie-break in the
+changes-in-changes command \code{cic} that touches one decile (\(6\times10^{-3}\)) and the ATT integrating it
+(\(1.2\times10^{-3}\)).
 
-Building the register found gaps that budgets had absorbed. The
-Blinder--Oaxaca SE sat 1.2\% from \proglang{Stata}'s under a budget
-written for \proglang{R}'s bootstrap; it is classical versus HC1 group
-regressions and random versus fixed covariate means, and
-\code{oaxaca, vce(robust) fixed} matches to \(2\times10^{-14}\). A
-\(4\times10^{-4}\) pre-trends gap blamed on a randomized integrator was
-mostly \pkg{pretrends}' fixed 1.96 cutoff, plus \code{uniroot}'s tolerance
-(at most \(1.3\times10^{-7}\) with \code{threshold=1.96}). The frontier SEs sat \(1.3\times10^{-5}\) from
-\proglang{R} and \proglang{Stata}, which agree with each other: round-off
-in \statspai{}'s numerical Hessian, now fixed. The Sun--Abraham row was
-carried as an open 0.7--2.2\% item across two releases instead of being
-absorbed into a wider tolerance, and the bisection that closed it in
-1.24.0 found a defect on the \statspai{} side
-(Table~\ref{tab:correctness-history}). What remains is the cohort-share
-term of the \citet{sun2021estimating} variance, which the default rows add as
-\code{eventstudyinteract} does and which \code{share\_variance=False}
-drops to reproduce \pkg{fixest} (both \(8\times10^{-12}\)).
+\subsection{What the checks found}\label{sec:attachment-audit}\label{sec:cross-estimator}
 
-\subsection{Auditing the attachment, not only the number}
-\label{sec:attachment-audit}
+Table~\ref{tab:findings} collects what the checks of
+Figure~\ref{fig:evidence-chain}, the grading rule for stochastic rows, and
+the register found when they were first run on this package. Numerical
+parity alone had missed them, which is the reason the checks exist.
 
-A parity study checks that two implementations produce the same number. It
-does not check that the function a reader calls is the function the study
-ran. A package of this size exposes dispatchers, thin wrappers, and
-convenience names said to reach the same core, and each inherits a grade it
-did not earn on its own. An audit in release 1.26.0 found that, of eleven
-registered alias attachments, seven cited a module that never called the
-aliased name. Each surviving attachment now names a test that runs the alias
-against the canonical entry point on the module's own data.
-\code{sp.wooldridge\_did} was credited as an alias of \code{sp.etwfe} while
-6.1\% away on that module's data. It was demoted, and it was re-certified
-in 1.27.0 after a defect fix, once the ETWFE module called it directly. It reports
-a different aggregation by default (15.9\% from \code{sp.etwfe}), so its
-headline number is not the one that row pins. The configuration records found
-two more cases: the LIML row cited a module that runs \code{sp.liml}, and
-the 2SLS rows mixed tests of \code{sp.iv} and \code{sp.ivreg}. The same
-failure reaches coverage rows. The causal-forest row ran through
-\code{sp.causal\_question()}, which fitted the forest and then reported a
-separate cross-fit estimator, so refitting with 30, 300, and 2{,}000 trees
-gave identical results. It now reports the forest's own doubly-robust average
-and was recomputed.
+\begin{table}[!ht]
+\centering\scriptsize
+\begingroup\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}L{0.14\linewidth}L{0.46\linewidth}L{0.35\linewidth}@{}}
+\toprule
+Check & What it found & Outcome \\
+\midrule
+Implementation (call trace) &
+Two Honest-DiD modules handed the computation to the \proglang{R} package,
+and the RD headline ran the official \pkg{rdrobust} \proglang{Python} port.
+An original-data RD row agreed with \proglang{R} to \(3.5\times10^{-16}\)
+because it was the authors' code compared with itself. &
+All four run native code (the first three since 1.31, the last since
+1.32). The native RD selector agrees to \(3\times10^{-14}\). \\
+\addlinespace
+Entry point (attachment test) &
+An audit in 1.26.0 found that, of eleven registered alias attachments,
+seven cited a module that never called the aliased name. \code{sp.wooldridge\_did} was credited with the
+ETWFE row while 6.1\% away on that module's data. The
+causal-forest coverage row ran through \code{sp.causal\_question()} and
+measured a separate cross-fit estimator, so that 30, 300, and 2{,}000 trees
+gave identical results. &
+Each surviving attachment names a test that runs the alias against the
+canonical entry point on the module's data. \code{sp.wooldridge\_did} was
+demoted, then re-certified in 1.27.0 after a defect fix, once the module
+called it. The forest row was recomputed on the forest's own
+doubly-robust average (coverage 0.977 before, 0.959 now). \\
+\addlinespace
+Configuration and output (scope records) &
+\code{sp.iv(vce="cr2")} returned CR1 errors. The default of
+\code{sp.fast.feols} charged absorbed effects nested in the cluster
+variable, and its CR1 errors were 8\% above the Monte Carlo SD (the earlier
+coverage row had run \code{sp.panel}). The LIML record cited a module that
+runs \code{sp.liml}, a separate path from \code{sp.iv(method="liml")}, and
+the 2SLS records mixed tests of \code{sp.iv} and \code{sp.ivreg}. The then-default
+event-time aggregate of \code{sp.sun\_abraham} and the default classical
+covariance of \code{sp.iv} had no reference row. &
+The IV call matches \code{sp.ivreg} or raises. The fixed-effects default
+follows \pkg{fixest} (coverage 0.979 before, 0.955 now). The LIML record
+rests on a test that runs \code{sp.iv(method="liml")} on the same data. The
+two unpinned outputs are held to \pkg{fixest} at \(8\times10^{-12}\) and to
+\pkg{AER} at \(8\times10^{-11}\), and since 1.41 the Sun--Abraham headline
+is the cell-weighted ATT its parity module pins. \\
+\addlinespace
+Applicability (audit rules) &
+\code{sp.audit} asked for an over-identification test on a just-identified
+IV fit. &
+Reported as not applicable, with the reason. \\
+\addlinespace
+Statistical comparison (grading rule) &
+The forest row was graded by dividing the gap between one fit per engine by
+their sampling standard errors. &
+Seed-replicated equivalence test (Table~\ref{tab:forest-seed-mc}). \\
+\addlinespace
+Row-level register &
+The Blinder--Oaxaca SE sat 1.2\% from \proglang{Stata}'s under a tolerance
+written for \proglang{R}'s bootstrap. A \(4\times10^{-4}\) pre-trends gap
+blamed on a randomized integrator was mostly \pkg{pretrends}' fixed 1.96
+cutoff. The frontier SEs sat \(1.3\times10^{-5}\) from \proglang{R} and
+\proglang{Stata}, which agree with each other. &
+The Oaxaca gap is classical versus HC1 group regressions and random versus
+fixed covariate means, and \code{oaxaca, vce(robust) fixed} matches to
+\(2\times10^{-14}\). With \code{threshold=1.96} the pre-trends gap is at most \(2.7\times10^{-7}\),
+the rest being \code{uniroot}'s tolerance. The frontier gap was round-off in
+\statspai{}'s numerical Hessian, now fixed. \\
+\addlinespace
+Event-study convention &
+\code{sp.did\_imputation} documented \proglang{Stata}'s \code{pretrends(k)}
+but shipped leads equal to the symmetric benchmark times \(N_0/N\)
+\citep{li2025benchmarking}. &
+The default reproduces \proglang{Stata}'s leads and their standard errors to
+\(9\times10^{-13}\) and \(5\times10^{-14}\). \\
+\bottomrule
+\end{tabular}
+\endgroup
+\caption{What each check found when first applied to \statspai{}. Numerical
+parity alone had missed each entry. Appendix~\ref{app:corrections} lists the
+largest corrections by release.}
+\label{tab:findings}
+\end{table}
+
+Two cases need a remark. A parity study does not check that the function
+a reader calls is the function the study ran, and a package of this size
+exposes dispatchers, thin wrappers, and convenience names that each inherit
+a label. \code{sp.wooldridge\_did} shows that re-certification does not end
+the matter. It reports a different aggregation
+by default (15.9\% from \code{sp.etwfe}), so its headline number is not the
+one its row pins. The Sun--Abraham standard error, which is not in the table, shows the
+procedure of Section~\ref{sec:adjudication} at work. It was carried as an open
+0.7--2.2\% item across two releases instead of being absorbed into a wider
+tolerance, and the bisection that closed it in 1.24.0 found a defect on the
+\statspai{} side (Table~\ref{tab:correctness-history}). What remains is the
+cohort-share term of the \citet{sun2021estimating} variance, which the
+default rows add as \code{eventstudyinteract} does and which
+\code{share\_variance=False} drops to reproduce \pkg{fixest} (both
+\(8\times10^{-12}\)).
+
+Three other checks are not tied to one link. Honest-DiD is pinned to the
+closed-form breakdown value of \citet{rambachan2023more}. Estimators that should
+collapse to the same estimand on a given DGP are held to each other, a loose
+screen for gross disagreement that can catch a bug a single reference
+shares. Event-study \emph{paths} need a different test, because
+implementations differ in what each half of a path is differenced against
+\citep{roth2026interpreting}, and \code{sp.event\_study\_convention()}
+records that choice per estimator.
 
 \subsection{Correctness history and residual risk}\label{sec:parity-gaps}
 
@@ -678,8 +719,11 @@ maturity. Nine of the ten minor releases from 1.31.0 to 1.40.0 changed an
 output of a suite estimator in a configuration that no row had exercised,
 among them a small-sample cluster covariance requested from \code{sp.iv},
 clustered RD bandwidths and variances, tied matches, and a
-Callaway--Sant'Anna covariate that varies over time. Pinned values also moved
-in those releases, nearly always toward the reference. The largest were
+Callaway--Sant'Anna covariate that varies over time. Five of the six minor
+releases since (1.41.0 through 1.45.0) again corrected an output of a suite
+estimator or of a function built on one, among them clustered \(p\)~values of the
+fixed-effects entry point and the intervals printed after a wild bootstrap. Pinned values also moved in the releases up to 1.40.0, nearly always toward
+the reference, and by at most \(1.4\times10^{-7}\) since. The largest were
 standard-error conventions (quantile regression by 6.8\%, stacked DiD by 0.4\%). Solver
 changes moved much less: three synthetic-control modules by at most
 \(4\times10^{-7}\), and the Heckman two-step standard errors from
@@ -698,7 +742,8 @@ Three rules bound what a release may change. The signatures of 32 everyday
 estimation and post-estimation entry points are frozen by a test, and a break
 needs a deprecation first. A change of default is announced at least one minor
 release ahead by a \code{FutureWarning} that names the argument restoring the
-old behaviour, as release \StatsPAIVersion{} does for two defaults. A
+old behaviour. Four defaults of suite estimators changed this way between releases 1.41 and
+1.45, as did others in their families, and release \StatsPAIVersion{} has none pending. A
 correction to a wrong number is not delayed, and each is flagged as a
 correctness fix in \code{CHANGELOG.md} and \code{MIGRATION.md}. A user who
 needs fixed numbers should pin the release, as this article does.

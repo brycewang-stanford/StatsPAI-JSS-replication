@@ -4,7 +4,7 @@ Status: PASS
 Checked files: 37
 JOSS-protected files: 8
 Historical drift files: 10
-Dynamic counts: 494 certified; 487 validated; 643 API-stable; 3 experimental; 981 certified/validated; 570 API-stable auto-registered but not parity-backed; 0 unbacked hand-written stable
+Dynamic counts: 605 certified; 425 validated; 658 API-stable; 4 experimental; 1030 certified/validated; 596 API-stable auto-registered but not parity-backed; 0 unbacked hand-written stable
 
 Purpose: keep the JSS submission from drifting back to a blanket
 `Validated` claim; `validated` must remain an evidence tier with
