@@ -2,7 +2,7 @@
   "archive_present": true,
   "checks": [
     {
-      "evidence": "main.pdf pages=53; class=article jss; missing_front_matter=[]",
+      "evidence": "main.pdf pages=52; class=article jss; missing_front_matter=[]",
       "ok": true,
       "requirement": "PDF manuscript in JSS LaTeX article style"
     },
@@ -22,17 +22,17 @@
       "requirement": "PDF text is synchronized with polished manuscript prose"
     },
     {
-      "evidence": "pdf_render_audit renders representative pages and rejects blank, overwhelmingly dark, or implausibly small rasters, then scans every PDF page with the same machine thresholds; status=PASS; sampled=[1, 2, 27, 53]; rendered=4; full_scan=53/53; full_failures=0; min_width=910; min_height=1287; min_ink_ratio=0.055413; max_dark_ratio=0.022441; failures=0.",
+      "evidence": "pdf_render_audit renders representative pages and rejects blank, overwhelmingly dark, or implausibly small rasters, then scans every PDF page with the same machine thresholds; status=PASS; sampled=[1, 2, 26, 52]; rendered=4; full_scan=52/52; full_failures=0; min_width=910; min_height=1287; min_ink_ratio=0.027379; max_dark_ratio=0.020785; failures=0.",
       "ok": true,
       "requirement": "rendered PDF page-sample sanity check passes"
     },
     {
-      "evidence": "active manuscript markup counts={'proglang': 170, 'pkg': 216, 'code': 627}; caption_label_failures=[].",
+      "evidence": "active manuscript markup counts={'proglang': 162, 'pkg': 221, 'code': 638}; caption_label_failures=[].",
       "ok": true,
       "requirement": "JSS markup macros and labelled floats are used"
     },
     {
-      "evidence": "pyproject.toml uses setuptools, src layout, and console entry points; development classifier is Beta rather than Alpha; pip --no-deps --target install/import probe ok=True; version=1.46.7; functions=1692; scripts=['statspai', 'statspai-mcp']; dist_infos=['statspai-1.46.7.dist-info'].",
+      "evidence": "pyproject.toml uses setuptools, src layout, and console entry points; development classifier is Beta rather than Alpha; pip --no-deps --target install/import probe ok=True; version=1.61.0; functions=2278; scripts=['statspai', 'statspai-mcp']; dist_infos=['statspai-1.61.0.dist-info'].",
       "ok": true,
       "requirement": "source code is packaged for installation"
     },
@@ -62,7 +62,7 @@
       "requirement": "reviewer output transcript for standalone replication script is included"
     },
     {
-      "evidence": "Tier-1 transcript reports 33/33 steps in 3.3 minutes; JSS asks for a short reviewer-verification path when full replication is heavier.",
+      "evidence": "Tier-1 transcript reports 33/33 steps in 21.5 minutes; JSS asks for a short reviewer-verification path when full replication is heavier.",
       "ok": true,
       "requirement": "short reviewer replication path completes within one hour"
     },
@@ -87,12 +87,12 @@
       "requirement": "platform dependencies and RNG seeds are disclosed"
     },
     {
-      "evidence": "cover-letter expected snippets=['53 pages', '33/33', '91-module R-parity', '87-module Stata bridge', '1,692 registered public functions', '1,692 public functions', '14,983 schema parameters', 'tagged 1.46.7 release', '13 PASS evidence cards', '5 suggested review routes', 'editor triage', 'statistical validation', 'quick reproduction', 'agent-interface review', 'limitations/release-boundary review', '5,322 files']; missing=[]; cover-letter archive-size disclosures=[(47.36, 49.66)]; expected=47.36 MiB (49.66 MB decimal); exact fixed-point match required.",
+      "evidence": "cover-letter expected snippets=['52 pages', '33/33', '92-module R-parity', '88-module Stata bridge', '2,278 registered public functions', '2,278 public functions', '21,389 schema parameters', 'tagged 1.61.0 release', '13 PASS evidence cards', '5 suggested review routes', 'editor triage', 'statistical validation', 'quick reproduction', 'agent-interface review', 'limitations/release-boundary review', '6,821 files']; missing=[]; cover-letter archive-size disclosures=[(45.91, 48.14)]; expected=45.91 MiB (48.14 MB decimal); exact fixed-point match required.",
       "ok": true,
       "requirement": "cover letter numeric summary is synchronized with generated audit artifacts"
     },
     {
-      "evidence": "cover-letter PDF/manual-review snippets=['pdf_render_audit.{json,md}', 'representative PDF pages and an all-page machine scan', 'final full-document visual spot-check remains an upload-time manual action', '53-row page inventory', 'rather than a machine-verified PASS']; missing=[].",
+      "evidence": "cover-letter PDF/manual-review snippets=['pdf_render_audit.{json,md}', 'representative PDF pages and an all-page machine scan', 'final full-document visual spot-check remains an upload-time manual action', '52-row page inventory', 'rather than a machine-verified PASS']; missing=[].",
       "ok": true,
       "requirement": "cover letter PDF visual-check boundary is explicit"
     },
@@ -107,7 +107,7 @@
       "requirement": "active manuscript tables and figures map to generators and prose"
     },
     {
-      "evidence": "archive=47.36 MiB (49.66 MB decimal); files=5322; evidence_files=859",
+      "evidence": "archive=45.91 MiB (48.14 MB decimal); files=6821; evidence_files=1251",
       "ok": true,
       "requirement": "JSS attachment size and archive source set are bounded"
     },
@@ -121,11 +121,11 @@
   "generated_at_unix": 1780185600,
   "install_probe": {
     "dist_infos": [
-      "statspai-1.46.7.dist-info"
+      "statspai-1.61.0.dist-info"
     ],
-    "expected_version": "1.46.7",
-    "function_count": 1692,
-    "import_output_tail": "{\"function_count\": 1692, \"version\": \"1.46.7\"}",
+    "expected_version": "1.61.0",
+    "function_count": 2278,
+    "import_output_tail": "{\"function_count\": 2278, \"version\": \"1.61.0\"}",
     "import_returncode": 0,
     "install_command": "python -m pip install --quiet --disable-pip-version-check --no-deps --target <tmp>/target .",
     "install_output_tail": "",
@@ -135,7 +135,7 @@
       "statspai",
       "statspai-mcp"
     ],
-    "version": "1.46.7"
+    "version": "1.61.0"
   },
   "missing_pdf_boundary_snippets": [],
   "official_sources": [
@@ -158,13 +158,13 @@
   ],
   "official_sources_checked": "2026-08-09",
   "page_ceiling": 53,
-  "page_count": 53,
+  "page_count": 52,
   "pdf_boundary_snippets": [
     "certified/validated",
-    "API-stable",
-    "not parity-backed",
-    "This article describes StatsPAI 1.46.7",
-    "tag v1.46.7",
+    "api_stable",
+    "without parity evidence",
+    "All results refer to StatsPAI 1.61.0",
+    "tag v1.61.0",
     "matched arms, task families",
     "before any behavioural claim",
     "limitations in their registry entries",
@@ -176,24 +176,24 @@
   "pdf_render": {
     "failure_count": 0,
     "full_document_failure_count": 0,
-    "full_document_max_dark_ratio": 0.022441,
-    "full_document_max_white_ratio": 0.958973,
+    "full_document_max_dark_ratio": 0.020785,
+    "full_document_max_white_ratio": 0.972621,
     "full_document_min_height": 1287,
-    "full_document_min_ink_ratio": 0.041027,
+    "full_document_min_ink_ratio": 0.027379,
     "full_document_min_width": 910,
-    "full_document_rendered_page_count": 53,
-    "max_dark_ratio": 0.022441,
-    "max_white_ratio": 0.944587,
+    "full_document_rendered_page_count": 52,
+    "max_dark_ratio": 0.020785,
+    "max_white_ratio": 0.972621,
     "min_height": 1287,
-    "min_ink_ratio": 0.055413,
+    "min_ink_ratio": 0.027379,
     "min_width": 910,
-    "page_count": 53,
+    "page_count": 52,
     "rendered_page_count": 4,
     "sampled_pages": [
       1,
       2,
-      27,
-      53
+      26,
+      52
     ],
     "status": "PASS"
   },
@@ -208,11 +208,11 @@
     "pretending it is a strict R/Synth parity pass",
     "harshest reviewer"
   ],
-  "pdf_text_chars": 159853,
+  "pdf_text_chars": 153387,
   "status": "PASS",
   "tier1_transcript": {
     "complete": true,
-    "minutes": 3.3,
+    "minutes": 21.5,
     "passed": 33,
     "total": 33,
     "within_one_hour": true

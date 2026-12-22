@@ -82,7 +82,7 @@ EXPECTED_ORIGINAL_PARITY_EXTRACTS = {
     "tests/orig_parity/data/05_lee_original.csv",
     "tests/orig_parity/data/06_nhefs_ch12_ipw.csv",
 }
-EXPECTED_R_PARITY_CSV_COUNT = 96  # 90 Track A + 6 Stata option-parity (modules 90, 91 added in 1.42)
+EXPECTED_R_PARITY_CSV_COUNT = 97  # 91 Track A + 6 Stata option-parity (modules 90, 91 added in 1.42, 92 in 1.60)
 
 DATA_SOURCE_NOTES = {
     "src/statspai/datasets/data/california_prop99.csv": (
@@ -181,6 +181,10 @@ def _classify(arcname: str) -> str:
         return "packaged_public_dataset_csv"
     if arcname in EXPECTED_ORIGINAL_PARITY_EXTRACTS:
         return "public_original_extract_csv"
+    # MatchIt's glm propensity scores on the original LaLonde extract, written
+    # by R and read by the original-data matching row (Section 4.4).
+    if arcname == "tests/orig_parity/data/04_lalonde_matchit_distance.csv":
+        return "reference_fixture_csv"
     if arcname.startswith("tests/r_parity/data/") and suffix == ".csv":
         return "same_byte_r_stata_fixture_csv"
     # The option-parity suite (82-87) checks Stata option/convention

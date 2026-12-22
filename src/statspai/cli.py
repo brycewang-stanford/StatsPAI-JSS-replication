@@ -664,10 +664,219 @@ def _make_parser() -> argparse.ArgumentParser:
         help="Seconds allowed for each child process (default 5).",
     )
 
+    # ledger
+    p_ledger = sub.add_parser(
+        "ledger",
+        help="Register a plan in, seal, check or summarise a specification "
+        "ledger file. Prints JSON.",
+    )
+    ledger_sub = p_ledger.add_subparsers(dest="ledger_command")
+    p_lplan = ledger_sub.add_parser(
+        "plan", help="Register an analysis plan (JSON or YAML) in the ledger."
+    )
+    p_lplan.add_argument("ledger", help="The ledger file (.jsonl).")
+    p_lplan.add_argument("plan", help="The plan file.")
+    p_lplan.add_argument(
+        "--reason",
+        default=None,
+        help="Why the plan changed. Required when the ledger already has one.",
+    )
+    p_lseal = ledger_sub.add_parser(
+        "seal", help="Append the SHA-256 of everything written so far."
+    )
+    p_lseal.add_argument("ledger", help="The ledger file (.jsonl).")
+    p_lseal.add_argument("--note", default=None, help="Text stored with the seal.")
+    p_lverify = ledger_sub.add_parser(
+        "verify",
+        help="Check records, numbering, plan links and seals. Exit code 1 "
+        "when a check fails.",
+    )
+    p_lverify.add_argument("ledger", help="The ledger file (.jsonl).")
+    p_lverify.add_argument(
+        "plan",
+        nargs="?",
+        default=None,
+        help="The plan file: also recompute every record's relation to it.",
+    )
+    p_lsummary = ledger_sub.add_parser(
+        "summary", help="Count calls by relation to the plan, status and engine."
+    )
+    p_lsummary.add_argument("ledger", help="The ledger file (.jsonl).")
+
+    # protocol
+    p_protocol = sub.add_parser(
+        "protocol",
+        help="Draft, run, approve and verify a study protocol.",
+    )
+    protocol_sub = p_protocol.add_subparsers(dest="protocol_command")
+    p_pinit = protocol_sub.add_parser(
+        "init", help="Write a draft protocol for a design, to be edited."
+    )
+    p_pinit.add_argument(
+        "file", help="Study folder, or the .yaml / .json file to write."
+    )
+    p_pinit.add_argument(
+        "--design", required=True, choices=["did", "iv", "rd", "regression"]
+    )
+    for flag in (
+        "y",
+        "treat",
+        "cluster",
+        "id",
+        "time",
+        "cohort",
+        "control-group",
+        "running",
+        "fuzzy",
+    ):
+        p_pinit.add_argument(f"--{flag}", default=None, help="Column name.")
+    p_pinit.add_argument("--cutoff", type=float, default=None)
+    p_pinit.add_argument("--covariates", nargs="*", default=None)
+    p_pinit.add_argument("--instruments", nargs="*", default=None)
+    p_pinit.add_argument(
+        "--data", default=None, help="Fix this data file by its SHA-256."
+    )
+    p_pinit.add_argument(
+        "--checkpoint",
+        action="store_true",
+        help="Ask a person before the primary step.",
+    )
+    p_pinit.add_argument("--title", default="")
+    p_pshow = protocol_sub.add_parser("show", help="Check a protocol and print it.")
+    p_pshow.add_argument("file", help="The protocol file or its folder.")
+    p_prun = protocol_sub.add_parser(
+        "run", help="Run it. Exit code 0 complete, 3 waiting, 1 stopped."
+    )
+    p_prun.add_argument("protocol", help="The protocol file or its folder.")
+    p_prun.add_argument("--data", default=None, help="The data file.")
+    p_prun.add_argument("--folder", default=None, help="The study folder.")
+    p_prun.add_argument("--reason", default=None, help="Why the protocol changed.")
+    p_prun.add_argument(
+        "--model", default=None, help="Model id, when an agent runs this."
+    )
+    p_papp = protocol_sub.add_parser("approve", help="Answer a checkpoint.")
+    p_papp.add_argument("folder")
+    p_papp.add_argument("step")
+    p_papp.add_argument("--by", required=True, help="Who answers.")
+    p_papp.add_argument("--note", default="")
+    p_papp.add_argument("--reject", action="store_true")
+    p_pver = protocol_sub.add_parser(
+        "verify", help="Check the record and rerun it. Exit code 1 if it fails."
+    )
+    p_pver.add_argument("folder")
+    p_pver.add_argument("--data", default=None)
+    p_pver.add_argument("--digest", default=None, help="A seal digest kept elsewhere.")
+
     # version
     sub.add_parser("version", help="Print StatsPAI version and exit.")
 
     return parser
+
+
+def _run_ledger(args: argparse.Namespace) -> int:
+    """``statspai ledger plan|seal|verify|summary``. JSON on stdout."""
+    from .ledger import ledger_plan, ledger_seal, ledger_summary, ledger_verify
+
+    command = getattr(args, "ledger_command", None)
+    if command is None:
+        print(
+            "usage: statspai ledger {plan,seal,verify,summary} LEDGER ...",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        if command == "plan":
+            out = ledger_plan(args.ledger, args.plan, reason=args.reason)
+        elif command == "seal":
+            out = ledger_seal(args.ledger, note=args.note)
+        elif command == "verify":
+            out = ledger_verify(args.ledger, args.plan)
+        else:
+            out = ledger_summary(args.ledger)
+    except (ValueError, OSError) as exc:
+        print(f"statspai ledger {command}: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(out, indent=2, ensure_ascii=False))
+    return 0 if out.get("ok", True) else 1
+
+
+def _run_protocol(args: argparse.Namespace) -> int:
+    """``statspai protocol init|show|run|approve|verify``."""
+    from . import protocol as _protocol
+
+    command = getattr(args, "protocol_command", None)
+    if command is None:
+        print(
+            "usage: statspai protocol {init,show,run,approve,verify} ...",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        if command == "init":
+            from .protocol._study import default_name
+
+            target = args.file
+            if os.path.isdir(target) or not os.path.splitext(target)[1]:
+                target = os.path.join(target, default_name())
+            if os.path.exists(target):
+                print(f"statspai protocol init: {target} exists", file=sys.stderr)
+                return 1
+            draft = _protocol.analysis_protocol(
+                args.design,
+                y=args.y,
+                treat=args.treat,
+                covariates=args.covariates,
+                cluster=args.cluster,
+                id=args.id,
+                time=args.time,
+                cohort=args.cohort,
+                control_group=args.control_group,
+                instruments=args.instruments,
+                running=args.running,
+                cutoff=args.cutoff,
+                fuzzy=args.fuzzy,
+                data=args.data,
+                checkpoint=args.checkpoint,
+                title=args.title,
+            )
+            print(f"wrote {draft.save(target)}")
+            print(draft.summary())
+            return 0
+        if command == "show":
+            print(_protocol.load_protocol(args.file).summary())
+            return 0
+        if command == "run":
+            actor = None
+            if args.model:
+                actor = {"type": "agent", "id": "cli", "model": args.model}
+            run = _protocol.run_protocol(
+                args.protocol,
+                args.data,
+                folder=args.folder,
+                reason=args.reason,
+                actor=actor,
+            )
+            print(run.summary())
+            return {"complete": 0, "waiting": 3}.get(run.status, 1)
+        if command == "approve":
+            _protocol.approve_step(
+                args.folder,
+                args.step,
+                by=args.by,
+                note=args.note,
+                approve=not args.reject,
+            )
+            print("rejected" if args.reject else "approved")
+            return 0
+        check = _protocol.verify_protocol(args.folder, args.data, digest=args.digest)
+    except ImportError as exc:  # nothing was checked, so not the code of a failure
+        print(f"statspai protocol {command}: {exc}", file=sys.stderr)
+        return 2
+    except (ValueError, OSError) as exc:
+        print(f"statspai protocol {command}: {exc}", file=sys.stderr)
+        return 1
+    print(check.summary())
+    return 0 if check["ok"] else 1
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -833,6 +1042,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.command == "skill":
         return _skill_command(args)
+
+    if args.command == "ledger":
+        return _run_ledger(args)
+
+    if args.command == "protocol":
+        return _run_protocol(args)
 
     if args.command == "doctor":
         from ._doctor import doctor, format_doctor

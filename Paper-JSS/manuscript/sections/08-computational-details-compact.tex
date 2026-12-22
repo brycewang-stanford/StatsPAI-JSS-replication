@@ -1,51 +1,52 @@
 \section{Computational details}\label{sec:compdetails}
 
-\statspai{} installs from PyPI (Section~\ref{sec:install}), and the article
-describes release \StatsPAIVersion{} (tag \code{v\StatsPAIVersion{}}). Every artifact of
-this article was regenerated, or re-derived and compared with its stored
-copy, in one environment, recorded in
-\path{requirements-jss-lock.txt}: \proglang{Python} 3.10.20 with
+All results refer to \statspai{} \StatsPAIVersion{} (tag
+\code{v\StatsPAIVersion{}}). We regenerated the article inputs or compared
+them with fresh computations in the environment specified in
+\path{requirements-jss-lock.txt}. It uses \proglang{Python} 3.10.20,
 \pkg{NumPy} 2.2.6, \pkg{SciPy} 1.15.3, \pkg{pandas} 2.3.3, \pkg{statsmodels}
-0.14.6, \pkg{scikit-learn} 1.6.1, \pkg{linearmodels} 7.0, \pkg{Numba} 0.65.1,
-\pkg{statspai-hdfe} 0.9.1, and \pkg{matplotlib} 3.10.9
-\citep{hunter2007matplotlib}. \path{requirements-jss.txt} states the
-supported version ranges. Optional heavy backends are lazily imported. No GPU
-or commercial software is required.
+0.14.6, \pkg{scikit-learn} 1.6.1, \pkg{linearmodels} 7.0, \pkg{Numba}
+0.65.1, \pkg{statspai-hdfe} 0.9.1, and \pkg{matplotlib} 3.10.9
+\citep{hunter2007matplotlib}. For supported version ranges see
+\path{requirements-jss.txt}. The default reproduction path requires neither
+a GPU nor commercial software.
 
-The compiled kernel matters in two ways. The worked examples, listings, and
-timings ran with it, as a user's default install does. The stored
-\statspai{} side of the parity results ran without it
-(\code{STATSPAI\_SKIP\_RUST=1}), so that those results do not depend on a
-platform's wheel. We reran all \RParityModuleCount{} parity modules with the
-kernel on. Estimates reproduce with a worst relative difference of
-\(2.4\times10^{-10}\) (\code{25\_lmm}) and standard errors with
-\(4\times10^{-9}\) (\code{27\_glmm\_aghq}, \(5\times10^{-10}\) in absolute
-terms), both in iterative fits
-(\path{replication/results/rust_on_parity_check.txt}). The
-speed advantage in Table~\ref{tab:track-c-perf} for fixed effects is specific
-to the kernel.
+The examples, listings, and timings use the compiled kernel. To make the
+stored parity results independent of wheel availability, we generated them
+with \code{STATSPAI\_SKIP\_RUST=1}. We then reran all \RParityModuleCount{}
+modules with the kernel enabled. The largest relative differences were
+\(2.4\times10^{-10}\) for estimates (\code{25\_lmm}) and \(4\times10^{-9}\)
+for SEs (\code{27\_glmm\_aghq}, absolute difference \(5\times10^{-10}\)).
+Both involved iterative fits. See
+\path{replication/results/rust_on_parity_check.txt}. The HDFE timings in
+Table~\ref{tab:track-c-perf} apply specifically to the compiled
+implementation.
 
 The \proglang{R} parity harness is pinned by
 \path{tests/r_parity/renv.lock}, written by \pkg{renv}
 \citep{ushey2026renv}. The reference environment uses
 \proglang{R} 4.5.2. The packages behind the twelve-estimator suite are
 \pkg{fixest} 0.14.0, \pkg{did} 2.5.1,
-\pkg{Synth} 1.1-10, \pkg{synthdid} 0.0.9, \pkg{rdrobust} 4.0.0,
+\pkg{Synth} 1.1-10, \pkg{synthdid} 0.0.9, \pkg{rdrobust} 4.1.3,
 \pkg{rddensity} 2.6, \pkg{HonestDiD} 0.2.8, \pkg{DoubleML} 1.0.2,
-\pkg{grf} 2.6.1, and \pkg{MatchIt} 4.7.2. The three-ecosystem worked
+\pkg{grf} 2.6.1, and \pkg{MatchIt} 4.7.2. The panel and interaction
 example adds \pkg{fect} 2.4.1 and \pkg{interflex} 1.4.0. The lockfile
 and the per-row JSON provenance record exact versions for all
 \RParityModuleCount{} modules, including \pkg{augsynth}, \pkg{gsynth},
 \pkg{lme4} \citep{bates2015lme4}, \pkg{quantreg}
 \citep{koenker2025quantreg}, \pkg{did2s} \citep{butts2022stage}, and
-\pkg{rdmulti} \citep{cattaneo2020analysis}. Seven reference packages behind
-stored fixtures sit outside that lockfile and are pinned in the fixtures:
+\pkg{rdmulti} \citep{cattaneo2020analysis}.
+
+Seven additional reference packages have versions recorded directly in
+the stored results. These are
 \pkg{CBPS} 0.24 \citep{imai2014covariate}, \pkg{ebal} 0.2.1
 \citep{hainmueller2012entropy}, \pkg{optmatch} 0.10.8
 \citep{hansen2006optimal}, \pkg{Matching} 4.10.15
 \citep{sekhon2011multivariate}, \pkg{sbw} 1.2 \citep{wang2020minimal},
 \pkg{WeightIt} 1.7.0 \citep{greifer2026weightit}, and \pkg{ShiftShareSE} 1.1.0
-\citep{kolesar2022shiftsharese}. The \proglang{Stata} comparisons use \proglang{Stata} 18 MP and record
+\citep{kolesar2022shiftsharese}.
+
+The \proglang{Stata} comparisons use \proglang{Stata} 18 MP and record
 official/community command versions in
 \path{tests/stata_parity/STATA_ENVIRONMENT.md}. All \StataParityModuleCount{} \proglang{Stata}
 modules and all \RParityModuleCount{} \proglang{R} modules reproduce their stored
@@ -55,64 +56,65 @@ remains auditable from the \proglang{Python} and \proglang{R} results.
 
 \subsection{Distribution and installation}\label{sec:install}
 
-The package is distributed through PyPI
-(\code{pip install statspai==\StatsPAIVersion{}}). On platforms with a
-published wheel this also installs the compiled \pkg{statspai-hdfe}, and the
-package falls back to \pkg{NumPy} and \pkg{Numba} elsewhere. Optional extras are
-\code{dev}, \code{performance}, \code{bayes}, \code{deepiv},
-\code{neural}, \code{fixest}, \code{rd-cct}, and \code{plotting}
-bundles. The \code{rd-cct} extra installs the official \pkg{rdrobust}
-\proglang{Python} port (\code{rdrobust>=2.0}, maintained by the
-\pkg{rdrobust} authors), which backs the optional \code{bwselect="cct"}
-path of Section~\ref{sec:ex-rd}. Because that port is GPL-3 licensed, it is an
-opt-in extra, not a dependency of the MIT-licensed core, and no parity claim in
-this paper depends on it. The reproduction lock includes it, version 2.0.0, for
-the convergence check of Section~\ref{sec:ex-rd}. The test suite runs on Linux, macOS, and Windows in
-continuous integration.
+Install the studied version from PyPI with \code{pip install
+statspai==\StatsPAIVersion{}}. This command installs \pkg{statspai-hdfe}
+where a wheel is available. Other platforms use \pkg{NumPy} and \pkg{Numba}.
+Optional bundles include \code{dev}, \code{performance}, \code{bayes},
+\code{deepiv}, \code{neural}, \code{fixest}, \code{rd-cct}, and
+\code{plotting}. Continuous integration runs the tests on Linux, macOS, and
+Windows.
+
+The \code{rd-cct} extra installs the authors' official
+\proglang{Python} port (\code{rdrobust>=2.0}) for \code{bwselect="cct"}.
+This GPL-3 package remains separate from the MIT-licensed core. The
+reproduction environment includes version 2.0.0 for the convergence check in
+Section~\ref{sec:ex-rd}. No parity result depends on this extra.
 
 \subsection{Reproducibility of this paper}\label{sec:reproducibility}
 
-The evidence is rebuilt by one standalone script,
-\path{Paper-JSS/replication/reproduce.py}. The script distinguishes two
-things a reader might mean by ``reproduced''. Its default licence-free
-path, \code{-{}-tier 1}, takes a few minutes on the laptop of
-Section~\ref{sec:performance}, well inside an hour. It
-runs every generator the manuscript reads, then accounts for each of the
-fifteen generated inputs of the compiled article, one by one, in
-\path{replication/results/reproduce_manifest.json}.
-Seven are \emph{recomputed} from the installed package on that run: the two
-figures and two tables of the worked examples, the scope table of
-Section~\ref{sec:validation-tiers}, the registry census behind every count
-in the text, and the MCP trace. The same run replays every printed listing
-and transcript statement by statement and compares it line for line.
-Eight are \emph{re-tabulated} from stored experiment results: the parity
-tables, the coverage table, the forest seed and DML design tables, and the
-timing table and figure. The frozen
-experiments have their own entry points (Table~\ref{tab:reproduction}).
-Each writes the artifact its table reads, so a recompute followed by
-the licence-free path rebuilds the tables from fresh numbers. A group whose reference
-side needs \proglang{R} fails when \proglang{R} is missing instead of
-reusing the frozen reference, so fresh \proglang{Python} numbers are
-never silently paired with old reference numbers. The \emph{\proglang{R} path} (\code{-{}-tier 2})
-adds the pinned \code{renv} environment and re-executes every
-\proglang{R} reference of the parity study on the stored data. (Modules 81 and 90 need archived releases of their references, and
-\path{tests/r_parity/R_ENVIRONMENT.md} gives the commands.) Auditing
-the parity claim at full strength requires this path. The \emph{\proglang{Stata} path} (\code{-{}-tier 3}) re-executes the
-\proglang{Stata} comparisons and requires a \proglang{Stata} licence.
+The standalone script \path{Paper-JSS/replication/reproduce.py}
+distinguishes rebuilding the article from rerunning the underlying
+experiments.
 
-The licence-free path was verified from a clean start. A fresh virtual environment was
-built from the lock and the \code{v\StatsPAIVersion{}} source, in an unpacked
-copy of the submission archive whose generated inputs had been deleted first
-(\code{-{}-clean}), and it rebuilt all fifteen. Both sides of every parity row
-can also be re-derived on their own.
-\path{tests/r_parity/verify_reproduce.py} re-runs each \proglang{R} reference
-on the stored data, and \path{tests/r_parity/verify_reproduce_py.py} does the
-same for the \statspai{} side, regenerating each fixture CSV byte for byte. On the \proglang{R} side all \RParityModuleCount{} modules clear a \(10^{-9}\)
-reproduction floor. On the \statspai{} side all but one do. Module 76, a
-pre-trend power calculation, integrates a multivariate normal density
-numerically, and its stored values are those of \pkg{SciPy} 1.17. Under
-the \pkg{SciPy} 1.15.3 of the lock, which is the newest for
-\proglang{Python} 3.10, they reproduce to \(3.4\times10^{-8}\).
+\emph{Tier 1.} The default licence-free run (\code{-{}-tier
+1}) takes a few minutes on the machine in Section~\ref{sec:performance}. It
+accounts for all fifteen generated inputs in
+\path{replication/results/reproduce_manifest.json}. Seven come from fresh
+computations with the installed package. These comprise two figures and two
+tables for the examples, the configuration table, the registry counts, and
+the MCP trace. The script also executes each listing and checks printed
+transcripts line by line. It rebuilds the other eight inputs from stored
+results for parity, coverage, forest seeds, DML designs, and timing.
+
+To
+replace stored results, first run the corresponding experiment in
+Table~\ref{tab:reproduction}, then repeat tier~1. An experiment requiring
+\proglang{R} stops if that runtime is unavailable. This prevents fresh
+\proglang{Python} results from being paired silently with old references.
+
+
+\emph{Tiers 2 and 3.} A full check of the \proglang{R} comparisons requires
+\code{-{}-tier 2}. It uses the pinned \code{renv} environment to rerun every
+\proglang{R} reference on the stored data. Modules 81 and 90 require
+archived package releases. See \path{tests/r_parity/R_ENVIRONMENT.md} for
+installation commands. The option \code{-{}-tier 3} reruns the
+\proglang{Stata} comparisons and requires a licence.
+
+We verified tier~1 in an unpacked archive using a fresh environment built
+from the lockfile and the \code{v\StatsPAIVersion{}} source. After deleting
+generated inputs with \code{-{}-clean}, the script rebuilt all fifteen.
+
+
+Two scripts check the parity results independently. The script
+\path{tests/r_parity/verify_reproduce.py} reruns each \proglang{R}
+reference. Its counterpart \path{tests/r_parity/verify_reproduce_py.py}
+regenerates each CSV byte for byte and reruns \statspai{}. All
+\RParityModuleCount{} \proglang{R} modules meet the \(10^{-9}\) reproduction
+threshold. One \statspai{} module exceeds it. Module~76 computes pre-trend
+power by numerically integrating a multivariate normal density. Its stored
+values use \pkg{SciPy} 1.17. The locked version, 1.15.3, is the latest
+compatible with \proglang{Python} 3.10 and reproduces these values within
+\(3.4\times10^{-8}\).
 
 \begin{table}[!ht]
 \centering\scriptsize

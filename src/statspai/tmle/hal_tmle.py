@@ -50,8 +50,17 @@ import pandas as pd
 from .._aliases import accepts_aliases
 from ..core.results import CausalResult
 from ..exceptions import DataInsufficient, MethodIncompatibility
+from ._l1_fits import lasso_fit, polish_l1_logit
 
 __all__ = ["hal_tmle", "HALRegressor", "HALClassifier"]
+
+# Both penalised fits are taken to their optimum (``_l1_fits``). At
+# scikit-learn's default tolerances the L1 logit's fitted propensities were up
+# to 0.024 from the solution of the problem it states (200 rows), the lasso's
+# fitted values 7e-4. The penalty search of the cross-validated lasso keeps a
+# loose rule, because it only ranks penalties.
+_CV_TOL = 1e-4
+_LOGIT_MAX_ITER = 200_000
 
 
 # ---------------------------------------------------------------------------
@@ -351,30 +360,30 @@ class HALRegressor(_BaseHAL):
             anchors=None,
             max_anchors_per_col=max_anchors,
         )
-        from sklearn.linear_model import Lasso, LassoCV
-
-        from ..compat.sklearn import lasso_cv_alphas_kwargs
-
         if self.lambda_ is None:
+            from sklearn.linear_model import LassoCV
+
+            from ..compat.sklearn import lasso_cv_alphas_kwargs
+
             cv = int(max(2, min(cv, max(2, len(y) // 20))))
-            model = LassoCV(
+            search = LassoCV(
                 cv=cv,
                 random_state=self.random_state,
                 max_iter=5000,
+                tol=_CV_TOL,
                 **lasso_cv_alphas_kwargs(20),
             )
+            search.fit(B, y)
+            alpha = float(search.alpha_)
         else:
-            model = Lasso(
-                alpha=self.lambda_, max_iter=5000, random_state=self.random_state
-            )
-        model.fit(B, y)
-        self._model = model
+            alpha = self.lambda_
+        self._coef, self._intercept = lasso_fit(B, y, float(alpha))
         self._anchors = anchors
         self.n_features_in_ = X.shape[1]
         return self
 
     def predict(self, X: Any) -> np.ndarray:
-        if not hasattr(self, "_model") or not hasattr(self, "_anchors"):
+        if not hasattr(self, "_coef") or not hasattr(self, "_anchors"):
             raise MethodIncompatibility(
                 "HALRegressor.predict() requires a fitted model.",
                 recovery_hint="Call fit() before predict().",
@@ -385,7 +394,7 @@ class HALRegressor(_BaseHAL):
             expected_features=self.n_features_in_,
         )
         B, _ = _hal_basis(X, anchors=self._anchors)
-        return np.asarray(self._model.predict(B))
+        return np.asarray(B @ self._coef + self._intercept)
 
 
 class HALClassifier(_BaseHAL):
@@ -480,16 +489,19 @@ class HALClassifier(_BaseHAL):
             anchors=None,
             max_anchors_per_col=max_anchors,
         )
-        from sklearn.linear_model import LogisticRegression
+        from ..core._sklearn_compat import logistic_regression
 
-        model = LogisticRegression(
-            penalty="l1",
-            solver="liblinear",
-            C=self.C,
-            max_iter=2000,
-            random_state=self.random_state,
-        )
-        model.fit(B, y)
+        def make(tol: float) -> Any:
+            return logistic_regression(
+                l1=True,
+                solver="liblinear",
+                C=self.C,
+                max_iter=_LOGIT_MAX_ITER,
+                tol=tol,
+                random_state=self.random_state,
+            )
+
+        model = polish_l1_logit(make, B, y, float(self.C))
         self._model = model
         self._anchors = anchors
         self.classes_ = model.classes_

@@ -19,6 +19,7 @@ References
 [@heiss2002structural]
 """
 
+import functools
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
 import numpy as np
@@ -31,6 +32,7 @@ from ..core._call_record import records_call
 from ..core._vcov import ml_vcov
 from ..core.results import CausalResult, EconometricResults
 from ..exceptions import ColumnNotFound, DataInsufficient, MethodIncompatibility
+from ._nlogit_predict import bound_nlogit_predict, case_columns
 from ._optim_helpers import inverse_information, ml_newton_polish, se_from_vcov
 
 __all__ = ["nlogit"]
@@ -60,6 +62,7 @@ def nlogit(
     vce: Optional[str] = None,
     cluster: Optional[str] = None,
     alpha: float = 0.05,
+    case_vars: Union[str, Sequence[str], None] = None,
 ) -> EconometricResults:
     """
     Nested logit (random-utility consistent), by maximum likelihood.
@@ -103,11 +106,16 @@ def nlogit(
         Scores are summed within a choice situation first.
     cluster : str, optional
     alpha : float, default 0.05
+    case_vars : str or list of str, optional
+        Variables constant within a choice situation (income, age), each
+        with one coefficient per non-base alternative (Stata ``nlogit ... ||
+        alt: income, base(...)``).
 
     Returns
     -------
     EconometricResults
-        ``params``: the coefficients of ``x``, the constants
+        ``params``: the coefficients of ``x``, those of the case variables
+        (``<alt>:<variable>``), the constants
         (``_cons:<alt>``) and the dissimilarity parameters
         (``lambda:<nest>``). ``model_info`` carries the log-likelihood,
         the conditional-logit log-likelihood and the likelihood-ratio
@@ -119,6 +127,20 @@ def nlogit(
     A dissimilarity parameter above 1 is not consistent with random
     utility maximisation for all values of the regressors; the estimate
     is returned and a warning says so.
+
+    ``nobs`` counts choice situations (cases). Stata ``nlogit`` reports
+    the number of rows, cases times alternatives, as its N, and
+    ``sp.clogit``'s ``nobs`` counts rows too. Both counts are in
+    ``model_info``: ``n_cases`` (Stata ``e(N_case)``) and ``n_rows``
+    (Stata ``e(N)``).
+
+    ``result.predict(what=)`` gives the choice probabilities (``"mean"``),
+    the probability given the nest (``"condp"``), that of the nest
+    (``"nest"``), the inclusive value (``"iv"``) and the utility
+    (``"xb"``). ``sp.margins_at(result, data=df, at={})`` averages the
+    probabilities and ``sp.margins`` gives dy/dx by outcome and
+    alternative, with delta-method standard errors; Stata's ``margins``
+    refuses ``nlogit``.
 
     Examples
     --------
@@ -147,20 +169,22 @@ def nlogit(
     )
     se_kind, cl = req.kind, req.cluster
     xs = _as_list(x)
+    cvs = _as_list(case_vars)
     if chid is None or alt is None or not nests:
         raise MethodIncompatibility("nlogit: chid=, alt= and nests= are required.")
-    if not xs and not constants:
+    if not xs and not cvs and not constants:
         raise MethodIncompatibility(
             "nlogit: nothing to estimate; give x= or keep constants=True."
         )
     extra = [cl] if isinstance(cl, str) else []
-    cols = [y, chid, alt] + xs + extra
+    cols = [y, chid, alt] + xs + cvs + extra
     named = missing_named_columns(
         {
             "y": y,
             "chid": chid,
             "alt": alt,
             "x": x if isinstance(x, str) else xs,
+            "case_vars": case_vars if isinstance(case_vars, str) else cvs,
             "cluster": cl if isinstance(cl, str) else None,
         },
         data.columns,
@@ -210,7 +234,14 @@ def nlogit(
         if xs
         else np.zeros((n, J, 0))
     )
-    kx = len(xs)
+    if cvs:
+        varies = [c for c in cvs if (df.groupby(chid)[c].nunique() > 1).any()]
+        if varies:
+            raise MethodIncompatibility(
+                f"nlogit: case_vars {varies} vary within a choice situation.",
+                recovery_hint="Pass them in x= instead.",
+                diagnostics={"varies_within_case": varies},
+            )
     kc = J - 1 if constants else 0
     nest_names = [str(k) for k in nests]
     nest_of = np.array([nest_names.index(member[a]) for a in alts])
@@ -233,6 +264,21 @@ def nlogit(
             f"nlogit: base={base!r} is not an alternative.",
             recovery_hint=f"Alternatives: {alts}.",
         )
+    state: Dict[str, Any] = {
+        "model": "nlogit",
+        "levels": alts,
+        "base": base,
+        "group": chid,
+        "alt": alt,
+        "y": y,
+        "alt_vars": xs,
+        "case_vars": cvs,
+        "constants": bool(constants),
+    }
+    X_case, case_names = case_columns(df, np.tile(np.arange(J), n), state)
+    if cvs:
+        X = np.concatenate([X, X_case.reshape(n, J, -1)], axis=2)
+    kx = X.shape[2]
     with_constant = [j for j in range(J) if alts[j] != base]
     free = [
         k
@@ -334,7 +380,12 @@ def nlogit(
     lam_names = (
         ["lambda"] if common_lambda else [f"lambda:{nest_names[k]}" for k in free]
     )
-    names = xs + [f"_cons:{alts[j]}" for j in with_constant] * bool(kc) + lam_names
+    names = (
+        xs
+        + case_names
+        + [f"_cons:{alts[j]}" for j in with_constant] * bool(kc)
+        + lam_names
+    )
     lam_hat = theta[kx + kc :]
     if np.any(lam_hat > 1.0) or np.any(lam_hat <= 0.0):
         import warnings
@@ -373,10 +424,15 @@ def nlogit(
         "bic": -2.0 * ll + np.log(n) * k_total,
         "gradient_norm": grad_norm,
         "converged": bool(grad_norm < 1e-5 * max(1.0, n**0.5)),
+        # both counts: nobs is the cases (choice situations, Stata
+        # e(N_case)); the rows, cases times alternatives, are Stata e(N)
+        # and what sp.clogit's nobs counts
+        "n_cases": int(n),
+        "n_rows": int(n * J),
     }
     if clusters is not None:
         info["n_clusters"] = int(pd.unique(clusters).size)
-    return EconometricResults(
+    result = EconometricResults(
         params=pd.Series(theta, index=names),
         std_errors=pd.Series(se, index=names),
         model_info=info,
@@ -399,6 +455,23 @@ def nlogit(
             "Prob > chi2": info["lr_iia_pvalue"],
         },
     )
+    state.update(
+        frame=df,
+        theta=theta,
+        vcov=V,
+        names=names,
+        k_utility=kx + kc,
+        nest_names=nest_names,
+        nest_of=nest_of,
+        free_nests=free,
+        common_lambda=bool(common_lambda),
+        fixed_lambda=dict(fixed),
+    )
+    result._choice_state = state  # type: ignore[attr-defined]
+    result.predict = functools.partial(  # type: ignore[method-assign]
+        bound_nlogit_predict, state
+    )
+    return result
 
 
 # Citation: the random-utility-consistent parametrisation used here, set

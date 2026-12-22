@@ -153,6 +153,18 @@ The last call bounds the p-value under hidden bias of each size and
 reports the bias at which the conclusion would change. See
 [Matched designs and sensitivity analysis](observational_block_designs.md).
 
+For balance inside the matched sets use `sp.matched_set_balance`. To force
+equal counts of a category in both groups without exact matching, pass
+`fine=` to `sp.optimal_match`.
+
+### Why MatchIt can pick other controls
+
+When two controls are equally close, software has to choose.
+`sp.match(pscore=..., replace=False)` takes the first one in the data, as
+R `arm::matching` does. `ties="matchit"` applies the rule of R `MatchIt`.
+With a score that takes few distinct values the two can give visibly
+different estimates, so report which rule was used.
+
 ## 3. Covariate Balancing Propensity Score (CBPS)
 
 Imai-Ratkovic (2014). Fits the propensity score to balance covariates
@@ -196,7 +208,10 @@ W.balance()            # pairwise SMDs (multi-arm) / treatment-covariate correla
 `method='glm'` inverts a multinomial-logit (or normal-density) generalized
 propensity score; `'cbps'` is the just-identified CBPS for categorical
 treatments; `'ebal'` reaches exact mean balance (multi-arm) or exactly
-zero treatment-covariate covariance (dose). A numeric column with 3 to 10
+zero treatment-covariate covariance (dose). `'energy'` and `'optweight'`
+(R optweight: the least variable weights within `tols=` of balance) code
+every level of a categorical covariate, as WeightIt does, so their
+weights do not depend on the base level. A numeric column with 3 to 10
 integer values is refused until `treat_type=` says whether it is arms or a
 dose. Pass the weights to a weighted outcome model (`sp.regress(...,
 weights=)`); the effect estimators with variance that accounts for the

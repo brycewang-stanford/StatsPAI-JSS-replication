@@ -18,20 +18,20 @@ Amemiya, T. (1984).
 *Journal of Econometrics*, 24(1-2), 3-61. [@amemiya1984tobit]
 """
 
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
-from scipy import optimize, special, stats
+from scipy import special, stats
 
 from .._aliases import accepts_aliases, accepts_formula_first
 from .._input_validation import MissingPolicy, checks_input, missing_named_columns
 from ..core._call_record import records_call
+from ..core._term_names import INTERCEPT, attach_term_aliases
 from ..core.results import CausalResult
 from ..exceptions import ColumnNotFound, DataInsufficient, MethodIncompatibility
 from ..output._lineage import records_provenance
-from ._limited_dep_result import LimitedDepResult
-from ._optim_helpers import robust_convergence
+from ._censored_result import CensoredRegResult, fit_factor_levels
 
 
 @records_call("tobit")
@@ -111,7 +111,12 @@ def tobit(
     Returns
     -------
     CausalResult
-        MLE coefficients, sigma, and marginal effects.
+        MLE coefficients and sigma. ``result.predict(newdata, what=)``
+        gives Stata's ``predict`` statistics: ``'xb'`` (default),
+        ``'ystar'`` (mean of the censored outcome), ``'e'`` (mean given
+        uncensored), ``'pr'`` (probability of being uncensored), each also
+        with limits as ``'ystar(a,b)'``, plus ``'stdp'`` and ``'stdf'``;
+        ``se=True`` adds delta-method standard errors and intervals.
 
     Examples
     --------
@@ -208,13 +213,26 @@ def tobit(
     Y = df[y].values.astype(float)
     X = np.column_stack([np.ones(len(df))] + [df[v].values.astype(float) for v in x])
     n, k = X.shape
+    levels = fit_factor_levels(list(x), data.loc[data.index.isin(df.index)])
     method_key = str(method).lower()
     if method_key not in ("mle", "ml", "scls"):
         raise MethodIncompatibility(
             f"tobit: method={method!r} is not available; use 'mle' or 'scls'."
         )
     if method_key == "scls":
-        scls = _tobit_scls(df, Y, X, y, list(x), ll, ul, cluster, weights, alpha)
+        scls = _tobit_scls(
+            df,
+            Y,
+            X,
+            list(x),
+            ll,
+            ul,
+            cluster,
+            weights,
+            alpha,
+            formula,
+            levels,
+        )
         if isinstance(formula, str):
             scls.model_info["formula"] = formula
         return scls
@@ -249,81 +267,54 @@ def tobit(
     if n_uncensored < k + 1:
         raise DataInsufficient("Not enough uncensored observations.")
 
-    # Initial values from OLS on uncensored
-    beta_init = np.linalg.lstsq(X[uncensored], Y[uncensored], rcond=None)[0]
-    resid_init = Y[uncensored] - X[uncensored] @ beta_init
-    log_sigma_init = np.log(max(np.std(resid_init), 0.01))
-
-    theta0 = np.concatenate([beta_init, [log_sigma_init]])
-
-    # MLE
-    def neg_loglik(theta: np.ndarray) -> float:
-        beta = theta[:k]
-        sigma = np.exp(theta[k])
-        sigma = max(sigma, 1e-6)
-
-        xb = X @ beta
-        ll_val = 0.0
-
-        # Uncensored
-        if uncensored.any():
-            resid = Y[uncensored] - xb[uncensored]
-            ll_val += np.sum(
-                wt[uncensored]
-                * (-0.5 * np.log(2 * np.pi * sigma**2) - resid**2 / (2 * sigma**2))
-            )
-
-        # Left-censored
-        if censored_low.any():
-            z = (ll - xb[censored_low]) / sigma
-            ll_val += np.sum(
-                wt[censored_low] * np.log(np.maximum(stats.norm.cdf(z), 1e-20))
-            )
-
-        # Upper-censored
-        if isinstance(censored_high, np.ndarray) and censored_high.any():
-            z = (ul - xb[censored_high]) / sigma
-            ll_val += np.sum(
-                wt[censored_high] * np.log(np.maximum(stats.norm.sf(z), 1e-20))
-            )
-
-        return -ll_val
-
-    result = optimize.minimize(
-        neg_loglik, theta0, method="BFGS", options={"maxiter": 1000, "gtol": 1e-6}
+    # Fit in standardised units (outcome and limits divided by sd(y),
+    # regressors centred and scaled) and map back exactly, so the fit does
+    # not depend on the units of y or x. Before, BFGS ran on the raw scale
+    # with a finite-difference gradient.
+    from ._optim_helpers import (
+        LocationScaleStandardiser,
+        inverse_information,
+        ml_fit,
+        outcome_scale,
+        se_from_vcov,
+        warn_not_converged,
     )
 
-    # BFGS often reports status-2 ("precision loss") at a good Tobit optimum;
-    # derive ``converged`` from the gradient norm so the flag does not
-    # spuriously distrust correct estimates (see robust_convergence).
-    converged, grad_norm = robust_convergence(result)
+    std = LocationScaleStandardiser(X, outcome_scale(Y), intercept=0)
+    X_std = std.X
+    Y_std = Y / std.y_scale
+    ll_std = ll / std.y_scale
+    ul_std = ul / std.y_scale
 
-    # Newton polish on complex-step scores (the shared ML path of truncreg /
-    # biprobit). BFGS stops at gtol=1e-6, which left coefficients ~1e-6 and
-    # standard errors ~5e-5 (relative) from Stata's tobit; a few exact
-    # Newton steps reach the optimum.
-    from ._optim_helpers import inverse_information, ml_newton_polish, se_from_vcov
+    # Initial values from OLS on uncensored
+    beta_init = np.linalg.lstsq(X_std[uncensored], Y_std[uncensored], rcond=None)[0]
+    resid_init = Y_std[uncensored] - X_std[uncensored] @ beta_init
+    theta0 = np.concatenate([beta_init, [np.log(max(float(np.std(resid_init)), 1e-3))]])
 
     def obs_loglik(theta: np.ndarray) -> np.ndarray:
         """Per-observation weighted log-likelihood, complex-step safe."""
-        xb = X @ theta[:k]
+        xb = X_std @ theta[:k]
         ln_s = theta[k]
         s = np.exp(ln_s)
         out = np.zeros(n, dtype=np.result_type(theta, float))
-        mid = ~censored_low & ~censored_high
-        r = (Y[mid] - xb[mid]) / s
-        out[mid] = -0.5 * np.log(2 * np.pi) - ln_s - 0.5 * r * r
+        r = (Y_std[uncensored] - xb[uncensored]) / s
+        out[uncensored] = -0.5 * np.log(2 * np.pi) - ln_s - 0.5 * r * r
         if censored_low.any():
-            out[censored_low] = special.log_ndtr((ll - xb[censored_low]) / s)
+            out[censored_low] = special.log_ndtr((ll_std - xb[censored_low]) / s)
         if censored_high.any():
-            out[censored_high] = special.log_ndtr((xb[censored_high] - ul) / s)
+            out[censored_high] = special.log_ndtr((xb[censored_high] - ul_std) / s)
         return wt * out
 
-    theta_hat, scores, H, _ = ml_newton_polish(
-        obs_loglik, np.asarray(result.x, dtype=float)
-    )
-    grad_norm = float(np.max(np.abs(scores.sum(axis=0))))
-    converged = bool(converged or grad_norm < 1e-6)
+    # BFGS on exact scores, then Newton steps to the optimum Stata's
+    # Newton-Raphson reaches.
+    theta_std, scores, H, converged, grad_norm, n_iter = ml_fit(obs_loglik, theta0)
+    if not converged:
+        warn_not_converged("tobit", grad_norm)
+    theta_hat = std.to_original(theta_std)
+    with np.errstate(all="ignore"):
+        loglik = std.loglik(
+            float(np.sum(obs_loglik(theta_std))), float(wt[uncensored].sum())
+        )
     beta = theta_hat[:k]
     sigma = np.exp(theta_hat[k])
 
@@ -334,18 +325,21 @@ def tobit(
     from ..core._vcov import ml_vcov
 
     clusters = df[cluster].to_numpy() if se_kind == "cluster" else None
-    V_full = ml_vcov(
-        inverse_information(H),
-        scores if se_kind != "nonrobust" else None,
-        kind=se_kind,
-        clusters=clusters,
+    V_full = std.vcov(
+        ml_vcov(
+            inverse_information(H),
+            scores if se_kind != "nonrobust" else None,
+            kind=se_kind,
+            clusters=clusters,
+        )
     )
     se_full = se_from_vcov(V_full)
 
     se_beta = se_full[:k]
     se_sigma = se_full[k] * sigma  # delta method for exp transform
+    sigma_jac = np.append(np.ones(k), sigma)
 
-    var_names = ["const"] + x
+    var_names = [INTERCEPT] + x
     z_stats = beta / se_beta
     pvals = 2 * stats.norm.sf(np.abs(z_stats))
     z_crit = stats.norm.ppf(1 - alpha / 2)
@@ -375,20 +369,24 @@ def tobit(
         "censor_pct": round(n_censored / n * 100, 1),
         "lower_limit": ll,
         "upper_limit": ul if np.isfinite(ul) else None,
-        "log_likelihood": ll_scale * float(-result.fun),
+        "log_likelihood": ll_scale * loglik,
         "converged": converged,
         # quasi-Newton iterations before the Newton polish
-        "n_iter": int(getattr(result, "nit", 0) or 0),
+        "n_iter": n_iter,
         "gradient_norm": grad_norm,
         "vce": se_kind,
         "cluster": cluster if se_kind == "cluster" else None,
         "n_clusters": (int(df[cluster].nunique()) if se_kind == "cluster" else None),
         "weights": weights,
+        # covariance of the reported (b, sigma): the ML covariance of
+        # (b, ln sigma) with the delta method on the sigma row and column,
+        # so its diagonal is the squared reported SEs (vcov / test / nlcom)
+        "var_cov": V_full * np.outer(sigma_jac, sigma_jac),
     }
     if isinstance(formula, str):
         model_info["formula"] = formula
 
-    fit = LimitedDepResult(
+    fit = CensoredRegResult(
         method="Tobit (Censored Regression)",
         estimand=f"beta_{x[0]}",
         estimate=main_coef,
@@ -417,6 +415,19 @@ def tobit(
         "formula": formula,
         "nobs": int(n),
     }
+    fit._censored_state = {
+        "model": "tobit",
+        "theta": np.asarray(theta_hat, dtype=float),
+        "V": np.asarray(V_full, dtype=float),
+        "terms": list(var_names),
+        "ls_terms": [INTERCEPT],
+        "limits": (float(ll), float(ul)),
+        "formula": formula,
+        "factor_levels": levels,
+        "X": X,
+        "Z": np.ones((n, 1)),
+        "index": df.index,
+    }
     if weights is None:
         # What sp.cmtest needs to rebuild the likelihood and its moments.
         fit._cm_design = {
@@ -429,21 +440,23 @@ def tobit(
             "ul": ul if np.isfinite(ul) else None,
         }
         # Unweighted per-observation log-likelihood (sp.vuong).
-        fit._llobs = np.real(obs_loglik(theta_hat))
-    return fit
+        # (weights are absent on this branch; densities carry -ln(y scale))
+        fit._llobs = np.real(obs_loglik(theta_std)) - uncensored * np.log(std.y_scale)
+    return attach_term_aliases(fit, {"const": INTERCEPT}, "sp.tobit")
 
 
 def _tobit_scls(
     df: pd.DataFrame,
     Y: np.ndarray,
     X: np.ndarray,
-    y: str,
     x: List[str],
     ll: float,
     ul: Optional[float],
     cluster: Optional[str],
     weights: Optional[str],
     alpha: float,
+    formula: Optional[str],
+    levels: Dict[str, Any],
 ) -> CausalResult:
     """Powell's (1986) symmetrically censored least squares.
 
@@ -510,7 +523,7 @@ def _tobit_scls(
     se = np.sqrt(np.diag(V))
     beta = b.copy()
     beta[0] += ll
-    var_names = ["const"] + x
+    var_names = [INTERCEPT] + x
     z_stats = beta / se
     pvals = 2 * stats.norm.sf(np.abs(z_stats))
     z_crit = stats.norm.ppf(1 - alpha / 2)
@@ -523,7 +536,7 @@ def _tobit_scls(
             "pvalue": pvals,
         }
     )
-    fit = LimitedDepResult(
+    fit = CensoredRegResult(
         method="Tobit (symmetrically censored least squares)",
         estimand=f"beta_{x[0]}",
         estimate=float(beta[1]),
@@ -553,7 +566,20 @@ def _tobit_scls(
     )
     xb_hat = X @ beta
     fit._store_fit(xb_hat, Y - xb_hat, df.index, "tobit")
-    return fit
+    fit._censored_state = {
+        "model": "tobit",
+        "theta": beta,
+        "V": V,
+        "terms": list(var_names),
+        "ls_terms": None,
+        "limits": (float(ll), np.inf),
+        "formula": formula,
+        "factor_levels": levels,
+        "X": X,
+        "Z": None,
+        "index": df.index,
+    }
+    return attach_term_aliases(fit, {"const": INTERCEPT}, "sp.tobit")
 
 
 CausalResult._CITATIONS["tobit_scls"] = (

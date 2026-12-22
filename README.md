@@ -11,10 +11,10 @@ accompanies the manuscript. The package itself is developed at
 
 | | |
 | --- | --- |
-| StatsPAI version string | 1.46.7 |
-| StatsPAI source commit | [`b19703981b`](https://github.com/brycewang-stanford/StatsPAI/commit/b19703981bc1acecde721183dc5c846a761d6fd3) |
-| Relation to release tag | `src/` is identical to release tag `v1.46.7` (PyPI 1.46.7) |
-| Manuscript sources commit | `3f87760dfb` (private manuscript repository) |
+| StatsPAI version string | 1.61.0 |
+| StatsPAI source commit | [`3845f06a4c`](https://github.com/brycewang-stanford/StatsPAI/commit/3845f06a4c94b8bdbe4046a11a094cb4b59699a1) |
+| Relation to release tag | `src/` is identical to release tag `v1.61.0` (PyPI 1.61.0) |
+| Manuscript sources commit | `e2f2778ee1` (private manuscript repository) |
 
 `src/statspai/` here is the source at that commit, and `pip install -e .`
 installs exactly it; use it rather than the PyPI wheel to reproduce the
@@ -25,7 +25,7 @@ paper.
 | Path | What it is |
 | --- | --- |
 | `Paper-JSS/manuscript/` | LaTeX source and PDF of the manuscript |
-| `preprint/statspai-arxiv.pdf` | arXiv edition of the manuscript (archived as `Paper-JSS/submissions/2026-11-28-arxiv-1.46.7/`) |
+| `preprint/statspai-arxiv.pdf` | arXiv edition of the manuscript (archived as `Paper-JSS/submissions/2026-12-22-arxiv-1.61.0/`) |
 | `Paper-JSS/replication/reproduce.py` | single-script, three-tier replication driver |
 | `Paper-JSS/replication/scripts/` | worked examples, figure/table generators, audits |
 | `Paper-JSS/replication/results/` | committed outputs, incl. the Tier-1 transcript |

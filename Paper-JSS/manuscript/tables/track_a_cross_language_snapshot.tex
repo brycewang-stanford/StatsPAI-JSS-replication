@@ -7,15 +7,15 @@ Estimator & Statistic & Data & \statspai{} & \proglang{R} ref. & \proglang{Stata
 \midrule
 \code{sp.fast.feols} & \(\hat\beta_{x1}\) & 2-way HDFE, \(N{=}10^4\) & 1.999503980 & 1.999503980 & 1.999503980 & \(2.9\times10^{-15}\) & T2; fixest ssc \\
 \code{sp.regress} & \(\hat\beta_{\mathrm{educ}}\) & Card replica & 0.109986249 & 0.109986249 & 0.109986249 & \(6.3\times10^{-13}\) & T2 \\
-\code{sp.iv} & \(\hat\beta_{\mathrm{educ}}\) & Card replica & 0.141834409 & 0.141834409 & 0.141834409 & \(1.1\times10^{-11}\) & T2 \\
+\code{sp.iv} & \(\hat\beta_{\mathrm{educ}}\) & Card replica & 0.141834409 & 0.141834409 & 0.141834409 & \(1.7\times10^{-14}\) & T2 \\
 \code{sp.callaway\_santanna} & simple ATT & \texttt{mpdta} replica & -0.032976514 & -0.032976514 & -0.032976514 & \(1.3\times10^{-15}\) & T2 \\
-\code{sp.rdrobust} & robust RD, default CCT \(h\) & RDsenate & 7.506502484 & 7.506502484 & 7.506502483 & \(9.4\times10^{-11}\) & T2; native, default \(h\) \\
+\code{sp.rdrobust} & robust RD, default CCT \(h\) & RDsenate & 7.506502378 & 7.506502378 & 7.506502378 & \(1.2\times10^{-13}\) & T2; native, default \(h\) \\
 \code{sp.dml} & \(\hat\theta_{\mathrm{DML}}\) & Card replica & 0.110228260 & 0.110228260 & 0.110228260 & \(3.7\times10^{-15}\) & T2; ddml bridge \\
 \code{sp.causal\_forest} & AIPW ATE & clean-overlap DGP & 1.012559003 & 1.011741552 & --- & 0.000808 & one draw (S); T3 by seed study \\
-\code{sp.psm} & ATT & NSW--DW replica & 2277.690721 & 2277.690721 & 2277.690721 & \(1.2\times10^{-15}\) & T2; SE convention \\
+\code{sp.psm} & ATT & NSW--DW replica & 2277.690721 & 2277.690721 & 2277.690721 & \(10\times10^{-16}\) & T2; SE convention \\
 \code{sp.synth} (unique) & avg post gap & identified SCM DGP & 2.000000000 & 1.999999999 & 2.000000000 & \(4.1\times10^{-10}\) & T1+T2; identified DGP \\
 \code{sp.synth} (classic) & avg post gap & Basque replica & -0.704244127 & -0.687789210 & -0.703950536 & 0.0239 & T4; reference disagreement \\
-\code{sp.frontier} & intercept & frontier DGP & 2.071558166 & 2.071558166 & 2.071558168 & \(1.1\times10^{-9}\) & T2 \\
+\code{sp.frontier} & intercept & frontier DGP & 2.071558165 & 2.071558166 & 2.071558168 & \(1.3\times10^{-9}\) & T2 \\
 \code{sp.decompose} & Oaxaca gap & Oaxaca DGP & 0.221231026 & 0.221231026 & 0.221231026 & \(2.6\times10^{-15}\) & T2 \\
 \bottomrule
 \end{tabular}

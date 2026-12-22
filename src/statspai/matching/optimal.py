@@ -16,7 +16,7 @@ Two approaches that go beyond the "nearest-neighbour" heuristic:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Any, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -81,6 +81,7 @@ class OptimalMatchResult(ResultProtocolMixin):
     n_treated: int
     n_matched: int
     n_unmatched_treated: int = 0
+    fine_balance: Optional[pd.DataFrame] = None  # levels of fine=, per arm
 
     @property
     def att(self) -> float:
@@ -113,6 +114,9 @@ class OptimalMatchResult(ResultProtocolMixin):
             ]
         else:
             lines.append(f"ATT           : {self.ate:.4f}  (SE = {self.se:.4f})")
+        if self.fine_balance is not None:
+            off = int(self.fine_balance["difference"].clip(lower=0).sum())
+            lines.append(f"Fine balance  : off by {off} unit(s)")
         return "\n".join(lines)
 
     def __repr__(self) -> str:
@@ -132,9 +136,9 @@ def _logit_propensity(X: np.ndarray, t: np.ndarray) -> np.ndarray:
             fit = sm.Logit(t.astype(float), Xd).fit(disp=False, maxiter=200)
         return np.asarray(fit.predict(Xd), dtype=float)
     except ImportError:
-        from sklearn.linear_model import LogisticRegression
+        from ..core._sklearn_compat import logistic_regression
 
-        m = LogisticRegression(
+        m = logistic_regression(
             max_iter=5000, solver="lbfgs", C=1e10, fit_intercept=False
         )
         m.fit(Xd, t)
@@ -160,8 +164,15 @@ def _distance_matrix(
             cov = ((n1 - 1) * s1 + (n0 - 1) * s0) / (n1 + n0 - 2)
         else:  # pragma: no cover - degenerate arm, guarded upstream
             cov = np.atleast_2d(np.cov(np.vstack([X_treat, X_ctrl]), rowvar=False))
-        cov = cov + 1e-8 * np.eye(cov.shape[0])
-        cov_inv = np.linalg.inv(cov)
+        # On the correlation scale, so that the distances do not depend on the
+        # units of the covariates; the small ridge is for collinear ones only.
+        sd = np.sqrt(np.diag(cov))
+        sd = np.where(sd > 0, sd, 1.0)
+        corr = cov / np.outer(sd, sd)
+        if np.linalg.eigvalsh(corr)[0] < 1e-10:
+            corr = corr + 1e-8 * np.eye(len(sd))
+        cov_inv = np.linalg.inv(corr)
+        X_treat, X_ctrl = X_treat / sd, X_ctrl / sd
         # cdist computes the identical sqrt((x-y)' VI (x-y)) in C, ~3-5x faster
         # than the per-treated-unit Python loop and without materialising the
         # (n_treat, n_ctrl, k) difference tensor a full broadcast would need.
@@ -186,14 +197,17 @@ def optimal_match(
     data: pd.DataFrame,
     treatment: str,
     outcome: str,
-    covariates: List[str],
+    covariates: Optional[List[str]] = None,
     metric: str = "mahalanobis",
     caliper: Optional[float] = None,
+    distance: Any = None,
+    fine: Optional[Union[str, Sequence[str]]] = None,
 ) -> OptimalMatchResult:
     """Optimal 1:1 matching via the Hungarian algorithm.
 
     Each treated unit is matched to exactly one control; the total
-    sum of matched distances is globally minimised.
+    sum of matched distances is globally minimised (``optmatch::pairmatch``
+    with one control per treated unit).
 
     When there are fewer controls than treated units, every control is
     matched to a distinct treated unit and the remaining treated units go
@@ -205,8 +219,41 @@ def optimal_match(
 
     Parameters
     ----------
+    data : DataFrame
+    treatment : str
+        0/1 treatment indicator.
+    outcome : str
+    covariates : list of str, optional
+        Variables the distance is computed on; not needed when
+        ``distance`` is given.
+    metric : {'mahalanobis', 'euclidean', 'propensity'}, default 'mahalanobis'
+        Distance on ``covariates``. ``'mahalanobis'`` uses the pooled
+        within-group covariance; ``'propensity'`` the absolute difference
+        of a logistic propensity score fitted on ``covariates``.
     caliper : float, optional
         Drop any pair with distance greater than ``caliper``.
+    distance : DataFrame or ndarray, optional
+        A treated-by-control distance matrix to match on instead of
+        ``covariates`` and ``metric``: a DataFrame labelled by the index
+        of ``data`` (as :func:`statspai.match_distance` returns), or an
+        array with the treated units in rows and the controls in columns,
+        each in data order. ``inf`` forbids a pairing; a treated unit
+        with no permitted control left is not matched (with a warning).
+    fine : str or list of str, optional
+        Nominal column(s) to balance finely: the matched controls get the
+        same number of units at every (joint) level as the treated, whoever
+        is paired with whom [@rosenbaum2007minimum], and the total distance
+        is minimised subject to that. If a level has too few controls the
+        match comes as close as possible, with a warning. The counts are in
+        ``.fine_balance``. Needs more controls than treated units; the
+        expanded matrix is that of :func:`fine_balance_distance`.
+
+    Notes
+    -----
+    .. versionchanged:: 1.61.0
+        Mahalanobis distances no longer depend on the units of the
+        covariates. A fixed 1e-8 was added to every variance, so a covariate
+        with a small standard deviation counted for too little.
 
     See Also
     --------
@@ -237,13 +284,27 @@ def optimal_match(
     >>> res.pairs.columns.tolist()
     ['treated_idx', 'control_idx', 'distance']
     """
-    df = data.dropna(subset=[treatment, outcome] + covariates).reset_index(drop=True)
+    if covariates is None and distance is None:
+        from statspai.exceptions import MethodIncompatibility
+
+        raise MethodIncompatibility(
+            "optimal_match: give covariates= or distance=.",
+            recovery_hint="Pass the covariates to match on, or a distance "
+            "matrix from sp.match_distance.",
+        )
+    if isinstance(covariates, str):
+        covariates = [covariates]
+    covs = list(covariates) if covariates is not None else []
+    fine_cols = [fine] if isinstance(fine, str) else list(fine or [])
+    full = data[data[treatment].notna()]
+    kept = full[[outcome] + covs + fine_cols].notna().all(axis=1).to_numpy()
+    df = full[kept].reset_index(drop=True)
     require_binary_treatment(
         df[treatment], function="optimal_match", argument=treatment
     )
     t = df[treatment].to_numpy().astype(int)
     y = df[outcome].to_numpy(dtype=float)
-    X = df[covariates].to_numpy(dtype=float)
+    X = df[covs].to_numpy(dtype=float)
     treated_idx = np.where(t == 1)[0]
     ctrl_idx = np.where(t == 0)[0]
     if len(treated_idx) == 0 or len(ctrl_idx) == 0:
@@ -277,16 +338,60 @@ def optimal_match(
             stacklevel=2,
         )
     ps_t = ps_c = None
-    if metric == "propensity":
-        # Logistic propensity score on the same covariates, matching the
-        # `MatchIt(distance = "glm", link = "logit")` / `optmatch` idiom of
-        # doing optimal matching on a fitted score rather than on X.
-        ps_all = _logit_propensity(X, t)
-        ps_t, ps_c = ps_all[treated_idx], ps_all[ctrl_idx]
-    D = _distance_matrix(
-        X[treated_idx], X[ctrl_idx], metric=metric, ps_treat=ps_t, ps_ctrl=ps_c
-    )
-    row_ind, col_ind = optimize.linear_sum_assignment(D)
+    if distance is not None:
+        from .distance import user_distance
+
+        require_binary_treatment(
+            full[treatment], function="optimal_match", argument=treatment
+        )
+        D = user_distance(
+            distance,
+            full.index,
+            full[treatment].to_numpy(dtype=float) == 1,
+            kept,
+            "optimal_match",
+        )
+    else:
+        if metric == "propensity":
+            # Logistic propensity score on the same covariates, matching the
+            # `MatchIt(distance = "glm", link = "logit")` / `optmatch` idiom
+            # of doing optimal matching on a fitted score rather than on X.
+            ps_all = _logit_propensity(X, t)
+            ps_t, ps_c = ps_all[treated_idx], ps_all[ctrl_idx]
+        D = _distance_matrix(
+            X[treated_idx], X[ctrl_idx], metric=metric, ps_treat=ps_t, ps_ctrl=ps_c
+        )
+    n_t, n_c = D.shape
+    if fine_cols:
+        D, level = _with_fine_balance(D, df, t, fine_cols)
+    finite = np.isfinite(D)
+    if not finite.all():
+        # A forbidden pair costs more than any set of permitted ones, so the
+        # assignment first matches as many treated units as it can within
+        # the permitted pairs and then minimises their total distance.
+        if not finite.any():
+            raise ValueError("optimal_match: the distance forbids every pair.")
+        big = (float(D[finite].max()) + 1.0) * (min(D.shape) + 1.0)
+        row_ind, col_ind = optimize.linear_sum_assignment(np.where(finite, D, big))
+        ok = finite[row_ind, col_ind]
+        row_ind, col_ind = row_ind[ok], col_ind[ok]
+        n_forbidden = int(min(n_t, n_c) - (row_ind < n_t).sum())
+        if n_forbidden:
+            import warnings
+
+            from ..exceptions import AssumptionWarning
+
+            warnings.warn(
+                f"optimal_match: {n_forbidden} treated unit(s) have no "
+                "permitted control left and stay unmatched; the estimate is "
+                "the effect on the matched treated units.",
+                AssumptionWarning,
+                stacklevel=2,
+            )
+    else:
+        row_ind, col_ind = optimize.linear_sum_assignment(D)
+    if fine_cols:  # the extra rows and the controls they discard
+        row_ind, col_ind = row_ind[row_ind < n_t], col_ind[row_ind < n_t]
     dists = D[row_ind, col_ind]
 
     if caliper is not None:
@@ -315,6 +420,7 @@ def optimal_match(
         n_treated=len(treated_idx),
         n_matched=len(pairs),
         n_unmatched_treated=int(len(treated_idx) - len(pairs)),
+        fine_balance=(_fine_table(df, fine_cols, level, pairs) if fine_cols else None),
     )
     try:
         from ..output._lineage import attach_provenance as _attach_prov
@@ -325,9 +431,10 @@ def optimal_match(
             params={
                 "treatment": treatment,
                 "outcome": outcome,
-                "covariates": list(covariates),
-                "metric": metric,
+                "covariates": covs,
+                "metric": metric if distance is None else "user distance",
                 "caliper": caliper,
+                "fine": fine_cols or None,
             },
             data=data,
             overwrite=False,
@@ -335,6 +442,53 @@ def optimal_match(
     except Exception:  # pragma: no cover
         pass
     return _result
+
+
+def _with_fine_balance(
+    cost: np.ndarray, df: pd.DataFrame, t: np.ndarray, columns: List[str]
+) -> Tuple[np.ndarray, np.ndarray]:
+    """The expanded cost matrix and the level of every unit."""
+    import warnings
+
+    from ..exceptions import AssumptionWarning, MethodIncompatibility
+    from .fine_balance import _cells, expand_for_fine_balance
+
+    n_t, n_c = cost.shape
+    if n_t >= n_c:
+        raise MethodIncompatibility(
+            f"optimal_match: fine= chooses among spare controls, but there are "
+            f"{n_c} controls for {n_t} treated units.",
+            recovery_hint="Use sp.full_match when controls are scarce.",
+        )
+    level = _cells(df, columns, "optimal_match")
+    finite = cost[np.isfinite(cost)]
+    # one unit out of balance costs more than any set of pairs, so balance
+    # comes first and distance second
+    penalty = (float(finite.max()) + 1.0) * (n_t + 1.0) if finite.size else 1.0
+    full, shortage = expand_for_fine_balance(
+        cost, level[t == 1], level[t == 0], penalty
+    )
+    if shortage:
+        warnings.warn(
+            f"optimal_match: fine balance on {columns} is infeasible; "
+            f"{shortage} treated unit(s) exceed the controls of their level. The "
+            "match comes as close as possible.",
+            AssumptionWarning,
+            stacklevel=3,
+        )
+    return full, level
+
+
+def _fine_table(
+    df: pd.DataFrame, columns: List[str], level: np.ndarray, pairs: pd.DataFrame
+) -> pd.DataFrame:
+    k = int(level.max()) + 1
+    first = [int(np.flatnonzero(level == j)[0]) for j in range(k)]
+    table = df.loc[first, columns].reset_index(drop=True)
+    table["treated"] = np.bincount(level[pairs["treated_idx"]], minlength=k)
+    table["control"] = np.bincount(level[pairs["control_idx"]], minlength=k)
+    table["difference"] = table["treated"] - table["control"]
+    return table
 
 
 # --------------------------------------------------------------------- #
@@ -381,8 +535,8 @@ class CardinalityMatchResult(ResultProtocolMixin):
     True
     >>> res.n_matched_pairs
     106
-    >>> round(res.ate, 2)
-    1.84
+    >>> bool(abs(res.ate - 2) < 0.3)
+    True
     >>> bool((res.balance['|SMD|'] <= 0.1).all())
     True
     """
@@ -435,6 +589,12 @@ def cardinality_match(
     pairs are the matched controls each assigned to a treated unit by
     optimal (Hungarian) assignment on the Mahalanobis distance.
 
+    The largest number of pairs is unique, the set that attains it often is
+    not: several sets of controls can have that size and meet the
+    tolerance. Which one comes back depends on the version of the solver
+    in SciPy, so ``ate`` can differ in the second digit between
+    installations while ``n_matched_pairs`` does not.
+
     .. versionchanged:: 1.22
        Previously relaxed to a continuous LP and rounded the weights by a
        threshold. Rounding does not preserve the balance constraints, so
@@ -463,8 +623,8 @@ def cardinality_match(
     ...                            smd_tolerance=0.1)
     >>> res.n_matched_pairs
     106
-    >>> round(res.ate, 2)
-    1.84
+    >>> bool(abs(res.ate - 2) < 0.3)
+    True
     >>> bool((res.balance['|SMD|'] <= 0.1).all())
     True
     """

@@ -19,7 +19,7 @@ from scipy import stats
 from ...diagnostics.influence import influence_measures, logit_gof, logit_influence
 from ._stata_datastep import row_mask
 from ._stata_expr import StataExprError
-from ._stata_lexer import StataParseError
+from ._stata_lexer import StataParseError, has_open_paren
 from ._stata_lexer import parse as _parse
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -308,6 +308,8 @@ def _nestreg(session: "StataSession", m: "re.Match[str]") -> bool:
     outcome, tail = m.group(1), m.group(2)
     if "," in tail or " if " in f" {tail} " or " in " in f" {tail} ":
         raise StataExprError("nestreg with options or qualifiers is not implemented")
+    if has_open_paren(tail):
+        raise StataExprError("nestreg: a parenthesis is not closed")
     blocks = re.findall(r"\(([^)]*)\)|(\S+)", tail)
     blocks = [a.strip() or b for a, b in blocks]
     data = _steps(session).data
@@ -463,6 +465,24 @@ def _gof(session: "StataSession", rest: str) -> bool:
     from ...diagnostics._estat_regression import is_weighted
 
     m = re.search(r"group\(\s*(\d+)\s*\)", rest)
+    model = getattr(session.last, "model_info", None) or {}
+    if str(model.get("family") or "").lower() == "poisson":
+        # after poisson: the deviance and Pearson tests, r(chi2_d) r(chi2_p)
+        from ...diagnostics._estat_count import estat_gof
+
+        call = (getattr(session, "_last_call", None) or {}).get("arguments") or {}
+        if m:
+            raise StataExprError("estat gof, group() follows logit / probit")
+        if is_weighted(session.last) and call.get("weights_as") != "frequency":
+            raise StataExprError("estat gof: pweights not allowed (Stata r(101))")
+        res = estat_gof(session.last)
+        session.output = res
+        session.stored["r"] = {"chi2_d": res["deviance"],
+                               "p_d": res["deviance_pvalue"],
+                               "chi2_p": res["pearson"],
+                               "p_p": res["pearson_pvalue"],
+                               "df": float(res["df"])}  # fmt: skip
+        return True
     if session.last is not None and is_weighted(session.last):
         # sp.stata refuses [iw=] and Stata's logit / probit take no [aw=],
         # so a weighted fit here came from [pw=] (or [fw=] expanded into

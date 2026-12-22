@@ -10,7 +10,7 @@ paper-reproduction scripts.
 Docker base image: python:3.10.20-slim-bookworm
 Python requirement packages: 23
 Requirements source version comment: True
-Makefile targets: 70
+Makefile targets: 72
 Reviewer README commands checked: 26
 Manuscript README commands checked: 7
 Optional Pandoc Markdown export: True
@@ -24,11 +24,11 @@ Stata verifier missing-runtime returns skip: True
 R lockfile present: True
 R environment note present: True
 R reproducibility report present: True
-R reproduced modules: 91/91
+R reproduced modules: 92/92
 R non-reproduced rows: 0
 Stata environment note present: True
 Stata reproducibility report present: True
-Stata reproduced modules: 87/87
+Stata reproduced modules: 88/88
 Stata non-reproduced rows: 0
 Stochastic reproduction files checked: 17
 Seeded stochastic reproduction files: 17

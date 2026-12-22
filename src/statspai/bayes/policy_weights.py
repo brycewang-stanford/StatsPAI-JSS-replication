@@ -115,17 +115,14 @@ def policy_weight_prte(
     This approximates the "units near the decision margin under a
     uniform index shift" narrative and is frequently good enough for
     agent-native exploration. If you need the exact CHV PRTE for a
-    specific ``F_P``, build a bespoke ``weight_fn`` with the observed
-    propensity kernel and pass it to
-    :meth:`BayesianMTEResult.policy_effect` directly — e.g.
+    specific ``F_P``, pass the observed propensity scores to
+    :func:`policy_weight_observed_prte` and hand its weight function to
+    :meth:`BayesianMTEResult.policy_effect`:
 
     .. code-block:: python
 
-        from scipy.stats import gaussian_kde
-        fp = gaussian_kde(propensity_sample)
-        def chv_prte(u, delta=0.1):
-            return (fp(u) - fp(u - delta)) / delta
-        r.policy_effect(chv_prte, label='chv_prte')
+        w = sp.policy_weight_observed_prte(propensity_sample, shift=0.1)
+        r.policy_effect(w, label='chv_prte')
 
     Parameters
     ----------
@@ -246,18 +243,32 @@ def policy_weight_observed_prte(
     bw_method : str | float | callable | None, default ``None``
         Passed to :class:`scipy.stats.gaussian_kde`. ``None`` uses
         Scott's rule, which is a good default for smooth propensity
-        densities.
+        densities. The kernel smooths the distribution function: with
+        a few hundred scores the bandwidth is of the order of 0.1 and
+        single weights move by a quarter of the largest one relative
+        to the empirical distribution function. A very small factor
+        (``bw_method=1e-7``) gives the empirical distribution function,
+        the weights Stata ``mtefe, prte()`` stores in
+        ``e(weightsprte)`` (times the number of its support points).
 
     Returns
     -------
     callable
         A function ``weight_fn(u: np.ndarray) -> np.ndarray`` that
-        returns the (non-negative) PRTE weight at each grid point.
-        Negative-density-difference values are clipped at 0 — the
-        integral ``∫ w(u) MTE(u) du`` is ill-defined for negative
-        weights and clipping aligns with the CHV-2011 interpretation
-        when the kernel returns slightly negative tail values due to
-        the shift placing density outside ``[0, 1]``.
+        returns the PRTE weight at each grid point. The weights are
+        non-negative for an expansion and for a contraction: numerator
+        and denominator change sign together. They are not normalised;
+        :meth:`BayesianMTEResult.policy_effect` divides by their
+        integral.
+
+    Notes
+    -----
+    .. versionchanged:: 1.61.0
+        A negative ``shift`` returns non-negative weights, as the formula
+        above, Carneiro, Heckman and Vytlacil (2011) and Stata ``mtefe``
+        have them. Earlier versions divided the positive mass by the
+        negative shift. Effects from ``policy_effect`` are unchanged,
+        because the sign cancels there.
 
     References
     ----------
@@ -313,16 +324,13 @@ def policy_weight_observed_prte(
         # u induced by the uniform policy shift.
         #
         # For Δ < 0 we integrate over ``[u - Δ, u] = [u + |Δ|, u]``
-        # which requires swapping the bounds; scipy's
-        # ``integrate_box_1d(lo, hi)`` expects lo < hi. We compute the
-        # magnitude via sorted bounds and let the sign of ``Δ`` in
-        # the denominator produce the correct signed weight (negative
-        # shift ⇒ negative weight ⇒ policy reduction).
+        # so numerator and denominator are both negative and the weight
+        # is the mass between u and u + |Δ| over |Δ|.
         out = np.empty_like(u_arr)
         for i, u_val in enumerate(u_arr):
             lo, hi = (u_val - shift, u_val) if shift > 0 else (u_val, u_val - shift)
             integral = kde.integrate_box_1d(float(lo), float(hi))
-            out[i] = integral / shift
+            out[i] = integral / abs(shift)
         return out
 
     return _w

@@ -1,39 +1,37 @@
 \section{Introduction}\label{sec:intro}
 
-Applied causal analysis rarely stays inside one method. A single project can
-require ordinary least squares (OLS), instrumental variables (IV), staggered
+An analysis of returns to schooling might begin with ordinary least squares
+(OLS) and then use an instrumental variable (IV) to address selection into
+education. The change in design alters both the interpretation of the
+coefficient and the diagnostics the analyst needs. Similar issues arise in
 difference-in-differences (DiD), regression discontinuity (RD), synthetic
-control, matching, double machine learning (DML), sensitivity analysis, and
-publication tables, and the literature now expects design-specific checks for
-each
+control, and matching
 \citep{imbens2009recent,angrist2009mostly,roth2023whats,wing2024designing,baker2026difference}.
-The software for this work is spread over \proglang{Stata}
-\citep{statacorp2023stata}, \proglang{R} \citep{rcoreteam2025r}, and
-\proglang{Python} \citep{vanrossum2009python}. Each method family has a
-reference implementation, usually written by the method's authors, and each
-has its own data layout, argument names, result object, and conventions for
-standard errors. Moving a result from one to the next is done by hand.
+Reference implementations span \proglang{Stata} \citep{statacorp2023stata},
+\proglang{R} \citep{rcoreteam2025r}, and \proglang{Python}
+\citep{vanrossum2009python}. Analysts who combine them often have to
+reconcile data layouts, argument names, result objects, and conventions for
+standard errors by hand.
 
-\statspai{} is a \proglang{Python} package that provides these methods
-behind one import. Its mature result classes share summaries, regression
-tables, and sensitivity functions, and a machine-readable registry
-describes its public functions to users and to large-language-model (LLM)
-agents, which reach it through a Model Context Protocol (MCP) server
-\citep{mcp2026specification}. The estimators this article studies are checked
-against reference implementations in \proglang{R} and, where one exists,
-\proglang{Stata}, on identical data. The package is an integration layer with a stated validation
-discipline. It does not supersede the specialized packages it is compared
-against.
+\statspai{} brings these designs together in \proglang{Python}. Its main
+result classes support common summaries, tables, and sensitivity analyses. A
+registry describes the functions to users and to large language model (LLM)
+agents through a Model Context Protocol (MCP) server
+\citep{mcp2026specification}. The package integrates methods across designs. It does
+not supersede the specialized implementations. We use their versions in
+\proglang{R} and, where available, \proglang{Stata} as benchmarks, fitting
+each specification to identical data.
 
-Listing~\ref{lst:motivating} fixes ideas. It fits the
-\citet{card1995using} returns-to-schooling data with OLS, IV, DML
+Listing~\ref{lst:motivating} illustrates both the convenience and the limits
+of a common interface. It combines OLS, IV, double machine learning (DML)
 \citep{chernozhukov2018double}, and a causal forest
-\citep{wager2018estimation}. These are four different analyses of the data,
-not four estimates of one parameter, and they render into one table. Section~\ref{sec:ex-card} continues the session and prints what the
-calls return. Every listing in this paper is executed verbatim by the
-replication archive, and each printed transcript is compared line for line
-with the output the code produces (Section~\ref{sec:reproducibility}).
+\citep{wager2018estimation} in one table for the schooling data of
+\citet{card1995using}. The four columns answer different questions.
+Section~\ref{sec:ex-card} continues the session and interprets the output.
+The replication archive runs every listing as printed and checks each
+transcript line by line (Section~\ref{sec:reproducibility}).
 
+\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[caption={Four analyses of the \citet{card1995using}
 data from a single import, in one table.},label={lst:motivating},captionpos=b]
 import statspai as sp
@@ -55,80 +53,64 @@ table = sp.regtable(ols, iv, dml, cf, keep = ["educ", "theta", "ATE"],
                     model_labels = ["OLS", "2SLS", "DML PLR", "Forest"])
 table.to_docx("returns_to_schooling.docx")
 \end{lstlisting}
+\end{minipage}\par
 
-Breadth creates a problem of its own, and it is the subject of this article.
-A package with many estimators, each with variants and inference options,
-cannot check every combination against a reference. Packages increasingly
-publish evidence labels: this function is ``validated'', that one
-``experimental''. Such a label is useful only if a user can find out what
-stands behind it for the fit in front of them. Did the comparison run this
-variant? Did it compare the standard error, or only the coefficient? Did the
-code that was compared run in this package at all? \statspai{} is designed
-so that these questions can be answered from the running software. Given a
-fitted object, \code{sp.validation\_scope} reports which reference runs
-covered its variant and inference option and which outputs they compared. It
-reports ``not covered'' when none did.
+Consider the IV column. A reference program might reproduce the coefficient
+exactly, yet the analyst might have requested a different covariance
+estimator. What evidence then supports the reported standard error? A single
+label for the IV function cannot distinguish these cases. In \statspai{},
+users can pass a fitted object to \code{sp.validation\_scope} to identify
+which reference runs matched the variant and inference option, which outputs
+they compared, and where coverage ends.
 
-Numerical checking of statistical software has a long record.
-\citet{mccullough1999numerical} warned that users cannot safely assume
-their software is accurate and called for benchmarks of specialized
+This question extends a long tradition of numerical testing.
+\citet{mccullough1999numerical} called for benchmarks of specialized
 econometric procedures. The NIST Statistical Reference Datasets
-\citep{filliben1999strd} supply data with certified values for general
-procedures, and the R Validation Hub \citep{nicholls2020riskbased} judges
-the risk of a package from its purpose, maintenance, usage, and testing.
-\proglang{Stata} is certified before each release by an automated suite of
-scripts that compare results with stored ones \citep{gould2001statistical},
-and rOpenSci reviews statistical packages against published standards
-\citep{padgham2021statistical}.
-Those traditions judge a procedure or a package as a whole. A label can be
-wrong in a different way, while every number in the test suite stays correct.
+\citep{filliben1999strd} provide certified values for general procedures.
+Before each release, \proglang{Stata} runs scripts that compare new results
+with stored values \citep{gould2001statistical}. At the package level, the R
+Validation Hub \citep{nicholls2020riskbased} assesses risk from purpose,
+maintenance, usage, and testing, and rOpenSci reviews statistical software
+against published standards \citep{padgham2021statistical}. We study how
+evidence from such checks applies to an individual fit.
 
-Suppose a comparison of \statspai{} with a reference program on identical
-data agrees. It can still mislead in four ways. The agreement can be earned
-by the wrong code, such as a \proglang{Python} wrapper that calls the
-\proglang{R} reference it is compared against. It can vouch for the wrong
-function, as when an alias is credited with evidence that ran another entry
-point. It can rest on the wrong statistical comparison, judging a stochastic
-estimator against its sampling standard error instead of its own Monte Carlo
-error. Or it can describe a configuration or an output the user is not
-relying on, as when a comparison of a coefficient is cited as evidence for
-its standard error.
+Even exact agreement can mislead. A wrapper may call the very reference
+against which it is tested. An alias may inherit credit for a test that
+bypassed it. For a randomized estimator, a difference small relative to
+sampling uncertainty may still be large relative to variation across seeds.
+Finally, the comparison may cover a different option or only one of several
+reported quantities.
 
-The contribution is a design that makes these failures checkable, and its application to this package. A label reaches a user
-through four links (Figure~\ref{fig:evidence-chain}). The first is the
-\emph{implementation} a comparison exercised, established by a call trace
-bound to the source files on that path (Section~\ref{sec:track-a}). The
-second is the \emph{entry point}, because an inherited label must name a
-test that ran the inheriting function (Section~\ref{sec:attachment-audit}).
-The third is the \emph{configuration and output}
-(Section~\ref{sec:validation-tiers}). The fourth is
-\emph{applicability}: automated diagnostics report a check that does not
-exist for a fit as not applicable, not as missing
-(Section~\ref{sec:ex-card}). Each link is held by a test in the package's
-own suite.
+Figure~\ref{fig:evidence-chain} shows how we test the connection between a
+comparison and a user's result. A call trace identifies the
+\emph{implementation} and records the source files it executed
+(Section~\ref{sec:track-a}). A separate test verifies that the comparison
+invoked the \emph{entry point} that inherits the label
+(Section~\ref{sec:attachment-audit}). For supported fits, we match the
+\emph{configuration and output} to the comparison record
+(Section~\ref{sec:validation-tiers}). Finally, rules for
+\emph{applicability} distinguish diagnostics that the analyst omitted from
+those the design precludes (Section~\ref{sec:ex-card}).
 
-The reach of these checks narrows as the claim gets stronger, and the
-reader should see that first. The registry labels
-\RegistryCertified{} functions \code{certified} and \RegistryValidated{}
-\code{validated} (Table~\ref{tab:terminology} defines the labels). The call
-trace covers the \RParityModuleCount{} modules of the parity study, which
-back \ParityTrackACertifiedCount{} of the \code{certified} ones. The
-configuration-level query covers 40 entry points, among them the twelve
-estimators this article studies in depth. For the rest of the registry, a
-label names its evidence file but says nothing finer. The labels are
-assigned by the package's own harness and have not been audited externally.
-They describe what was run. They do not say that a method suits a
-design, and a \code{certified} function can still return a poorly calibrated
-interval, as \code{sp.dml} did under the default learner it had until
-release 1.45 (Section~\ref{sec:track-b}).
+The scope of each check differs. The registry classifies
+\RegistryCertified{} functions as \code{certified} and \RegistryValidated{}
+as \code{validated} (Table~\ref{tab:terminology}). The \RParityModuleCount{}
+traced modules support \ParityTrackACertifiedCount{} of the certified
+functions. Only 40 entry points, including the twelve studied in detail
+here, support configuration queries. Elsewhere users can consult the
+evidence file named by the label. The package assigns the labels internally. They have not been
+audited externally. They establish neither suitability for
+a design nor accurate interval coverage. For example, the former default
+learner in \code{sp.dml} produced poorly calibrated intervals
+(Section~\ref{sec:track-b}).
 
-Applying the design found defects that numerical parity alone had
-missed. Two rows for the sensitivity analysis of \citet{rambachan2023more}
-compared \proglang{R} with itself, an IV entry point silently ignored a
-requested small-sample cluster covariance, and the clustered standard errors
-of a fixed-effects default over-covered (0.979 at nominal 0.95).
-Table~\ref{tab:findings} lists these and the others, and
-Section~\ref{sec:parity} also reports the results that remain unfavourable.
+These checks uncovered errors with practical consequences. Two comparisons
+for the sensitivity analysis of \citet{rambachan2023more} ran \proglang{R}
+on both sides. An IV function ignored a requested small-sample adjustment to
+the cluster covariance. Under one fixed-effects default, nominal 95\%
+confidence intervals covered the target in 97.9\% of replications.
+Table~\ref{tab:findings} summarizes the findings. Section~\ref{sec:parity}
+also documents unresolved discrepancies.
 
 \begin{table}[t]
 \centering\footnotesize
@@ -174,51 +156,47 @@ recovery, same-data parity, Monte Carlo coverage, or a disclosed convention.}
 
 \input{tables/related_software.tex}
 
-Table~\ref{tab:related-software} sets \statspai{} beside the closest
-implementations, among them \pkg{pyfixest} \citep{pyfixest2025pyfixest},
-\pkg{EconML} \citep{econml}, \pkg{CausalML} \citep{chen2020causalml}, and
-\pkg{DoWhy} \citep{sharma2020dowhy}. The specialized packages go deeper in their home
-domains, and a user who needs one family, or an option a reference has
-and \statspai{} lacks, should use the reference. Prefer \pkg{DoubleML} or \pkg{EconML} for DML model classes beyond the
-partially linear and interactive models and their IV versions (PLR, IRM,
-PLIV, and IIVM), such as sample selection or quantile targets, \pkg{CausalML} for
-uplift modelling, \pkg{DoWhy} for graphical causal models and root-cause
-analysis, \pkg{linearmodels} for asset-pricing models, and \pkg{fixest} for its
-formula syntax and option depth. \pkg{diff-diff} \citep{gerber2026diffdiff}
-covers modern DiD, RD, synthetic control, and Honest-DiD, ships a guide for LLM
-agents, and implements the efficient DiD estimator of \citet{chen2025efficient},
-which \statspai{} does not for general designs; prefer it there.
-\pkg{CausalPy} \citep{pymclabs2026causalpy} takes a largely Bayesian route to
-quasi-experimental designs. Result-unifying layers such as \pkg{broom}
-\citep{robinson2026broom}, \pkg{modelsummary}
-\citep{arelbundock2022modelsummary}, and \pkg{marginaleffects}
-\citep{arelbundock2024marginaleffects} offer one reporting surface over
-many \proglang{R} model classes; they do not carry evidence labels and do
-not supply estimators. A common alternative in practice is not one
-package but a composed \proglang{R} workflow (\pkg{fixest}, \pkg{did},
-\pkg{HonestDiD}, \pkg{rdrobust}, \pkg{Synth}, \pkg{DoubleML}, \pkg{grf}, and
-\pkg{modelsummary}), which leaves the hand-offs between packages to the
-user. Section~\ref{sec:ex-csdid} examines one such hand-off. The advantage of \statspai{} is a single result
-contract and evidence ledger across families. The price is a larger dependency surface (15 core
-requirements), a young code base with a long correction history
-(Appendix~\ref{app:corrections}), and a lag behind upstream options.
+Table~\ref{tab:related-software} compares the package with specialized
+alternatives. For a single design, the choice often turns on a particular
+option. Examples include the formula syntax of \pkg{fixest} and
+\pkg{pyfixest} \citep{pyfixest2025pyfixest}, asset pricing in
+\pkg{linearmodels}, uplift modelling in \pkg{CausalML}
+\citep{chen2020causalml}, and graphical models and root-cause analysis in
+\pkg{DoWhy} \citep{sharma2020dowhy}. For DML targets beyond the partially
+linear and interactive models and their IV variants (PLR, IRM, PLIV, IIVM),
+analysts can consult \pkg{DoubleML} or \pkg{EconML} \citep{econml}.
+\pkg{CausalPy} \citep{pymclabs2026causalpy} offers a largely Bayesian
+approach. \pkg{diff-diff} \citep{gerber2026diffdiff} covers modern DiD, RD,
+synthetic control, and Honest-DiD, provides an agent guide, and implements
+efficient DiD \citep{chen2025efficient} for general designs beyond the scope
+of \statspai{}.
 
-A short paper on the package appeared in the \emph{Journal of Open
-Source Software}~\citep{wang2026statspaijoss}. It established the
-unified interface, the registry and agent schemas, and the existence of
-a same-data parity harness and of a 1{,}000-replication coverage run.
-That paper's facts are not re-established here. This article describes \statspai{} \StatsPAIVersion{}, available from PyPI
-(\code{pip install statspai==\StatsPAIVersion{}}) under the MIT licence,
-tag \code{v\StatsPAIVersion{}} of
-\url{https://github.com/brycewang-stanford/StatsPAI}. Its numbers are
-those of that release, against the pinned reference environments of
-Section~\ref{sec:compdetails}. Later releases change some defaults, and
-\code{MIGRATION.md} lists each change.
+Analysts can also combine \pkg{fixest}, \pkg{did},
+\pkg{HonestDiD}, \pkg{rdrobust}, \pkg{Synth}, \pkg{DoubleML}, and \pkg{grf}
+in \proglang{R}. Packages such as \pkg{broom} \citep{robinson2026broom},
+\pkg{modelsummary} \citep{arelbundock2022modelsummary}, and
+\pkg{marginaleffects} \citep{arelbundock2024marginaleffects} standardize
+reporting across model classes. Users still have to transfer results between
+estimators and assess the evidence for each call. Section~\ref{sec:ex-csdid}
+examines one such transfer. The common results and evidence records in
+\statspai{} come at a cost. The package has 15 core dependencies, lags some
+upstream options, and has required numerous corrections
+(Appendix~\ref{app:corrections}).
 
-Section~\ref{sec:architecture} describes the architecture and
-Section~\ref{sec:agent} the agent-facing interface and its checks.
-Section~\ref{sec:examples} runs seven worked examples, with staggered
-DiD as the main case study. Sections~\ref{sec:parity}
-and~\ref{sec:performance} report the validation and performance evidence,
-Section~\ref{sec:compdetails} gives the reproduction path, and
-Section~\ref{sec:discussion} states the limitations.
+The earlier \emph{Journal of Open Source Software} article
+\citep{wang2026statspaijoss} introduced the interface, registry, agent
+schemas, same-data comparisons, and a 1{,}000-replication coverage exercise.
+Here we examine which claims those types of evidence support for particular
+fits. All results refer to \statspai{} \StatsPAIVersion{} and the reference
+environments in Section~\ref{sec:compdetails}. The MIT-licensed source is
+available under tag \code{v\StatsPAIVersion{}} at
+\url{https://github.com/brycewang-stanford/StatsPAI}. Install this release
+with \code{pip install statspai==\StatsPAIVersion{}}. For subsequent changes
+to defaults, see \code{MIGRATION.md}.
+
+Sections~\ref{sec:architecture} and~\ref{sec:agent} describe the software
+and the tests of its agent interface. Section~\ref{sec:examples} develops
+seven examples, focusing on staggered DiD. Sections~\ref{sec:parity}
+and~\ref{sec:performance} evaluate statistical results and computation
+times. Sections~\ref{sec:compdetails} and~\ref{sec:discussion} explain how
+to reproduce and interpret the evidence.

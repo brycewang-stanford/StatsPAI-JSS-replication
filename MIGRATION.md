@@ -5,6 +5,833 @@ Internal version-to-version migrations are at the top; the long-form
 
 ---
 
+## 1.60.0 → 1.61.0 (Polars result tables, GitHub #61)
+
+With `sp.set_frame_output("polars")`, StatsPAI converts pandas `NaN` to
+Polars `null`. Use `.is_null()` to find missing values in these tables.
+In 1.58.0 through 1.60.0, Polars treated missing matching weights as
+greater than zero. If you used `m.matched_data.filter(pl.col("_weight") > 0)`
+in Polars mode, rerun that filter and any analysis of the selected rows.
+The pandas output and the matching estimates are unchanged.
+
+## 1.60.0 → 1.61.0: ⚠️ fixes from the R / Stata comparison round (2026-12-20)
+
+Correctness fixes. Every estimator that had no R or Stata comparison was
+compared with one where a reference exists, and these calls were wrong. No
+default changed other than the numbers listed. Re-run the calls you use.
+
+**Difference-in-differences and panels**
+
+| Call | Before | Now | Why |
+| --- | --- | --- | --- |
+| `sp.overlap_weighted_did(..., covariates=[...])` | weight `e(1-e)` on every row (1.7457 on the test panel) | `1-e` for treated rows, `e` for controls, maximum-likelihood logit (1.0530, as R `PSweight`); standard error 0.065, was 0.114 | the old weights did not balance the covariates, and the old standard error ignored that the score is estimated |
+| `sp.overlap_weighted_did(ps_model="rf")` | the logit, silently | `MethodIncompatibility` | the model was never implemented |
+| `sp.twfe_decomposition(...)`, p-value and interval | normal distribution | t(G - 1) (24 counties: p 0.025 becomes 0.035) | as `fixest` and Stata |
+| `sp.design_robust_event_study(...).model_info["weights"]` | Series of coefficients | DataFrame `coefficient, cohort, rel_time, weight` | the weights were not weights |
+| `sp.design_robust_event_study(...)` on an unbalanced panel | five-pass approximation of the two-way projection, error from 1e-12 to more than the effect | the two-way fixed-effects coefficients, as `fixest::feols` | balanced panels do not change |
+| `sp.pretrends_test(sp.did_imputation(..., pretrends=k))` | `F(k, n_obs - k)` | `F(k, G - 1)` with `G` the clusters of the auxiliary regression, as Stata `e(pre_df)` | same statistic, other p-value |
+| joint pre-trend or placebo test of `sp.did_multiplegt`, `sp.did_multiplegt_dyn` (bootstrap), `sp.sun_abraham`, `sp.ddd_heterogeneous`, `sp.bjs_pretrend_joint` | fixed 1e-10 added to every variance | term relative to the mean variance | p-values were too large for outcomes whose estimates have variances near or below 1e-8 |
+| `sp.bjs_pretrend_joint(...)` after a fit with `pretrend_method=`, `weights=` or `shift=` | covariance of the default leads | covariance of the fit's own leads | statistic 0.083 becomes 0.454 in one case |
+| the same with other controls or data than the fit | a number | `MethodIncompatibility` | pass the arguments of the original call |
+| `sp.sun_abraham(..., covariates=)` with a covariate of small standard deviation | fixed 1e-10 added to the cross products (0.5766 at 1e-6) | no dependence on the units (0.5822) | matters below a standard deviation of about 1e-4 |
+| `sp.synthdid_placebo(..., kind="time", method="sc")` | uniform time weights (0.30765) | zero time weights (0.30876) | a synthetic control subtracts no pre-period mean |
+| `sp.forest_group_effects(...)` on a pooled forest | variance times `n / (n - 1)` of the full sample | `n_g / (n_g - 1)` of the group | as `grf`; matters in small groups |
+| `sp.cate_pretrend_test(...)` | one period effect left out of the degrees of freedom | all counted, as `fixest` | standard errors rise slightly |
+
+**Instrumental variables**
+
+| Call | Before | Now | Why |
+| --- | --- | --- | --- |
+| `sp.ivmte_bounds(target="att")` on the test data | [0.0749, 0.3693] | [0.0525, 0.4027] | exact weights over the whole sample, as R `ivmte` |
+| same, `target="atu"` | [0.0124, 0.3144] | [-0.0197, 0.3357] | same |
+| same, `target="prte"` | [0.10890, 0.26058] | [0.10871, 0.26079] | exact integrals replace a truncated grid |
+| a call whose linear programme has no solution | NaN bounds, no message | NaN bounds and a warning | |
+| `sp.kitagawa_test(...)` | largest violation over half-lines, `Z = 1` assumed to raise take-up | largest violation over intervals, arms ordered by take-up | statistics and p-values change; recoding `Z` as `1 - Z` no longer matters |
+
+**Regression discontinuity and bunching**
+
+| Call | Before | Now | Why |
+| --- | --- | --- | --- |
+| `sp.rdit(..., h=)` with a numeric time column | bandwidth had no effect | observations within `h` of the cutoff | numbers were read as nanosecond dates |
+| `sp.rdit(...)`, `.se` | scores weighted by the square root of the kernel weight | smaller by sqrt(2) (uniform) or about 16% (triangular) | as `sandwich::NeweyWest` and Stata `newey` |
+| `sp.rdit(..., cluster=)` | argument ignored | cluster-robust standard error | |
+| `sp.notch(...)` excess mass, marginal buncher, elasticity, default `exclude_range` | one pass over all bins below the notch, wrong elasticity formula | the search of Kleven and Waseem (2013), as `bunching::bunchit` | pass `t0=` when the rate below the notch is not zero |
+| `sp.rd_extrapolate(...)`, `.estimate` and `.detail` | one effect at the mean covariates, repeated | the effect at each score and its average; the old number is in `model_info["effect_at_covariate_means"]` | the curve was flat by construction |
+| `sp.rd_extrapolate(method="ols")`, standard error | 200 bootstrap draws | stacked sandwich | as R and Stata |
+| `sp.rd_multi_extrapolate(..., cutoffs).cite()` | the 2021 paper | `rdrobust`; the 2021 paper with `cutoff_var=` | the meta-regression is not that estimator |
+| `sp.rdsummary(..., full=True)`, power | about 1.0 on any data | power from the sample (0.749 on the test data) | as `rdpower` |
+| `sp.rd_external_validity(...)["overlap"]` | window of 0.2 standard deviations | the bandwidth of the local estimate | |
+| `sp.rd_multi_extrapolate(...).se` | shrank with the number of evaluation points | delta-method standard error of the average prediction | |
+| `sp.kink_unified(...)`, `sp.rd_multi_score(...)`, `sp.rd_interference(...)`, `sp.rd_distribution(...)["cdf_se"]` | standard errors 14% to 78% too large in simulations (`rdd_se` 0.1712 on the test data) | HC1 sandwich (0.1524) | as `sandwich::vcovHC` and Stata `vce(robust)`; estimates do not change |
+| `sp.rdmc(..., cutoffs=[...])` without `cutoff_var=` | standard errors about 20% too small (triangular kernel, constant error variance) | HC1 sandwich | the `"ivw"` pooled estimate moves with the weights |
+
+**Surrogates, proximal methods, machine learning**
+
+| Call | Before | Now | Why |
+| --- | --- | --- | --- |
+| `sp.surrogate_index(...)`, analytic `se` | 0.1884 on the test data | 0.1636 | the old observational term was not a variance; in other designs it was 30 times too small |
+| same with `model=<sklearn estimator>` | same formula | experimental sample only, with a warning | pass `n_boot=` for the full standard error |
+| `sp.proximal_regression(...)` on the test data | 2.6464 (SE 0.0912) | 2.6387 (SE 0.0863) | a treatment bridge in place of a propensity score; the standard error includes both bridges |
+| `sp.fortified_pci(...)`, true effect 2 | 2.168 (SE 0.024) | 2.051 (SE 0.026) | the published estimator; the OLS half was confounded |
+| the same with a continuous treatment | a number | `MethodIncompatibility`; use `sp.proximal` | the weights are defined for two arms |
+| `sp.bidirectional_pci(...)`, true effect 0.5 | 0.422 (SE 0.048) | 0.305 (SE 0.097), reverse effect -0.519 (true -0.5) | the published estimator; the old number averaged in a confounded contrast |
+| the same with two proxies on a side | a number | `MethodIncompatibility`; one proxy per side, or `sp.proximal` | |
+| both without `n_boot` | 200 bootstrap draws | sandwich standard error | `n_boot=200` still bootstraps |
+| `propensity_bounds=` and `.propensity_coefs` of `sp.proximal_regression` | clipping, logit coefficients | `DeprecationWarning`; use `treatment_bridge_coefs` | there is no propensity model |
+| `sp.bridge(kind="did_sc")`, `se_a` | 0.128 in an example | 0.575; estimates do not change | placebo standard error |
+| `sp.bridge(kind="did_sc", treated_unit=[a, b])` | DiD of both, synthetic control of the first | `MethodIncompatibility`; use `sp.sdid(method="did")` and `method="sc"` | |
+| `sp.bridge(kind="kink_rdd")`, `se_a` | 0.977 on the test data | 0.731; slope unchanged | HC1 |
+| `sp.bridge(..., alpha=0.10)` | no effect | level of the test and the intervals | |
+| `sp.bridge(...)` with a path that cannot be fitted | the other path twice | an error | |
+| `sp.select_pci_proxies(...)`, `p_indep` | scale `sqrt(N - S - 2)` | `sqrt(N - S - 3)` | scores and ranking do not change |
+| `sp.tarnet` / `sp.cfrnet` / `sp.dragonnet` / `sp.snet` | changed when a constant was added to a variable | does not | about 1e-7 on variables of ordinary size |
+| `sp.deepiv` with a fixed seed | one draw | another draw within the spread across seeds | same cause |
+| `sp.sharp_ope_unobserved(...)` | box bound on the probability ratio, not normalised | the sharp bound under the odds-ratio model; `point_estimate` is normalised IPS | `method="ratio_box"` gives the old numbers |
+| `sp.nonlinear_icp(...)`, `sp.icp(method="nonlinear")` | a least-squares line, all pairs of environments | additive spline model, each environment against the rest | `regression="linear"` gives the old fit |
+| `sp.balke_pearl(...)`, monotone bounds | numbers even when the cells contradict monotonicity | NaN and a warning in that case | the old numbers had no meaning |
+| `sp.causal_rl_benchmark("confounded_routing")`, `.optimal_policy` | `[0, 1, 0]` | `[1, 1, 0]` | the old policy never leaves the first state |
+| `sp.causal_rl_benchmark("confounded_targeting")`, `.optimal_value` | 0.5 | 1/6 | |
+| `sp.llm_annotator_correct`, `sp.text_treatment_effect` with a covariate of size 1e7 or more | wrong estimate | independent of the units | |
+| `sp.policy_tree`, `sp.forest_policy_tree` with tied optima | depended on the row order | one documented rule | the objective does not change |
+| `sp.causal_dqn(...)` | last logged transition of each cell | all transitions | results depended on the row order |
+| `sp.offline_safe_policy(...)` with actions never logged in a state | such an action could be returned | only logged actions | |
+| `sp.llm_annotator_correct(..., covariates=)`, binary or multi-class labels | divided by the unconditional calibration (about 0.71 for a true effect of 1) | divided by the calibration given the covariates (about 1.0) | |
+| `sp.text_treatment_effect(...)` with empty or collinear embedding columns | standard error with `n / (n - columns)` | `n / (n - rank)`, smaller | |
+| `sp.optimal_match`, `sp.cardinality_match`, `sp.full_match` with Mahalanobis distances | 1e-8 added to every variance | the metric itself, as `sp.match` | matters for covariates with a standard deviation below about 1e-2; pairs can change |
+| `sp.a_learning(...)`, `sp.snmm(...)` | propensity solved loosely, ridge of 1e-6 in the estimating equations | solved to convergence, no ridge | blip parameters move by about 1e-4 |
+| the same with a stage where everyone has one action | a number | `IdentificationFailure` | the blip of that stage is not identified |
+| `sp.policy_weight_observed_prte(..., shift=-0.1)` | non-positive weights | non-negative weights | as Stata `mtefe`; `policy_effect` does not change |
+
+**Bayesian models**
+
+| Call | Before | Now | Why |
+| --- | --- | --- | --- |
+| `sp.bayes_mte(...)`: `.att`, `.atu`, their intervals and `tidy()` rows | average of the MTE at the propensity (0.16 and 1.43; truth 1.47 and 0.31) | integrals of the MTE below and above the propensity (1.58 and 0.22) | the treated are the units with `U_D < p` |
+| `sp.bayes_mte(first_stage="plugin")`, every number | ridge-penalised logit score | maximum-likelihood logit score | the documented estimator |
+| `sp.bayes_fuzzy_rd(regularize_late=True)` | a chain could stay at a wrong-signed first stage | same posterior, other coordinates, other draws | convergence |
+| `sp.bayes_nhlogit(...)` with a fixed seed | a chain could stick in the tail | same posterior, other draws | some trajectories run with a shorter step |
+
+**Time series, nonparametrics, quantiles, power**
+
+| Call | Before | Now | Why |
+| --- | --- | --- | --- |
+| `sp.ucm(...)` | variances 1e-5 to 6e-3 (relative) from the maximum | at the maximum; a boundary variance is exactly 0 | as Stata `ucm` at tight tolerances |
+| `sp.npdens_test(...)` | statistic not centred under the null (-2.245, p 0.988 on the test data) | centred (-0.427, p 0.665) | the old asymptotic p-value never rejected |
+| `sp.qte_hd_panel(...)` | 0.38972 in one case | 0.40448 | exact quantile regression, as `quantreg::rq` |
+| `sp.mde(...)`, `sp.power(..., effect_size=None)` | rounded to six decimals (0.280159) | full precision (0.2801581787) | as Stata `power` |
+
+**Seeds and stopping rules** (not errors; frozen numbers can move)
+
+| Call | Before | Now | Why |
+| --- | --- | --- | --- |
+| `sp.mice`, `sp.impacts`, `sp.causal_impact`, semiparametric `statspai.mcmc` samplers, with a fixed seed | one draw, which depended on the LAPACK build | another draw from the same distribution, equal on every platform | Cholesky factor instead of an SVD |
+| `sp.honest_did` with the conditional least-favourable test | 1,000 draws for the critical value | 10,000 draws | end points moved by a grid step between seeds |
+| `sp.lasso_select(...)` | stopped when no coefficient moved by 1e-6 | at the optimum (`tol=1e-10`, `max_iter=100_000`) | as `glmnet` run to convergence; differences up to 3e-4 |
+| `sp.hal_tmle(...)`, `sp.HALRegressor(...)` | penalised fits stopped early | at the optimum | 0.07% of the estimate on the test data |
+| `sp.focal_cate(...)`, `sp.pate(..., method="ipw")` | propensity stopped early | at the optimum | 1e-5 and 1e-7 |
+| `sp.npindep_test(statistic="entropy")` | grid of 100 by 100 | finer when a bandwidth is small | up to 2e-5 |
+
+## 1.57.0 → 1.58.0: ⚠️ `sp.stata` and `level(#)` (2026-12-18)
+
+Correctness fix. Estimates and standard errors do not move; only intervals
+requested at a level other than 95% do.
+
+| Call | Before | Now | What to do |
+| --- | --- | --- | --- |
+| `sp.stata("regress ..., level(90)")`, and any command whose `sp` function takes no `alpha` (`ivregress`, `xtreg`, ...) | 95% intervals, no warning | intervals at the level asked for, as Stata reports | re-run anything that read these intervals |
+| `jackknife: ...` / `bootstrap: ...` / `vce(jackknife)` / `vce(bootstrap)` with `level(#)` | 95% intervals; `level()` in the prefix refused | intervals at that level | re-run |
+| `estat bootstrap` after a bootstrap run with `level(#)` | 95% intervals | that level | re-run |
+| a command whose result cannot rescale its intervals | 95% intervals, no warning | same intervals, with a `UserWarning` and `diagnostics['level_not_applied']` | ask for the level in the `sp` call |
+
+## 1.57.0 → 1.58.0: ⚠️ `sp.lp_did` horizons with no comparison (2026-12-18)
+
+Correctness fix. Horizons that were identified do not move.
+
+| Call | Before | Now | What to do |
+| --- | --- | --- | --- |
+| `sp.lp_did(...)` at a horizon whose sample has no period with both a unit entering treatment and a clean control (late lags once every unit is treated; `clean_controls='never_treated'` with no never-treated unit) | a number from the pseudo-inverse, not an estimate of anything | NaN with a `UserWarning`, listed in `model_info['horizons_without_comparison']`; `DataInsufficient` when it is horizon 0 | drop the number from any table; shorten `horizons=` or widen the control group |
+| `sp.lp_did(...)` with an empty sample at horizon 0 (no entry observed) | a result full of NaN | `DataInsufficient` | check the treatment column with `sp.check_absorbing` |
+| `sp.lp_did(cluster="g")` where `g` has missing values | those rows in the point estimate but not in the variance | those rows in neither, as Stata `vce(cluster)` | re-run |
+
+The new `nonabsorbing=` and `first_treatment=` arguments change nothing
+unless passed. On a panel whose treatment switches back off, a call without
+them returns the same estimate as before and adds a `UserWarning`.
+
+## 1.57.0 → 1.58.0: ⚠️ `sp.rdrobust` with `stdvars=True` on tied scores (2026-12-18)
+
+Correctness fix. Results move only in the case described.
+
+| Call | Before | Now | What to do |
+| --- | --- | --- | --- |
+| `sp.rdrobust(..., stdvars=True)` or `sp.rdbwselect(..., stdvars=True)` with bandwidths selected, the default `vce="nn"` and the default `rdrobust_version="4.0.0"`, on a score with ties or on a grid | standardised with numpy's standard deviation, estimate on the score itself | standardised with R's `sd()` of the sorted score, estimate on the score divided and multiplied back, as R `rdrobust` 4.0.0. Bandwidths and robust SEs differ by up to about 2e-2 in relative terms | re-run |
+
+With `vce="hc0"` to `"hc3"` or `cluster=` the same call moved by up to
+6e-6 on a few tied samples, also to R's numbers. Without `stdvars=True`,
+with `h` given, and with `rdrobust_version="4.1.1"` nothing moves.
+
+## 1.56.0 → 1.56.1: ⚠️ `sp.rdrobust` nearest-neighbour ties (2026-12-17)
+
+Correctness fix. Results move only in the case described.
+
+| Call | Before | Now | What to do |
+| --- | --- | --- | --- |
+| `sp.rdrobust(..., c=c)` or `sp.rdbwselect(..., c=c)` with `c != 0`, the default `vce="nn"` and the default `rdrobust_version="4.0.0"`, on a score with ties or on a grid (rounded to a few decimals) | neighbours measured on `x - c`: the numbers of R `rdrobust(y, x - c)` | neighbours measured on `x`: the numbers of R `rdrobust(y, x, c = c)`. Bandwidths differ by up to about 3e-3 in relative terms, estimates by more when they are close to zero | re-run. For the old numbers, centre the score yourself and pass `c=0` |
+
+`sp.rdmc` and `sp.rdms` do not move. A cutoff of zero, a continuous score,
+`vce="hc0"` to `"hc3"`, `cluster=` and `rdrobust_version="4.1.1"` do not move.
+
+## 1.53.0 → 1.54.0: ⚠️ `sp.cic` counterfactual ranks (2026-12-15)
+
+Correctness fix. Results move only where a rank or a quantile fell on a
+rounding boundary.
+
+| Call | Before | Now | What to do |
+| --- | --- | --- | --- |
+| `sp.cic(...)` on a panel whose two control cells have the same size (every balanced panel) | some treated units mapped one control-post order statistic too high, so the ATT was off (Track A 74: 1.9093840) | exact ranks (1.9116044, as Stata `cic`) | re-run; R `qte` 2.0.0 `CiC()` keeps the old numbers, qte 2.1.0 `cic()` gives the new ones |
+| `sp.cic(quantiles=[...])` where `tau * n` is an integer in exact arithmetic (`0.4` with 300 treated) | the next order statistic | the generalised inverse, as Stata `cic` | re-run |
+
+## 1.52.0 → 1.53.0: ⚠️ `sp.garch` positive-variance search (2026-12-15)
+
+Correctness fix. Fits outside the described case do not move.
+
+| Call | Before | Now | What to do |
+| --- | --- | --- | --- |
+| `sp.garch(..., constraints="positive_variance")` where the result had `diagnostics["explosive_root"]` near 1.02 and `diagnostics["interior"] is False` | a point that is not a maximum, which could change with 1e-12 changes in the data or with the CPU | the best maximum found (the same as Stata's `arch` in the Daníelsson backtest) | re-run |
+
+## 1.52.0 → 1.53.0: ⚠️ retest of 1.51.1 on the textbook scripts (2026-12-15)
+
+Correctness fixes. Fits outside the described case do not move. New
+options default to the old behaviour.
+
+| Call | Before | Now | What to do |
+| --- | --- | --- | --- |
+| `sp.poisson` / `sp.nbreg` / `sp.xtnbreg` / `sp.xtpoisson(irr=True)` | z, p and interval tested IRR = 0, interval symmetric around the ratio | test of b = 0, interval exp of the interval of b, as Stata (`nbreg` `x2`: p 6e-22 → .146) | re-read the tests; ratios and SEs are unchanged |
+| `sp.mlogit(rrr=True)` | same: RRR = 0 tested, symmetric interval | as Stata (`[2]b`: p 1.7e-5 → .87) | re-read the tests |
+| `sp.regtable(..., eform=True)` of a fit that already reports ratios | ratio exponentiated again (1.705 shown as 5.50) | shown once | re-run the table |
+| `sp.test` / `sp.lincom` / `sp.nlcom` after `sp.mlogit(rrr=True)` or `sp.xtpoisson(irr=True)` | the ratio taken as the coefficient | the coefficient b, as after `sp.poisson(irr=True)` | re-run |
+| `sp.fitstat` after `sp.tpoisson` / `sp.tnbreg` | log likelihood 0, so every statistic wrong | the log likelihood (tpoisson −757.70999, as Stata) | re-run |
+| `sp.poisson(weights=, weights_as="frequency")` | deviance, Pearson chi2, dispersion and overdispersion test unweighted | weighted, as Stata (deviance 1267.168 → 2580.0628) | re-run; coefficients and SEs unchanged |
+| `fit.residuals("pearson" / "deviance")` after `sp.glm("cbind(s, f) ~ x", family="binomial")` | without the square root of the number of trials | with it, as R and Stata (.8000 → 2.4000) | re-run; 0/1 outcomes unchanged |
+| `sp.glm(robust="hc2" / "hc3")`, non-canonical link | observed-information bread with expected-information leverages | expected information throughout, as R `sandwich` (cloglog HC3 .2230 → .2396) | re-run; canonical links unchanged |
+| `sp.mlogit(...).iia_test` | base category not tested; rank cutoff 1e-8 | base tested; Stata's cutoff p·1e-9·σmax (−.580 with 21 df → −.905 with 19 df, Stata the same) | re-run |
+| nested `sp.meologit` / `sp.meglm` and other nested `me*` fits | could stop at a zero variance below the maximum (0.002 in log likelihood) | the maximum, as Stata to 1e-12 | re-run |
+| 2SLS / LIML Hansen J with a cluster variance and no more clusters than moments | a rounding residue (163840.0) | with the exogenous regressors partialled out, as `ivreg2, partial()`; NaN if still singular | re-run |
+| `sp.iv(method="gmm", cluster=)`, over-identified, clusters ≤ moments | inverted a singular matrix | raises `DataInsufficient`, as Stata r(498) | use 2SLS or more clusters |
+| `sp.feols(vcov="NW")` on an unbalanced panel | pyfixest 0.70's numbers (0.05% to 1.7% off) | R fixest's | re-run |
+| `sp.feols` / `sp.fepois` / `sp.feglm` with both `vcov=` and `cluster=` that disagree | one of them silently ignored | raises | pass one of them |
+| `sp.rlasso`, lassopack iteration, two collinear penalised columns | another solution of the same problem | the one Stata `rlasso` reports (.0197034 → .0196945) | re-run if the digits matter |
+| `sp.nnmatch(weights=, dtol=0)` | weights of the matches added exactly | in single precision, as `nnmatch.ado` (one more match possible) | the default `dtol=1e-8` is unchanged |
+| `sp.conformal_regression` and conformal ranks at levels where `(1 − alpha)(n + 1)` is a whole number | floating point could take the next order statistic | the right one (slightly narrower) | none; alpha .05, .1, .2 unaffected |
+| `sp.comparisons(comparison="ratioavg" / "lnratioavg" / "lnoravg")` without `by=` | the same average on each of n rows | one row per contrast, as R | take the single row |
+| `sp.rdmc` / `sp.rdms` rows | `se` was the robust SE (announced since 1.48) | `se` is the conventional SE; `se_robust`, CI and p unchanged | read `se_robust` |
+| `sp.did_multiplegt_stat(switchers="down")` on a panel with missing rows | pooled estimate and all SEs (AS .113278, SE .412421) | as Stata (.117404, SE .351898) | re-run |
+| `sp.binscatter(method="binsreg", ci=True)`, regressor on a scale ≤ 1e-5 | regressor dropped from the variance, wrong bands and bin count | as R and Stata binsreg (1e-6) | re-run |
+| `sp.binscatter(method="binsreg")` when `n j / J` is a whole number below in floating point | lower observation as the edge | midpoint, as R `quantile(type = 2)` | none; dots unchanged |
+| `sp.iv.npiv` / `sp.iv(method="npiv")` | first stage fitted, series on the fitted values (inconsistent for non-linear h) | sieve 2SLS as R `npiv` (at d = 1.5: .611 → .962, truth .997) | re-run; `extra` keys changed, see the docstring |
+| `sp.kernel_iv` | band without the first-stage term | with it (d = −1.5: [−1.028, −.723] → [−1.146, −.605]); `h_hat` unchanged | re-run |
+| `sp.garch(model="egarch" / "tgarch")`, a shock within the difference step of the kink | standard errors that depend on the step | `hessian="auto"` switches to the exact Hessian there and records `diagnostics["shocks_at_kink"]` | `hessian="numeric"` gives the old numbers |
+| `sp.bayes_mixed(family="logit")`, 0/1 outcome | Metropolis draws | Polya-Gamma draws (same posterior, other draws for a seed) | `sampler="metropolis"` for the old draws |
+| `posterior_epred` / `posterior_linpred` after `sp.bayes_mixed`, and the marginal-effects functions on it | group effects left out | included | `include_random=False` for the old numbers; `fit.predict()` is unchanged |
+| `sp.cevae` / `sp.CEVAE` (torch) | effect moved with the units of the outcome (adding 50 to y: 1.03 → 1.77, truth 1.00); not the evidence lower bound of Louizos et al. (proxy design, truth 2.0: 3.00 to 3.15) | outcome and covariates standardised inside; the model of the article (1.85 to 2.17); default `n_epochs` 200 → 500 | re-run |
+| `sp.arima` subset model whose lags share a factor | `model_info["root_moduli"]` in B (a 0.6 at lag 12 reported as 1.04, with a warning) | in B^12 | none; estimates unchanged |
+| `sp.ps_balance` | table without the raw variance ratio | extra column `variance_ratio_raw` | select columns by name |
+| `sp.attrition_bounds(method="manski")` | dict of bounds | also `se_lower`, `se_upper`, `ci_lower`, `ci_upper`, `ci_method`, `alpha` | none |
+| multilevel results | `pvalues` an ndarray; `tidy()` without `conf_low` / `conf_high` | labelled Series; columns filled | index by name |
+| `PanelVARResult.pvalues` | ndarray | DataFrame (variable by equation), as `params` | index by name |
+| formula fits built by patsy (`sp.regress`, `sp.glm`, `sp.logit`, `sp.probit`, `sp.poisson`, `sp.nbreg`, `sp.qreg`, `sp.tobit`, `sp.gee`, `sp.gam` and the others) | coefficients in patsy's order, factor terms first (`Intercept, C(g)[T.1], x`) | the order the formula is written, as R, Stata and `sp.feols` (`Intercept, x, C(g)[T.1]`); values unchanged (largest difference 1.6e-12) | pick coefficients by name, not by position (`params["x"]`, not `params.iloc[1]`) |
+| the same fits with perfectly collinear regressors | the column dropped was decided by patsy's order (`y ~ d2 + C(g) + x` dropped `d2`) | the later written one is dropped, as Stata and R (`C(g)[T.2]`) | write the regressor to keep first; `collinear="stata"` in `sp.regress` for Stata's base-level rule |
+| `sp.iv` / `sp.ivreg` with factor or transformed exogenous terms | exogenous columns in patsy's order | written order; the endogenous regressors still come first, as Stata `ivregress` | pick coefficients by name |
+| `sp.stata("cmclogit ...")` / `asclogit` without `basealternative()` | base = the most chosen alternative | the first alternative, as Stata 18 | add `basealternative()` to keep the old base |
+| `sp.stata("spearman ...")` | `r(p)` from the t approximation | the beta p-value of Stata 18 | none |
+| `sp.stata("xtgee ..., vce(robust)")` | robust SEs without Stata's G/(G-1) | with it, as Stata | none |
+| `sp.stata("streg ..., shared()")`, PH Weibull / Gompertz | model-based SEs | `robust="streg"`, Stata's default with shared frailty | none |
+| `sp.stata("estat gof")` after `poisson` | the Hosmer-Lemeshow path of a logit (wrong) | deviance and Pearson goodness-of-fit tests, as Stata | re-run |
+| `sp.stata("alpha ...")` | replaced the last estimate | r-class: `r(alpha)` etc., the estimate stays | none |
+
+## 1.51.0 → 1.51.1: ⚠️ retest of the textbook scripts (2026-12-13)
+
+Correctness fixes. Fits outside the described case do not move.
+
+| Call | Before | Now | What to do |
+| --- | --- | --- | --- |
+| `sp.regress(..., robust= / cluster=)`, a regressor within ~1e-6 of a combination of others | standard errors and model F without correct digits, or NaN | correct to 1e-8 | re-run |
+| `sp.margins` after `sp.panel_logit` / `sp.panel_probit` / an outcome written `np.log(y)`, with missing outcomes in the data | average over all rows | average over the estimation sample | re-run |
+| `sp.avg_comparisons(variables={"x": "sd"})` and `"2sd"`, `"iqr"`, `"minmax"` with `newdata=` | change computed from `newdata` | from the estimation sample | pass `(low, high)` for the old step |
+| the same functions after `sp.ologit`, `sp.oprobit`, `sp.mlogit`, ... | +1, whatever was asked | the change asked for | re-run |
+| `sp.predictions` / `sp.avg_comparisons` / `sp.avg_slopes` / `sp.margins` after `sp.melogit`, `sp.mepoisson`, `sp.meglm` | linear index | response scale, random effects at zero | `type="link"` gives the old scale |
+| `sp.poststratify(bayes_mixed_fit, cells)` with the grouping column in `cells` | group effects dropped | raises | use a `sp.melogit` fit, or drop the column |
+| `sp.panel_logit` / `sp.panel_probit`, `method="cre"`, with a time-invariant regressor | its coefficient split with its own mean | the mean is left out | re-run |
+| `sp.xtabond` / `sp.panel_var` Sargan and Hansen tests with redundant instruments | df = columns - k | df = rank - k; p-values fall | re-run |
+| `sp.lrtest(poisson_fit, nbreg_fit, force=True)` | df without alpha | df with alpha | `boundary=True` for `chibar2(01)` |
+| `sp.meologit` and random-slope GLMMs | a few random effects wrong; a flat fit up to 2.6e-4 short in log likelihood | posterior modes; the maximum | re-run |
+| `sp.mediate_interventional(covariates=["m:x"])` and other terms built from the mediator or treatment | a fixed column | raises | list pre-treatment covariates only |
+| `sp.rook_weights` on coordinate rings that do not repeat the first point | one edge missing | all edges | re-run |
+| `sp.qreg` with most outcomes tied at the quantile | standard errors of 0 | NaN and a warning | bootstrap |
+| `sp.mlogit(...).iia_test`, negative statistic | p = 1 | p = NaN | none |
+| `sp.sdid(se_method="noinference")` or with covariates, `treated_unit=` form | `model_info["unit_weights"]`: one column per cohort, units in the index | columns `["unit", "weight"]`, largest weight first, as the other `se_method` values | `.set_index("unit")["weight"]`; `.iloc[:, 0]` was the weights and is now the unit names or ids, which raises no error when they are numbers |
+| the same calls | `model_info["time_weights"]`: one-column DataFrame | Series indexed by period | drop `.iloc[:, 0]` |
+| `sp.rlasso(control={"iteration": "lassopack"})`, `sp.rlasso(absorb=)`, correlated columns | stopped early, about 1e-5 from lassopack | converged to 1e-10 | re-run if the digits matter |
+| `sp.ivreg` / `sp.iv` with `weights=`: KP rk LM, KP rk Wald F, effective F, SW conditional F | computed without the weights | weighted, as in `ivreg2` and `weakivtest` | re-read them; the interval in `report` can change |
+| `sp.statespace` standard errors of parameters on a small scale | up to 4e-3 off | correct to about 1e-6 | re-run if the digits matter |
+| `sp.bayes_its(time=)` with a numeric column not advancing by 1 | slope change per row | per unit of the column | divide by the step for the old unit |
+
+## 1.50.1 → 1.51.0: `sp.winsor(method="r")` removed (2026-12-11)
+
+Deprecated in 1.50, now raises `MethodIncompatibility`.
+
+| Call | Before | Now | What to do |
+| --- | --- | --- | --- |
+| `sp.winsor(df, vars, method="r")` | R `quantile(type = 2)` arithmetic, with a `DeprecationWarning` | raises | `method="sas"`, or drop `method=` (the default `"stata"` is the same calculation) |
+
+The cut-offs are unchanged at 1, 2.5, 5, 10, 90, 95, 97.5 and 99. They
+change at the percentiles where R's floating-point product misses a whole
+`n p / 100`: 13 of 12,257 points on `n = 2..120`. With 100 values,
+`cuts=(7, 93)` gave a lower cut-off of 8 under `"r"` and gives 7.5 now.
+There is no switch back to R's arithmetic.
+
+## 1.50.0 → 1.50.1: ⚠️ cluster bootstraps that studentise each draw (2026-12-09)
+
+| Call | Before | After | What to do |
+| --- | --- | --- | --- |
+| `sp.romano_wolf(..., cluster=)` | a cluster drawn twice was one cluster in the draw's cluster-robust se; `p_rw` too small (FWER 0.11 at 0.05 in a null simulation) | each drawn copy is its own cluster; `p_rw` larger (FWER 0.04) | re-run; adjusted p-values from clustered calls rise. Unclustered calls are unchanged |
+| `sp.rdrobust(..., cluster=, bootstrap="rbc")` | same labelling in the studentised bootstrap; interval too short when the running variable varies within clusters (coverage 0.913) | each drawn copy is its own cluster (coverage 0.977) | re-run; the bootstrap interval and p-value widen. Point estimate and analytic intervals are unchanged |
+
+## 1.49.0 → 1.50.0: ⚠️ sixth batch of textbook fixes (2026-12-09)
+
+Each row is a correctness fix: the new number is Stata's (or the
+maximum, or the Monte Carlo sampling SD). Fits outside the described case
+do not move.
+
+| Call | Before | Now | Old number back |
+| --- | --- | --- | --- |
+| `sp.sample_quantile(x, p, type=2)` / `sp.value_at_risk(..., type=2)` where n·p is an integer on paper but not in floating point | R's rule (420 × 0.55 → 232) | Stata `_pctile` (231.5) | none; R `quantile(type=2)` |
+| `sp.dirichlet_mle` on concentrated data | stopped at `maxiter` (α 1695.89 ...) | converged maximum (1599.02 ..., Stata) | none |
+| `sp.xtpcse(..., corr='ar1'/'psar1')` with a panel \|rho_i\| > 1 | untruncated rho; `psar1` raised `LinAlgError` | truncated to [-1, 1], as Stata | none |
+| `sp.cips` on residual-type inputs (pooled CCE) | statistic set by rounding-noise regressors | those regressors omitted, as Stata | none |
+| `sp.xthtaylor` with near-collinear instruments | kept | dropped by Stata's `_rmcoll` rule | none |
+| `sp.psmatch2` / `sp.match(method='llr', llr_stata_compat=True)`, window with one repeated control | treated unit dropped | local mean, as Stata `lpoly` | none |
+| `sp.match(method='nnmatch', bias_adjust=...)` with a collinear bias regression | later-listed covariate omitted | Stata `teffects` pivot rule | none |
+| `sp.rreg` standard errors | up to 3–5% low | `rreg.ado` pseudovalue variance | none |
+| `sp.truncreg(...).predict(what='e')`, `sp.margins(predict='e(a,b)')` after tobit / intreg / truncreg, limits > 8σ from x'b | inf / NaN | finite, Stata | none |
+| random-intercept `sp.meglm` family with an indefinite numerical Hessian | conditional-information SEs, no variance SE | OIM SEs and variance SE | none |
+| `sp.lrtest(regress_fit, mixed_fit, boundary=False)` | chi2(k_cov + 1) | chi2(k_cov) | none |
+| `sp.survreg(dist='loglogistic')` with delayed entry | could stop on a ridge with `converged=True` | maximum; `converged=False` + warning when the information is not PD | none |
+| `VECResult.lm_test()` after `alpha_constraints` | unrestricted auxiliary regressions | Stata `veclmar`; α-only restrictions raise `IdentificationFailure` | none |
+| `sp.garch(constraints='positive_variance')`, p ≥ 2 | local maximum | highest maximum (explosive β root warned) | none |
+| `sp.garch` OIM / robust SEs on the general and extended paths | up to 1e-4 off Stata | Richardson Hessian | none |
+| `predict()` on formulas with `poly()` / `ns()` / `bs()` / `center()` after missing `weights=` / `cluster=` | basis rebuilt on the whole frame | basis of the fit sample | none |
+| `sp.mle` | BFGS; numerical-derivative fits could stop early | trust-region Newton-Raphson; `n_iter` counts Newton steps | none |
+| `sp.margins` after `sp.svyglm(family='binomial'/'poisson')` | index coefficient | effect on Pr(y=1) / the count | none |
+| `sp.panel_logit` / `sp.panel_probit(method='re'/'cre')` that did not converge | stalled short of the maximum | Stata's maximum | none |
+| `sp.cumby_huizinga` with an indefinite Psi | PSD adjustment in another place | where `actest` applies it | none |
+| `sp.arfima` standard errors | step size in data units (SE(sigma2) too small) | steps in parameter units | none |
+| `sp.qte(method='firpo_qte'/'firpo_qtt', controls=..., se='analytic')` | p(X) treated as known (SE too large) | estimated logit p(X) in the influence function | `se='bootstrap'` is unaffected |
+| `sp.logit` / `sp.probit` with `weights_as='frequency'`: `model_info` classification, pcp, Hosmer-Lemeshow | unweighted rows | rows counted by weight, as Stata `[fweight=]` | none |
+| `sp.logit` / `sp.probit` `model_info['hosmer_lemeshow']` | ten equal-size groups (ties could be split) | Stata `estat gof, group(10)` grouping, same as `sp.logit_gof(groups=10)` | none |
+| `sp.iv(..., robust='hac')` diagnostics `KP rk LM` / `KP rk Wald F` | heteroskedasticity-robust | HAC with the fit's kernel and lags, as `ivreg2 ..., robust bw()` | fit with `robust='hc1'` |
+
+`VECResult.lm_test()` after α-only restrictions now raises instead of
+returning a number; add `beta_constraints=` to identify β first.
+
+---
+
+## 1.49.0 → 1.50.0: ⚠️ `sp.hausman` on multi-equation fits; where old labels still answer
+
+| Call | Before | Now | Old number back |
+| --- | --- | --- | --- |
+| `sp.hausman(partial, full)` after `sp.mlogit` (and other fits whose constants carry an equation prefix) | constants `[1]_cons`, `[3]_cons` compared, as Stata `alleqs constant` | slopes only, as Stata `alleqs` (Hardin-Hilbe 15.1.6: chi2 0.2583, df 6 → 0.2994, df 4) | `sp.hausman(partial, full, constant=True)` |
+| `sp.hausman(..., constant=True)` on such fits | `MethodIncompatibility` since 1.48.0 | the test with the constants, Stata `alleqs constant` | none needed |
+
+Single-equation fits give the same numbers as before.
+
+**Old coefficient labels.** The labels renamed in 1.48 and 1.49
+(`_cons`, `const`, `eq:_cons`, `select:const`, ...) answer until 1.54 at the earliest,
+with a `DeprecationWarning`, in these places:
+
+- `params`, `std_errors`, `bse`, `tvalues`, `pvalues`, by `[]`, `.loc`,
+  `.get`, `in` and the pandas methods built on them (`filter`, `drop`,
+  `reindex`, `xs`);
+- the covariance matrix, `vcov()` / `cov_params()` (`sp.sureg(...).vcov`
+  is a property), in rows and columns. New in this release; 1.48 and
+  1.49 raised `KeyError` here.
+
+They do **not** answer, and need the new label now, in:
+
+- a DataFrame built from the Series, `pd.DataFrame({"b": r.params,
+  "se": r.std_errors})`;
+- a copy or conversion, `pd.Series(r.params)`, `r.params.copy()`,
+  `r.params.to_dict()`, `r.params + 0`;
+- `conf_int()`, `tidy()`, `detail`, `summary()` tables.
+
+| Old label | New label | Models |
+| --- | --- | --- |
+| `_cons`, `const` | `Intercept` | single-equation regressions, `sp.qreg`, `sp.tobit`, `sp.panel`, `sp.heckman` outcome, `sp.betareg` mean, frontier family |
+| `eq:_cons` | `eq:Intercept` | `sp.sureg`, `sp.three_sls`, `sp.suest`, `sp.sqreg(reps=)` |
+| `select:const` | `select:Intercept` | `sp.heckman(method="ml")`, `sp.heckprobit` |
+| `inflate_const`, `inflate_z` | `inflate:Intercept`, `inflate:z` | `sp.zip_model`, `sp.zinb` |
+| `hurdle_const`, `count_x` | `hurdle:Intercept`, `count:x` | `sp.hurdle` |
+| `eq1._cons`, `eq1.x` | `eq1:Intercept`, `eq1:x` | `sp.biprobit` |
+
+`sp.mlogit` (`[1]_cons`), `sp.var` and the multilevel family keep `_cons`.
+To read Stata names from any result, map them yourself, e.g.
+`r.params.rename(lambda n: n.replace("Intercept", "_cons"))`.
+
+**Survey row counts.** Survey results gain `nobs_design`, Stata's
+`e(N)`; `nobs` is unchanged (Stata `e(N_sub)` under `subpop=`).
+
+**`sp.winsor(method="r")` is deprecated** and goes in 1.51. Replace it
+with `method="sas"` (the same as the default `"stata"`). The cut-offs
+change only at percentiles where R's floating-point arithmetic misses a
+whole `n p / 100`: 13 of 12,257 points on `n = 2..120`, none at 1, 2.5,
+5, 10, 90, 95, 97.5 or 99. With 100 values, `cuts=(7, 93)` gives a lower
+cut-off of 8 under `"r"` and 7.5 under `"sas"`.
+
+---
+
+## 1.48.0 → 1.49.0: ⚠️ `sp.glm` null model without a constant
+
+| Call | Before | Now | Old number back |
+| --- | --- | --- | --- |
+| `sp.glm(...)` with no constant: null deviance, null log-likelihood, pseudo R-squared | null model `mean(y)` | R's null model `linkinv(offset)` (`linkinv(0)` with no offset); NaN with a warning where that is outside the link's range | refit with a constant (`y ~ 1`) and read its deviance |
+| `sp.nbreg`, `sp.zinb`, `sp.hurdle(count_model='negbin')`: log-likelihood near the Poisson boundary | `lgamma(y + 1/alpha) - lgamma(1/alpha)` taken directly, which loses about `eps / alpha` per observation (1e-5 over a thousand rows at alpha 1e-7) | the same quantity by Stirling's formula, accurate to 1e-13; fits away from the boundary move in the last bits only | none: the old value was the rounding error |
+
+`sp.pscore(common_support=True)` now prints the smallest treated score as
+the first block's lower bound when balance holds (display only), and
+`sp.margins(predict="pu0")` is accepted after a random-effects
+`panel_probit` / `panel_logit`. Neither changes a number.
+
+---
+
+## 1.48.0 → 1.49.0: coefficient labels of the multi-equation models
+
+No estimate, standard error or p-value changes. Labels do.
+
+| Call | Before | Now |
+| --- | --- | --- |
+| outcome constant of `sp.heckman`, `sp.heckprobit` | `const` | `Intercept` |
+| selection constant of `sp.heckman(method="ml")`, `sp.heckprobit` | `select:const` | `select:Intercept` |
+| first row of `sp.heckman(...).model_info["selection_equation"]` | `const` | `Intercept` |
+| Mills-ratio coefficient of `sp.heckman` (two-step) | `lambda (IMR)` | `mills:lambda` (Stata) |
+| mean constant of `sp.betareg` | `_cons` | `Intercept` (`_cons_phi` unchanged) |
+| frontier constant of `sp.frontier`, `sp.xtfrontier` and the rest of the frontier family | `_cons` | `Intercept` (`ln_sigma_u`, `u__cons`, `p__cons` unchanged) |
+| class constants of `sp.lcsf` | `c1:_cons`, `c2:_cons` | `c1:Intercept`, `c2:Intercept` |
+| count equation of `sp.zip_model`, `sp.zinb` | `const`, `x` | `Intercept`, `x` |
+| inflation equation of `sp.zip_model`, `sp.zinb` | `inflate_const`, `inflate_z` | `inflate:Intercept`, `inflate:z` (`ln_alpha` unchanged) |
+| `sp.hurdle` | `hurdle_const`, `hurdle_z`, `count_const`, `count_x` | `hurdle:Intercept`, `hurdle:z`, `count:Intercept`, `count:x` (`ln_alpha` unchanged) |
+| `sp.biprobit` | `eq1._cons`, `eq1.x`, `eq2._cons` | `eq1:Intercept`, `eq1:x`, `eq2:Intercept` (`rho` unchanged) |
+| `sp.etregress` | `_cons`, `<treatment>:_cons` | `Intercept`, `<treatment>:Intercept` (`athrho`, `lnsigma`, `hazard:lambda` unchanged) |
+| `sp.ivprobit`, `sp.ivtobit` | `y:_cons`, `x:_cons`; two-step `_cons` | `y:Intercept`, `x:Intercept`; two-step `Intercept` (`/athrho2_1`, `/lnsigma2` unchanged) |
+
+**Old labels.** `result.params["const"]`, `["select:const"]`, `["_cons"]`,
+`["c1:_cons"]`, `["inflate_z"]`, `["count_x"]`, `["eq1.x"]` and the other
+labels in the Before column still return the coefficient through 1.49, with a
+`DeprecationWarning` naming the new label. The same holds for
+`std_errors`, `tvalues` and `pvalues`. Tables (`detail`,
+`selection_equation`), covariance matrices and derived Series carry the
+new labels only: code that reads `detail.set_index("variable").loc["const"]`
+needs `"Intercept"`, and `fit.vcov().loc["inflate_const", ...]` needs
+`"inflate:Intercept"`. In hypotheses Stata's `[select]_cons`,
+`_b[select:_cons]`, `[inflate]_cons` and `[eq1]x` keep working without a
+warning.
+
+**Not renamed.** `sp.var` and the time-series family keep `_cons`,
+because the constraint strings use Stata's `[y1]_cons`. `sp.mixed` and
+the multilevel family keep it too, because `_cons` also names the random
+intercept (`var(_cons|g)`, `icc(component="_cons")`).
+
+---
+
+## 1.47.0 → 1.48.0: ⚠️ third batch of textbook fixes (2026-12-08)
+
+These calls give different numbers, each now equal to Stata 18 or R on
+the book's example or on simulated data. The last column says how to get
+the old number back; "none" means the old number was not a maximum or
+not the stated statistic.
+
+| Call | Before | Now | Old number |
+| --- | --- | --- | --- |
+| `KMResult.quantiles()` / `median_survival` when S(t) equals 1 − p up to rounding | the next step (p15 7.645611) | that step, within sqrt(eps) (7.448728, Stata `stci`) | none |
+| `sp.rosenbaum_bounds(estimates=True)` / `sp.weighted_rank(estimates=True)` with no finite end | ends of the search bracket (−5.84, 10.68) | −inf / inf with a `UserWarning` (Stata `rbounds` −99 / 99) | none |
+| `sp.glm(offset=)` / `exposure=`: null deviance, null ll, pseudo R² | offset ignored (544.1461) | intercept plus offset (428.2547, R) | none |
+| `sp.glm(family="inverse_gaussian")`, also `sp.gee` and `sp.gam`, default link | 1/mu (x1 0.18688) | 1/mu² (x1 0.48247, Stata / R) | `link="inverse"` |
+| `sp.glm(family="negative_binomial")` estimates | alpha fixed after one pass (white −0.127089) | alpha and IRLS alternate (−0.129065, Stata) | none |
+| `sp.glm(family="negative_binomial")` default SEs | expected information (x1 0.08934) | observed information (0.08603, Stata) | `information="expected"` (R `glm.nb`) |
+| `sp.glm` Gaussian / gamma / inverse Gaussian log likelihood, AIC, BIC | −321.46696 | −321.38508 (R dispersion) | none |
+| `sp.glm` fits whose IRLS step left the valid range | clipped, often diverged (3.1e11) | step halving (61.703285, Stata) | none |
+| `sp.glm(link="power")`, p ≠ 1 | label `power` | label `power(p)` | label only |
+| `sp.poisson` / `sp.nbreg` with `offset=` / `exposure=`: `ll_null`, LR chi2, pseudo R² | offset left out of the null (−524.695) | constant plus offset (−425.523, Stata) | none |
+| `sp.nbreg` with alpha at 0 | −1840.1223 | −1840.1256, Poisson limit (Stata) | none |
+| `sp.nbreg` with extreme overdispersion | `LinAlgError` | converges, or `NumericalInstability` | none |
+| `sp.zinb` / `sp.zip_model` stuck at a local maximum | ll −2811.6132 | −2811.3288 (Stata) | none |
+| `sp.clogit` probabilities of dropped all-0 / all-1 groups | 0 | `pc1` (Stata .26389824) | none |
+| `sp.clogit(...).predict(what="mean")` | linear index | choice probability (`pc1`) | `what="xb"` |
+| `sp.power_ols`, `sp.power("ols")` | normal approximation (0.600124) | exact noncentral F (0.600239, Stata `power rsquared`) | `test="z"` |
+| `sp.rddensity` binomial table | old window rule (first window 0.430) | R 2.6 / Stata 3.0 rule (1.080) | none |
+| `sp.sumstats` analytic weights, `"p2.5"`-type percentiles | coefficient of variation | weighted percentile (Stata `_pctile [aw]`) | none |
+| `sp.psmatch2(replace=False)` | −9.914035 | −9.878382 (Stata `noreplacement`) | none |
+| `sp.psmatch2(method="llr", llr_stata_compat=True)`, empty window | NaN | 3.14665417402661 (Stata) | none |
+| `sp.match(method="nnmatch", bias_adjust=True)`, regressors collinear in an arm | minimum-norm fit (0.292422) | collinear column dropped (.287278132156174, Stata) | none |
+| `sp.lmtp` with a classifier `outcome_learner` | class labels as probabilities (1.0 / 0.0) | positive-class probability (0.6172600 / 0.8258649) | none |
+| `sp.arima` fixed-order mixed ARMA (`statespace`) | lower maximum (HSI 593.352115) | ridge starts (593.902680, Stata) | none |
+| `sp.vec` SEs, vcov, p-values, `beta_se`, `alpha_se` when floor((K + nz1 − r)·r / K) ≠ r | old divisor (.013465) | T − floor(n_params / K) (.0135964110533, Stata) | none |
+| `sp.statespace` with small-scale parameters | NaN SEs, `converged=False` | Stata `sspace` SEs to 7.4e-4, converged | none |
+| `sp.mswitch` transition row with its reference probability at 0 | SE 0 | positive SE (SP500 0.017392) | none |
+| `sp.hetregress` / `sp.hetprobit` with `0 +` / `- 1` | constant added (γ 0.883872) | no constant (0.8837221, Stata `noconstant`) | drop `0 +` |
+| `sp.nls` on a flat ridge | 50-step finish (SSR 589.3817) | up to 500 steps (588.46878) | none |
+| `sp.nls` with float32 / float16 columns (callable model) | float32 arithmetic (AGE 3.6144) | float64 (3.6260, Stata) | none |
+| `sp.frontier` / `sp.xtfrontier` SEs | fixed-step Hessian (railroad _cons .551572) | Richardson Hessian (.483058, Stata) | none |
+| `sp.frontier` with collinear regressors | kept (_cons −0.2477) | dropped (−6.2514, Stata) | none |
+| `sp.panel(method="re")`, zero-mean deviation columns | wrong rank (M2 SE .0051316) | .0050642 (Stata) | none |
+| two-level `sp.mixed` with a variance at 0 | variance ≈ 1e-9, LR chi2 noise | 0, chi2 0 and p 1, no SE (Stata) | none |
+| spatial model diagnostics (`Log-Likelihood`, `sigma2`, SDM effects) | rounded to 4–6 decimals | full precision | round yourself |
+| `sp.bma(method="gprior")` intercept / `always=` posterior sd | no g / (1 + g) factor (0.033854) | 0.033842 (Stata `bmaregress`) | none |
+| `sp.bma(always=)` out of formula order | posterior means swapped | matched by name | none |
+| `sp.nbreg` diagnostics `LR test vs Poisson (chi2)` | Poisson ll at the NB means (25.0449) | Poisson fit (24.697284901, Stata) | none |
+
+**Deprecated diagnostics keys.** `sp.ologit`, `sp.oprobit`, `sp.mlogit`
+and `sp.clogit` now use `sp.logit`'s names: `diagnostics["Pseudo
+R-squared"]` (was `"McFadden_pseudo_R2"`) and `diagnostics["Log-Lik.
+(null)"]` (was `"Log-Likelihood_0"`). Reading an old key with `[]` or
+`.get()` still returns the value with a `DeprecationWarning`. The old keys
+are not in iteration and `"McFadden_pseudo_R2" in diagnostics` is
+`False`, so code that tests for them should switch now. They will be
+removed after at least one minor version. `model_info` also gains `ll`,
+`ll_null`, `lr_chi2`, `lr_df` and `lr_pvalue`.
+
+**Errors that changed type.** `sp.svydesign` with non-finite weights
+raises `MethodIncompatibility` (still a `ValueError`). `sp.nls` with a
+non-finite Jacobian and `sp.nbreg` that still diverges raise
+`NumericalInstability` instead of `LinAlgError`. `sp.moran_residuals` in
+the degenerate case raises `NumericalInstability` where it returned
+`(I, nan)`. `sp.glm` with no valid step halving raises
+`ConvergenceFailure`. `inefficiency()` after `sp.frontier` with an
+unknown method raises `MethodIncompatibility`. `sp.estat(r,
+"endogenous")` after `sp.xtivreg` re / be / fd raises
+`MethodIncompatibility`.
+
+**Calls that used to raise.** `sp.front_door` with a continuous
+treatment fits the linear two-stage model; tests that used it as invalid
+input should use a mediator that is exactly linear in the treatment,
+which raises `IdentificationFailure`. `sp.ivreg` / `sp.iv` accept
+`weights_as="frequency"`. `sp.oprobit("y ~ 1")`, `sp.ologit("y ~ 1")`,
+two-alternative `sp.mprobit`, `sp.survreg` with `Surv(start, stop,
+event)` and `sp.ssc(...)` without pyfixest now run. `sp.unitroot(test=
+"ers")` is a real test; code that used it as an unknown name should use
+another one.
+
+**Smaller changes.** `sp.nls` sets `converged=False` with a warning when
+the relative offset at the estimate exceeds 1e-5. `sp.psmatch2(replace=
+False)` with a bootstrap SE raises. `assign()` after `sp.pscore` writes
+the block as `Int64`. `sp.mlogit(base=k)` warns when k is also an
+outcome value at another position; pass `base_value=k` to mean the
+value. `report()` after a nonlinear fit with few clusters gives
+bootstrap p-values and status `caution`.
+
+**Unchanged on purpose.** `sp.rosenbaum_bounds(exact=False)`,
+`sp.weighted_rank(exact=False)` (R `senU` is exact for n ≤ 50),
+`sp.rosenbaum_stratified(align="mean")` (R `hodgeslehmann` uses the
+median), `sp.sdem` / `sp.sac` / `sp.gns` `vce="oim"` (while `sp.sar`,
+`sp.sem` and `sp.sdm` use `"eim"`), `sp.moran_residuals`' two-sided
+default (R `lm.morantest` is one-sided), `sp.factor(order="r")`,
+`efficiency("bc")` after `sp.frontier`, `sp.panel(random_method="swar")`,
+the `method="be"` `nobs` of `sp.panel` (groups), `sp.nls`' start of 1 and
+the `const` / `inflate_const` names of `sp.zip_model`, `sp.zinb` and
+`sp.hurdle` keep their defaults; each has an option for the other
+convention where one exists. `sp.arima` records a higher maximum with an
+MA root on the unit circle in `model_info["boundary_maximum"]` but does
+not adopt it (R's answer), so npext stays at −47.163492 where Stata gives
+−44.032579.
+
+## 1.47.0 → 1.48.0: ⚠️ round two of the second batch of textbook fixes (2026-12)
+
+These calls give different numbers. The last column says how to get the
+old number back; "none" means the old number was not the stated
+statistic.
+
+| Call | Before | Now | Old number |
+| --- | --- | --- | --- |
+| `sp.test` / `sp.lincom` after `sp.sureg` or `sp.three_sls`, `small=False` | F(q, Mn − Σk) and t (p 0.004789 on the test example) | chi2 and z, Stata `test` after `sureg` / `reg3` (p 0.004411) | `small=True` gives F and t, as Stata `sureg, small` |
+| `sp.weightit(method="energy")` with a text or categorical covariate | base level left out; weights changed with the base level | every level coded (R WeightIt) | none |
+| `sp.rdwinselect`, symmetric sequence with exactly `wobs` observations left on a side | one window more than Stata | stops, as rdlocrand 3.0 | none |
+| `sp.shrinkage(method="lasso")` CV table | unscreened coordinate descent | strong-rule screening; errors move by ≤ 8.7e-9 relative, same penalty and fit | not needed |
+
+**Inference after `sp.sureg` and `sp.three_sls`.** Without `small=True`
+the fit no longer carries residual degrees of freedom, so `sp.test`
+reports chi2 and `sp.lincom` reports z, as Stata does after `sureg` and
+`reg3` without `small`. The coefficient table already used the normal.
+Code that wants the F test passes `small=True` (Stata `sureg ..., small`).
+
+**`row["se"]` of `sp.rdmc` / `sp.rdms`.** In a cutoff row with
+`inference="robust"`, `estimate` is the conventional estimate and `se`
+the robust bias-corrected SE, so `estimate / se` is not a z statistic.
+Reading `row["se"]` or `row.get("se")` now raises `DeprecationWarning`;
+the value is unchanged. Read `row["se_robust"]` (with
+`row["estimate_robust"]`), or `row["se_conventional"]` (with
+`row["estimate"]`; new on `sp.rdms` rows). After at least one minor
+version, `se` will become the conventional SE that goes with `estimate`.
+
+**`sp.arima(method="css")` runs CSS.** It raised `MethodIncompatibility`
+and now estimates by conditional sum of squares, R `arima(method="CSS")`.
+`method="condition"` (alias `"conditional"`) is Stata's `arima,
+condition`. Code that relied on the refusal to fall back to exact ML
+should drop `method=` or pass `method="statespace"`. `method="css_ml"`
+is unchanged.
+
+**Calls that used to raise.** `sp.avg_predictions`, `sp.predictions`,
+`sp.comparisons` and `sp.avg_comparisons` after `sp.ologit`, `sp.mlogit`,
+`sp.tobit` and the count models now return the predictions of
+`sp.margins`' engine (`type="pr(0)"` names one); `wts=`, `df=`,
+`vcov=False`, `variables=` for predictions and a `comparison` other than
+`"difference"` raise there. `sp.garch(model="tgarch")` and
+`sp.garch(in_mean=..., presample="rugarch")` fit; tests that used them as
+invalid input should use another value. `sp.survreg(metric=)` defaults
+to `None`, which is `"aft"` for the existing distributions.
+
+**Term order in `sp.regress`.** `sp.regress` (and the exogenous block of
+`sp.ivreg`) order formula terms by patsy's rule: terms made only of
+categorical factors, such as `C(weekday)` dummies, come right after
+`Intercept`, before numeric terms, wherever they appear in the formula.
+`sales ~ price + temp + C(weekday) + cost` gives `Intercept,
+C(weekday)[T.2], C(weekday)[T.3], price, temp, cost`, while Stata
+`regress sales price temp i.weekday cost` and `sp.feols` keep the written
+order. Compare coefficients by name, not position.
+
+**Conventions, not changes.** These new functions differ from a
+reference by design, each documented in its docstring.
+`sp.keenan_test` keeps an intercept (`constant=False` gives R
+`TSA::Keenan.test`). `sp.phillips_ouliaris` computes Pz from detrended
+series; urca uses the series as given, so for `trend="c"` or `"ct"` the
+two agree only on demeaned input. Weibull shared-frailty SEs of
+`sp.survreg(shared=)` follow the exact observed information (Stata `ml
+d0`, R `parfm`), about 1.4% above `streg`'s.
+
+## 1.47.0 → 1.48.0: ⚠️ second batch of textbook fixes (2026-12)
+
+These calls give different numbers, each now equal to Stata 18 or R on
+the book's example. Where an option brings the old number back, it is in
+the last column; "none" means the old number was not a maximum or not
+the stated statistic.
+
+| Call | Before | Now | Old number |
+| --- | --- | --- | --- |
+| `sp.regress` with several continuous columns jointly collinear | a non-least-squares fit (B-spline example: ±3.6e14, no warning) | dependent columns dropped in formula order, Stata's rank and R² | none |
+| `sp.margins` with `I(c == 3)` / `C(np.round(x))` terms | `c` read as a factor, its row missing from the default table | `c` continuous (Stata `margins, dydx()`) | none |
+| `predict(newdata)` after `poly` / `ns` / `bs` / `center` ... once the fit's frame is gone | silently wrong | `MethodIncompatibility` | keep the fit data alive |
+| `sp.margins` SEs after ordered, multinomial, tobit, intreg, heckman, ivprobit fits with large regressors | delta-method step in the regressor's units | step scaled by the regressor's largest absolute value | none |
+| `sp.comparisons` / `avg_comparisons` / `slopes` with one treatment arm in `newdata` | a 0/1 variable moved by +1 | moved from 0 to 1 | none |
+| `sp.margins` after `sp.intreg` | rows open at both ends in the average | left out | none |
+| `sp.clogit` with several positives in a group | wrong likelihood; `data_info["n_obs"]` counted all rows | exact conditional likelihood; rows used | none |
+| `OrderedResult.brant_test()` | not Brant's test; numbers after `sp.oprobit` | spost13 `brant`; `{}` after `sp.oprobit` | none |
+| `sp.mprobit`, independent errors, five or more alternatives | Halton simulation | Gauss-Hermite quadrature | none |
+| `converged` of `sp.logit` / `probit` / `cloglog` under separation | `True` | `False`, verdict in `model_info["separation"]` | estimates unchanged |
+| `converged` of `sp.zip_model` / `zinb` / `hurdle` | judged at the starting fit | judged at the reported optimum | estimates unchanged |
+| `sp.sureg(...).breusch_pagan` | SUR residuals | residuals behind the weighting matrix (`sureg, corr`) | none |
+| `SURResult.summary()` p-values | t(n) | normal; t(df_r) with `small=True` | `.pvalues` was already normal |
+| `sp.iv` with `C(t) - 1` | one level dropped | all levels | none |
+| `sp.iv` first-stage F of an exact fit | about 1e33 | `inf`, with a warning | none |
+| `sp.rlasso`, lassopack iteration | no zero tolerance | `tolzero` 1e-4 on standardised coefficients | `control={"tolzero": None}` |
+| `sp.rlasso_iv` with no instrument selected | a number; `n_selected_Z` counted controls | NaN with a warning; instruments only (controls in `n_selected_X_first_stage`) | none |
+| `sp.xtabond(method="system", time_dummies=True)` | first level-period dummy dropped (`xtdpdsys`) | kept (`xtabond2`) | `time_dummy_rule="xtdpd"` |
+| `sp.mixed` fits that stopped short | e.g. `asian` ll −241.017975 | −241.016537 (Stata) | none |
+| three-level `sp.mixed` | no Newton finish | Newton finish, variance-component SEs | none |
+| `MixedResult.to_econometric_results()` | t(n − p) inference | z | none |
+| `sp.svyglm` binomial / Poisson with large weights | could diverge to 1e10 | converges, or `ConvergenceFailure` | none |
+| `sp.garch` OIM SEs on small-scale data | wrong, changed with the units of `y` | `arch, vce(oim)` | none |
+| `sp.garch` at the stationarity boundary | penalty wall, SEs of 1e-12 | constrained maximum with a `RuntimeWarning` | none |
+| `sp.garch` on CSCO-like series | a local maximum | Stata's maximum | none |
+| `sp.arima` mixed ARMA with p, q ≥ 1, p + q ≥ 3 | could miss the ARMA(p−1, q−1) maximum | starts from it too | none |
+| `sp.arima` with a regressor whose RMS is outside [0.1, 10] | stopped short | regressor rescaled for the search | `method="innovations_mle"` path unchanged |
+| `sp.var(exog=)`, `sp.varsoc(exog=)` with a missing exog value in the first rows | one usable row dropped | kept (Stata `e(N)`) | drop those rows yourself |
+| `sp.synth(v_method="regression")`, rank-deficient predictors | least squares | Stata's sweep rule | none |
+| `fect(cv=True, seed=s)` without `random_state` | random folds on every run | folds seeded by `seed` | none |
+| `sp.match(method="nnmatch", exact=..., vce="robust")` where Stata refuses | an SE | `DataInsufficient` listing the rows | `vce="iid"`, or drop the rows in `.unmatched` |
+| `sp.shrinkage(method="lasso")` CV table | search tolerance 1e-4 | `cv_tol=1e-6` | `cv_tol=1e-4` restores the tolerance |
+| `sp.pca` eigenvalues beyond the rank | rounding noise of about 1e-16 | exactly 0 | none |
+| `sp.lpoly` / `sp.kdensity`, `kernel="uniform"` | weight at distance exactly h | weight 0 (`\|u\| < 1`, Stata) | none |
+| `sp.sar` / `sp.sem` / `sp.sdm`, asymmetric `W`, n ≤ 5000 | real parts of the eigenvalues | complex eigenvalues | none |
+| `sp.sar` / `sp.sem` / `sp.sdm`, n > 5000 | stochastic log-determinant; `eim` SEs without cross terms | exact sparse LU, full information matrix | none |
+| `sp.getis_ord_g` variance, z, p | from the permutations (seed-dependent, NaN with `permutations=0`) | analytic (spdep) | `extras["VG_sim"]`, `["z_sim"]`, `["p_z_sim"]` |
+
+**Shapes and types.** Group keys keep their type: the column keys of
+`sp.sumstats(output="numeric")`, the index of `sp.ttest(...).groups` and
+the `by=` keys of `sp.sdtest` / `sp.prtest` are `0` / `1`, not `"0"` /
+`"1"`. Code that read `res.groups.loc["1"]` should read
+`res.groups.loc[1]`. One-way `sp.tab(output="dataframe")` returns Percent
+and Cum. as numbers and drops the Total row unless `margins=True`.
+`sp.zip_model`, `sp.zinb` and `sp.hurdle` return `TwoPartCountResults`.
+`sp.clogit`'s `nobs` is now set. `sp.icc` on a three-level fit defaults
+to the outer level.
+
+**Errors.** `sp.mlogit`, `sp.ologit` and `sp.oprobit` fit a two-category
+outcome and raise `DataInsufficient` ("at least two") only on one
+category; code that matched "J >= 3" should match the new text.
+`sp.varsoc(maxlag=)` that is not a positive integer raises
+`MethodIncompatibility` (was `DataInsufficient`). `sp.pwcorr` with an
+unknown `output=` raises. Reading an uncalled result method as data
+(`df["e"] = fit.residuals`) raises `TypeError`; call it.
+
+**Unchanged on purpose.** `sp.match(ratio_order="unit")`,
+`sp.power_two_proportions(rounding="total")`, `sp.swilk(ties="order")`,
+`sp.qte(trim_method="clip")`, `sp.gee(ssc="r")`,
+`sp.callaway_santanna(weights_period="constant")`, `sp.factor(n_starts=1)`
+and the `method="be"` `nobs` of `sp.panel` (groups) keep their defaults;
+each has a new option for the Stata or R convention.
+
+## 1.47.0 → 1.48.0: ⚠️ `sp.panel_fgls` names, random-effects quadrature, `sp.sar_gmm`, `ph_test`
+
+Four estimators were checked against Stata on the examples of
+*Microeconometrics Using Stata* and now reproduce it. Each of them
+changes numbers for some calls.
+
+| Call | Before | Now |
+| --- | --- | --- |
+| `sp.panel_fgls(corr="ar1")` | one AR(1) coefficient per panel | one coefficient common to all panels (`xtgls, corr(ar1)`) |
+| `sp.panel_fgls(corr="psar1")` | a common coefficient | one per panel (`xtgls, corr(psar1)`) |
+| `sp.panel_fgls(panels="correlated")` | accepted, fitted as heteroskedastic | cross-panel covariances estimated (`xtgls, panels(correlated)`); needs a balanced panel |
+| `sp.panel_logit(method="re")`, `sp.panel_probit(method="re")` | Gauss-Hermite quadrature | mean-variance adaptive quadrature (`xtlogit` / `xtprobit` default) |
+| `sp.sar_gmm` on a `W` that is not row-standardised | lagged constant left out of the instruments | included (`spregress, gs2sls`) |
+| `sp.cox(..., robust / cluster).ph_test()` | model-based variance | the variance of the fit (`estat phtest`) |
+
+To keep earlier numbers: swap `"ar1"` and `"psar1"` in `sp.panel_fgls`
+calls, and pass `intmethod="ghermite"` to the random-effects logit and
+probit. The default `panels="heteroskedastic"` of `sp.panel_fgls` is
+unchanged (Stata's own default is `panels(iid)`, which is
+`panels="homoskedastic"`). `sp.sar_gmm` on a row-standardised matrix and
+`ph_test()` after a fit with the default variance are unchanged.
+
+`sp.truncreg`, `sp.tobit`, `sp.intreg`, `sp.xttobit` and `sp.xtintreg`
+are fitted on a standardised scale. Fits that had converged are unchanged
+up to optimiser tolerance; fits on outcomes in large units, which had
+stopped short of the maximum, now return the maximum-likelihood
+estimates. Standard errors of the likelihood estimators that use the
+shared numerical Hessian move in the fourth to sixth digit when
+regressors are badly scaled (raw `age` with `age**2`). There is no switch
+for the old numbers: they depended on the units of the data.
+
+`sp.nls`, `sp.gmm`, `sp.mixed` and `sp.fmm` reach the optimum more
+precisely on badly conditioned problems (see the CHANGELOG for the size
+of each move). The one change of shape: `sp.mixed` returns an empty
+`variance_components_se` when the estimated random-effects covariance is
+singular.
+
+`weights_as="frequency"` with whole-number weights now means Stata's
+`[fweight=]` throughout `sp.logit`, `sp.probit`, `sp.cloglog`, `sp.glm`,
+`sp.poisson` and `sp.nbreg`: robust standard errors equal those of the row-expanded
+data and `nobs` is the sum of the weights (the row count moved to
+`model_info["n_rows"]`). Code that read `nobs` as the number of rows of
+a frequency table should read `n_rows`.
+
+`sp.panel(method="fd")` no longer differences across a period that was
+dropped for missing values, so N and the estimates change on such data.
+`sp.hausman(..., constant=True)` now includes the constant for
+`sp.panel` fixed-effects fits (one more degree of freedom) and raises
+when it cannot. In `sp.match` results the `_n1 ... _nK` columns of
+`matched_data` are sorted by distance and can be more than `n_matches`
+when there are ties; code that took `_n1` as "the first listed" now gets
+the nearest match.
+
+`sp.rdwinselect` on a score with tied values now enlarges the window by
+whole runs of ties, so the window sequence changes on such data.
+`sp.rdrandinf(fuzzy=, vce=...)` now applies the `vce=` it is given to the
+TSLS statistic (it was always HC1; leave `vce=` out for the previous
+number).
+
+`sp.sumstats(by=)` labels the two columns `Control` / `Treated` only when
+the grouping variable is named like a treatment (`treat`, `treated`,
+`treatment`, `d`, `trt`). Any other 0/1 variable is labelled `0` / `1`.
+
+## 1.47.0 → 1.48.0: ⚠️ Kaplan-Meier `group` column holds the data's values
+
+`sp.kaplan_meier(..., group="arm")` labelled the groups with strings, so
+`table[table.group == 0]` selected no rows when `arm` was numeric.
+
+| Read | Before | Now |
+| --- | --- | --- |
+| `km.survival_table["group"]`, `km.quantiles(...)["group"]` | `"0.0"`, `"1.0"` (text) | `0.0`, `1.0` (the values in the data, their dtype) |
+| `km.median_survival` | `dict` keyed by the text label | the same dict; `km.median_survival[1]` and `["1.0"]` both work |
+
+Code that filtered with the text label (`table[table.group == "1.0"]`,
+`.query("group == '0'")`) now selects no rows: compare with the value, or
+with `table.group.astype(str)`. Estimates are unchanged.
+
+## 1.47.0 → 1.48.0: ⚠️ a `| ...` block the estimator cannot absorb now raises
+
+**Check any result from these calls made with an earlier release.** No
+estimate changes for a formula without a bar.
+
+| Call | Before | Now |
+| --- | --- | --- |
+| `sp.iv` (every `method=`), `sp.ivreg`, `sp.iv_compare` with `y ~ (d ~ z) + x \| g` | fitted without `g`, no warning | `MethodIncompatibility`; use `sp.iv(..., absorb=["g"])` or `sp.feols("y ~ x \| g \| d ~ z")` |
+| `sp.poisson("y ~ x \| g")` | fitted without `g` | raises; use `sp.fepois` / `sp.ppmlhdfe` |
+| `sp.mlogit`, `sp.ologit`, `sp.oprobit`, `sp.clogit` with `\| g` | fitted without `g` | raises |
+| `sp.zip_model`, `sp.zinb` with `y ~ x \| z` | fitted without `z`, also when `z` was meant as the inflation regressors | raises; pass `inflate=[...]` |
+| `sp.hurdle` with `y ~ x \| z` | fitted without `z` | `z` are the regressors of the zero hurdle (R `pscl::hurdle`); same as `zero=[...]` |
+| `sp.regress`, `sp.logit`, `sp.glm` and other formula estimators, when the columns next to `\|` are integers or booleans | one term `d \| g`, their bitwise OR | raises |
+
+A column that is a logical OR on purpose is written `I(a | b)`. R's two-part
+IV formula `y ~ regressors | instruments` in `sp.iv` / `sp.ivreg` is
+unchanged, as are `sp.feols`, `sp.fepois`, `sp.feglm`, `sp.ppmlhdfe`,
+`sp.hdfe_ols`, `sp.nbreg` and `sp.xtnbreg`.
+
+## 1.47.0 → 1.48.0: coefficient labels (`Intercept`, IV order, panel names), ⚠️ t statistics after replaced variances
+
+No estimate, standard error or p-value changes by name. Labels and the
+order of IV coefficients do.
+
+| Call | Before | Now |
+| --- | --- | --- |
+| constant of `sp.poisson`, `sp.nbreg`, `sp.ppmlhdfe`, `sp.xtnbreg`, `sp.truncreg`, `sp.fracreg`, `sp.liml`, `sp.jive`, `sp.xtregar`, `sp.xtivreg`, `sp.xttobit`, `sp.xtintreg` | `_cons` | `Intercept` |
+| constant of `sp.qreg`, `sp.tobit`, `sp.intreg`, `sp.ivqreg`, `sp.panel` | `const` | `Intercept` |
+| each equation's constant in `sp.sureg`, `sp.three_sls`, `sp.suest`, `sp.sqreg(reps=)` | `eq:_cons` | `eq:Intercept` |
+| `sp.panel` terms from `C(g)` / `I(x**2)` | `g[2]`, `I[x ** 2]` | `C(g)[T.2]`, `I(x ** 2)` (as `sp.regress` / `sp.feols`) |
+| order of IV coefficients (`sp.iv`, `sp.ivreg`, `sp.liml`, `sp.jive`, `sp.ivqreg`, `sp.feols` IV) | Intercept, exogenous, endogenous | Intercept, endogenous, exogenous (R `fixest`) |
+| `sp.regtable` of models with `Intercept` and `_cons` / `const` | one row per spelling | one `Intercept` row |
+| `tvalues` after `vce="cr2"` / `"cr3"` / `"jackknife"` / `"conley"` / two-way clustering | the starting fit's t | `params / std_errors` |
+| `sp.proximal_regression(...).propensity_coefs` | intercept halved, slopes one name off, last covariate missing | the logit's intercept and slopes by name; the ATE moves by about 3e-6 relative |
+
+**Old labels.** `result.params["_cons"]`, `["const"]`, `["year[82]"]`,
+`["I[exper ** 2]"]` and `["eq:_cons"]` (`sp.sureg`, `sp.three_sls`,
+`sp.suest`, `sp.sqreg(reps=)`) still
+return the coefficient through 1.49, with a
+`DeprecationWarning` that names the new label. The same holds for
+`std_errors`, `tvalues` and `pvalues`, by `[]`, `.loc`, `.get` and `in`.
+Covariance matrices (`vcov()`), `conf_int()`, `tidy()` and derived Series
+(`result.params + 0`, `.copy()`) carry the new labels only. Replace the old
+labels before 1.54.
+
+**IV order.** Read IV coefficients by name (`result.params["educ"]`), not
+by position. `data_info["iv"]` (the stored structural design) keeps the
+estimation layout `[exog | endog]` with its own `var_names`.
+
+**Not renamed yet.** `sp.var` and the other multi-equation models
+(`sp.zip`, `sp.zinb`, `sp.hurdle`, `sp.heckman`, `sp.heckprobit`,
+`sp.biprobit`, `sp.ivprobit`, `sp.ivtobit`, `sp.betareg`), the frontier
+family and the fixed part of `sp.mixed` keep `_cons` / `const` for now;
+`sp.regtable` already shows their constant on the `Intercept` row.
+
+**⚠️ t statistics.** After a variance that replaces the fitted one (CR2,
+CR3, jackknife, Conley, two-way clustering in `sp.regress`, `sp.ivreg`,
+`sp.feols`, `sp.feglm`, `sp.ppmlhdfe`), `tvalues` used to be the starting
+fit's while `std_errors`, `pvalues` and the intervals were the new ones.
+Tables that print t statistics change; standard errors and p-values do not.
+
+---
+
+## 1.46.7 → 1.47.0: ⚠️ collinear IV columns, date regressors, Heckman N, zero weights
+
+| Call | Before | Now |
+| --- | --- | --- |
+| `sp.jive` / `sp.liml` with a dummy set summing to the constant (or collinear instruments) | the inverse of a singular matrix, no warning | the later collinear column is omitted with a note (`model_info["omitted"]`) |
+| A `datetime64` column as a regressor in any formula | one dummy per date (patsy), nanoseconds (`poisson`, `qreg`) or a numpy error | `MethodIncompatibility`; convert to a day count, or write `C(date)` for date dummies |
+| `sp.heckman(..., method="twostep").n_obs` | selected rows | the full sample, as `method="mle"`; `model_info["n_selected"]` has the selected rows |
+| Zero weights in `sp.regress` and the other regression commands | refused | the rows leave the sample with a note |
+| `sp.estat(r, test, version=...)` for a test without that option | ignored | refused |
+
+The coefficients of full-rank IV designs, of formulas without date columns
+and of positive-weight fits do not change. Code that filtered zero weights
+by hand gives the same numbers. Code that read the two-step `n_obs` as the
+selected count should read `model_info["n_selected"]`.
+
 ## 1.46.5 → 1.46.6: ⚠️ `sp.abnormal_returns` counts market trading days
 
 Relative days in `sp.abnormal_returns` now count the days the market was

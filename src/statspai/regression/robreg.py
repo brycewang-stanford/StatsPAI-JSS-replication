@@ -435,11 +435,14 @@ def robreg(
     formula : str
         Regression formula, e.g. ``"y ~ x1 + x2"``.
     data : pd.DataFrame
-    method : {'mm', 'm', 's'}, default 'mm'
+    method : {'mm', 'm', 's', 'rreg', 'lts'}, default 'mm'
         ``'mm'``: S estimate for the scale and start, then a bisquare M
         step at that scale (R ``lmrob``, Stata ``robreg mm``). ``'m'``:
         Huber or bisquare M estimate (R ``MASS::rlm``, Stata ``robreg m``).
-        ``'s'``: the S estimate alone.
+        ``'s'``: the S estimate alone. ``'rreg'``: Stata's ``rreg``
+        (:func:`statspai.rreg`), which takes none of the M / S / MM options.
+        ``'lts'``: least trimmed squares with reweighting
+        (:func:`statspai.ltsreg`) at the given ``breakdown``.
     psi : {'huber', 'bisquare'}, optional
         The M step's rho function. ``method='m'`` defaults to ``'huber'``;
         MM and S use the bisquare, which is what makes them resistant to
@@ -541,9 +544,67 @@ def robreg(
     leone2019influential
     """
     method_key = str(method).lower()
+    if method_key == "rreg":
+        # Stata's rreg (Cook's D screen, Huber, then biweight) has its own
+        # options; none of the M / S / MM ones carries over.
+        changed = [
+            name
+            for name, value, default in (
+                ("psi", psi, None),
+                ("efficiency", efficiency, None),
+                ("tuning", tuning, None),
+                ("init", init, "ls"),
+                ("scale", scale, "mad"),
+                ("vce", vce, "robust"),
+                ("small", small, True),
+                ("breakdown", breakdown, 0.5),
+                ("tuning_s", tuning_s, None),
+                ("n_resample", n_resample, 500),
+                ("n_keep", n_keep, 25),
+                ("random_state", random_state, 0),
+                ("maxiter", maxiter, 500),
+                ("tol", tol, 1e-10),
+            )
+            if value != default
+        ]
+        if changed:
+            raise MethodIncompatibility(
+                f"robreg(method='rreg'): {changed} apply to the M / S / MM "
+                "estimators, not to Stata's rreg.",
+                recovery_hint="Call sp.rreg(data, formula=...) for rreg's own "
+                "tol= / biweight_c= options.",
+            )
+        from .robust_reg import rreg
+
+        return rreg(data=data, formula=formula, alpha=alpha)
+    if method_key == "lts":
+        from .lts import ltsreg
+
+        other = [psi, efficiency, tuning, tuning_s, None if vce == "robust" else vce]
+        if any(v is not None for v in other) or init != "ls" or scale != "mad":
+            raise MethodIncompatibility(
+                "robreg(method='lts'): psi=, efficiency=, tuning=, tuning_s=, "
+                "init=, scale= and vce= belong to the M / S / MM estimators.",
+                recovery_hint="Call sp.ltsreg(formula, data, ...) for the options "
+                "of least trimmed squares.",
+            )
+        if not 0.0 < breakdown <= 0.5:
+            raise MethodIncompatibility(
+                f"robreg: breakdown must lie in (0, 0.5], got {breakdown!r}.",
+                recovery_hint="0.5 resists the most contamination.",
+            )
+        return ltsreg(
+            formula,
+            data,
+            coverage=1.0 - breakdown,
+            n_resample=n_resample,
+            seed=random_state,
+            alpha=alpha,
+        )
     if method_key not in ("m", "s", "mm"):
         raise MethodIncompatibility(
-            f"robreg: method must be 'm', 's' or 'mm', got {method!r}."
+            f"robreg: method must be 'm', 's', 'mm', 'lts' or 'rreg', got {method!r}.",
+            recovery_hint="'mm' is the general recommendation.",
         )
     vce_key = str(vce).lower()
     if vce_key not in ("robust", "huber", "avar1"):

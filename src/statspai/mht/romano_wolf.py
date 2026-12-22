@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass
-from typing import Any, List, Optional, Sequence, Union
+from typing import Any, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -359,16 +359,25 @@ def _resample_indices(
     n: int,
     cluster_ids: Optional[np.ndarray],
     rng: np.random.Generator,
-) -> np.ndarray:
-    """Return row indices for one bootstrap draw (with replacement)."""
+) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+    """Row indices of one bootstrap draw and the cluster of each drawn row.
+
+    A cluster drawn ``k`` times enters the draw as ``k`` clusters: each
+    copy gets its own id (the position of the draw). With the original
+    labels the copies would be scored as one cluster by the draw's
+    cluster-robust variance, which understates the spread of ``t*``.
+    """
     if cluster_ids is not None:
         unique = np.unique(cluster_ids)
         chosen = rng.choice(unique, size=len(unique), replace=True)
         indices: list = []
-        for c in chosen:
-            indices.extend(np.where(cluster_ids == c)[0].tolist())
-        return np.array(indices)
-    return rng.choice(n, size=n, replace=True)
+        drawn: list = []
+        for position, c in enumerate(chosen):
+            rows = np.where(cluster_ids == c)[0]
+            indices.extend(rows.tolist())
+            drawn.extend([position] * len(rows))
+        return np.array(indices), np.array(drawn)
+    return rng.choice(n, size=n, replace=True), None
 
 
 @dataclass
@@ -661,6 +670,13 @@ def romano_wolf(
     3. Apply the stepdown algorithm on centred ``|t*|`` to compute
        adjusted p-values with enforced monotonicity.
 
+    Standard errors are heteroskedasticity-robust (HC1), or cluster-robust
+    with ``cluster``. Stata ``rwolf`` uses the classical ones unless it is
+    given ``vce(robust)`` / ``vce(cluster ...)``; with that option its
+    unadjusted p-values are the ones in ``table['p_value']``. The adjusted
+    p-value here is the share ``c / B`` of bootstrap draws, in ``rwolf``
+    ``(c + 1) / (B + 1)``.
+
     Examples
     --------
     >>> import statspai as sp
@@ -715,10 +731,18 @@ def romano_wolf(
 
     rng = np.random.default_rng(seed)
 
-    def _fit_outcome(frame: pd.DataFrame, outcome: str) -> Any:
-        sub = frame[frame[outcome].notna()]
+    def _fit_outcome(
+        frame: pd.DataFrame, outcome: str, ids: Optional[np.ndarray] = None
+    ) -> Any:
+        keep = frame[outcome].notna().to_numpy()
+        sub = frame[keep]
         y_vec, X_mat = _build_design(sub, outcome, x, controls or None)
-        cl = sub[cluster].values if cluster is not None else None
+        if cluster is None:
+            cl = None
+        elif ids is not None:
+            cl = ids[keep]  # a bootstrap draw: one id per drawn cluster
+        else:
+            cl = sub[cluster].values
         return _ols_fit(y_vec, X_mat, cl)
 
     # ── Step 1: original regressions ───────────────────────────────
@@ -744,11 +768,11 @@ def romano_wolf(
     boot_t_abs = np.full((n_boot, S), np.nan)
 
     for b in range(n_boot):
-        idx = _resample_indices(n, cluster_ids, rng)
+        idx, drawn_ids = _resample_indices(n, cluster_ids, rng)
         df_boot = df.iloc[idx].reset_index(drop=True)
         for s, outcome in enumerate(y):
             try:
-                c_b, se_b, _, _ = _fit_outcome(df_boot, outcome)
+                c_b, se_b, _, _ = _fit_outcome(df_boot, outcome, drawn_ids)
             except np.linalg.LinAlgError:
                 break
             if not (np.isfinite(se_b) and se_b > 0):

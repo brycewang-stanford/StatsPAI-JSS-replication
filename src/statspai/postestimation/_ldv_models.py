@@ -19,13 +19,7 @@ import pandas as pd
 from scipy import special, stats
 
 from ..exceptions import MethodIncompatibility
-from ._design import (
-    _FormulaDesign,
-    _simple_part,
-    _structural_formula,
-    _TermDesign,
-    model_formula,
-)
+from ._design import _simple_part, _TermDesign, equation_design, model_formula
 
 __all__ = ["ldv_model"]
 
@@ -142,9 +136,9 @@ class _LDVModel:
             if all(_simple_part(p) for t in terms for p in t.split(":")):
                 out.append(_TermDesign(terms, frame))
             elif self.formula is not None:
-                out.append(
-                    _FormulaDesign(_structural_formula(self.formula), frame, terms)
-                )
+                # poly() / center() ... keep the fit's state on
+                # counterfactual frames
+                out.append(equation_design(self.result, self.formula, terms, frame))
             else:
                 raise MethodIncompatibility(
                     f"margins: the terms {terms} of this {self.kind} fit are "
@@ -240,18 +234,11 @@ def _tobit_moments(
 ) -> np.ndarray:
     """``Pr(a < y* < b)``, ``E(y* | a < y* < b)`` or ``E(max(a, min(b, y*)))``
     for ``y* ~ N(m, s^2)`` (Stata's ``predict, pr / e / ystar``)."""
-    lo = (a - m) / s if np.isfinite(a) else np.full_like(m, -np.inf)
-    hi = (b - m) / s if np.isfinite(b) else np.full_like(m, np.inf)
-    P = special.ndtr(hi) - special.ndtr(lo)
-    phi_lo = np.where(np.isfinite(lo), stats.norm.pdf(lo), 0.0)
-    phi_hi = np.where(np.isfinite(hi), stats.norm.pdf(hi), 0.0)
-    if what == "pr":
-        return np.asarray(P)
-    if what == "e":
-        return np.asarray(m + s * (phi_lo - phi_hi) / P)
-    below = a * special.ndtr(lo) if np.isfinite(a) else 0.0
-    above = b * special.ndtr(-hi) if np.isfinite(b) else 0.0
-    return np.asarray(below + above + m * P + s * (phi_lo - phi_hi))
+    # log-scale tail probabilities and Mills ratios: the plain ndtr
+    # difference is exactly 0 once a limit is ~8 sigma past x'b
+    from ..regression.truncreg import _normal_interval_moments
+
+    return _normal_interval_moments(m, s, a, b, what)
 
 
 class _Tobit(_LDVModel):
@@ -310,7 +297,28 @@ class _IntReg(_Tobit):
         mask = super().sample_mask(frame, variables)
         bounds = (getattr(self.result, "_ml_state", None) or {}).get("bounds")
         if bounds and all(b in frame.columns for b in bounds):
-            mask &= frame[list(bounds)].notna().any(axis=1).to_numpy()
+            # sp.intreg reads a missing and an infinite bound alike as open;
+            # a row open at both ends carries no information and is not in
+            # its estimation sample
+            values = frame[list(bounds)].to_numpy(dtype=float)
+            mask &= np.isfinite(values).any(axis=1)
+        return mask
+
+
+class _TruncReg(_Tobit):
+    """``truncreg``: the tobit statistics on ``(b, ln sigma)``; bare ``e`` /
+    ``pr`` / ``ystar`` take the truncation limits, and the average runs over
+    the rows inside them (Stata's ``e(sample)``)."""
+
+    kind = "truncreg"
+
+    def sample_mask(self, frame: pd.DataFrame, variables: Sequence[str]) -> np.ndarray:
+        mask = super().sample_mask(frame, variables)
+        y = self.dependent()
+        if y is not None and y in frame.columns:
+            v = pd.to_numeric(frame[y], errors="coerce").to_numpy(dtype=float)
+            with np.errstate(invalid="ignore"):
+                mask &= (v > self.ll) & (v < self.ul)
         return mask
 
 
@@ -542,17 +550,43 @@ def _same(a: Any, b: Any) -> bool:
         return str(a) == str(b)
 
 
-def ldv_model(result: Any) -> Optional[_LDVModel]:
-    """The margins adapter for ``result``, or None when it is not an LDV fit."""
+def ldv_model(result: Any) -> Any:
+    """The margins adapter for ``result``, or None when it is not an LDV fit.
+
+    An :class:`_LDVModel`, or a ``PosteriorModel`` after a Bayesian
+    regression, whose predictions are posterior draws.
+    """
+    from ._bayes_predictions import posterior_model
+
+    posterior = posterior_model(result)
+    if posterior is not None:
+        return posterior
     state = getattr(result, "_ml_state", None)
     if isinstance(state, dict):
         return _from_state(result, state)
+    if (getattr(result, "data_info", None) or {}).get("zi_kind") is not None:
+        from ._ldv_twopart import twopart_model
+
+        return twopart_model(result)
+    from ._ldv_survreg import survreg_model
+
+    survival = survreg_model(result)
+    if survival is not None:
+        return survival
     pred = getattr(result, "predict", None)
     args = getattr(pred, "args", None)
     func = getattr(pred, "func", None)
     if args and getattr(func, "__name__", "") == "_bound_category_probabilities":
         return _from_category_model(result, args)
     mi = getattr(result, "model_info", None) or {}
+    if mi.get("het") and str(mi.get("method", "")).startswith("Interval regression"):
+        raise MethodIncompatibility(
+            "margins / predictions are not available after sp.intreg(het=): "
+            "the scale varies by observation, which the intreg predict "
+            "statistics here do not model.",
+            recovery_hint="Compute the prediction from params by hand, or "
+            "refit without het=.",
+        )
     if mi.get("model_type") == "IV probit":
         return _from_ivprobit(result, mi)
     return None
@@ -564,9 +598,9 @@ def _from_state(result: Any, st: Dict[str, Any]) -> _LDVModel:
     V = np.asarray(st["vcov"], dtype=float)
     formula = st.get("formula")
     nobs = st.get("nobs")
-    if model in ("tobit", "intreg"):
+    if model in ("tobit", "intreg", "truncreg"):
         k = len(st["terms"])
-        cls = _Tobit if model == "tobit" else _IntReg
+        cls = {"tobit": _Tobit, "intreg": _IntReg, "truncreg": _TruncReg}[model]
         return cls(
             result,
             st.get("ll"),

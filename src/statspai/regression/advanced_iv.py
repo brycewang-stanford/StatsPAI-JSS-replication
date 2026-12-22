@@ -31,13 +31,15 @@ High-Dimensional Metrics." *The R Journal*, 8(2), 185-199.
 
 import re
 import warnings
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
 
 from .._aliases import accepts_aliases
 from ..core._call_record import records_call
+from ..core._projection import TallGram, group_sums
+from ..core._term_names import INTERCEPT, attach_term_aliases
 from ..core._vcov_spec import markout_clusters
 from ..core.results import EconometricResults
 from ..exceptions import MethodIncompatibility
@@ -90,6 +92,71 @@ def _parse_liml_formula(
     return lhs.strip(), _terms(parts[0]), _terms(parts[1]), _terms(parts[2])
 
 
+def _omit_collinear_iv(
+    df: pd.DataFrame,
+    x_endog: List[str],
+    x_exog: List[str],
+    z: List[str],
+    who: str,
+) -> Tuple[List[str], List[str], List[Dict[str, str]]]:
+    """Omit perfectly collinear exogenous regressors and instruments.
+
+    Scans the constant, then ``x_exog``, then ``z`` in the order written,
+    and omits the later member of each dependent set, as Stata's
+    ``ivregress`` / ``jive`` do (``note: t6 omitted because of
+    collinearity``). An endogenous regressor that the exogenous columns
+    reproduce is refused, since dropping it would change the question.
+    """
+    from ..core._collinear import drop_collinear
+
+    n = len(df)
+    cols = list(x_exog) + list(z)
+
+    def _design(names: List[str]) -> np.ndarray:
+        return np.column_stack(
+            [np.ones(n)] + [df[v].to_numpy(dtype=float) for v in names]
+        )
+
+    _, kept, omitted, _ = drop_collinear(
+        _design(cols), [INTERCEPT] + cols, who, stacklevel=4
+    )
+    kept_set = set(kept)
+    x_exog = [v for v in x_exog if v in kept_set]
+    z = [v for v in z if v in kept_set]
+    if not z:
+        raise MethodIncompatibility(
+            f"{who}: every excluded instrument is collinear with the included "
+            "exogenous regressors",
+            recovery_hint="Pass instruments that vary independently of x_exog.",
+        )
+    endog_cols = x_exog + list(x_endog)
+    _, _, endog_omitted, _ = drop_collinear(
+        _design(endog_cols), [INTERCEPT] + endog_cols, who, stacklevel=4
+    )
+    if endog_omitted:
+        raise MethodIncompatibility(
+            f"{who}: endogenous regressor(s) "
+            + ", ".join(o["variable"] for o in endog_omitted)
+            + " collinear with the included exogenous regressors",
+            recovery_hint="Remove the endogenous regressor or the exogenous "
+            "regressors it duplicates.",
+        )
+    return x_exog, z, omitted
+
+
+def _liml_vcov_info(
+    robust: str, cluster: Optional[str], small: bool, n_clusters: Optional[int]
+) -> Dict[str, Any]:
+    """``model_info`` keys that name the variance ``sp.liml`` computed."""
+    if robust == "cluster":
+        return {"robust": "cluster", "cluster": cluster, "n_clusters": n_clusters}
+    if robust == "many_weak":
+        return {"robust": robust, "se_type": "many weak instruments"}
+    if robust in ("robust", "hc1"):
+        return {"robust": "hc1" if small else "hc0"}
+    return {"robust": robust}
+
+
 @records_call("liml")
 @accepts_aliases(vce="robust")
 @markout_clusters
@@ -104,6 +171,7 @@ def liml(
     cluster: Optional[str] = None,
     fuller: Optional[float] = None,
     alpha: float = 0.05,
+    small: bool = True,
 ) -> EconometricResults:
     """
     Limited Information Maximum Likelihood (LIML) estimator.
@@ -111,7 +179,8 @@ def liml(
     More robust to weak instruments than 2SLS. Fuller's modification
     provides improved finite-sample properties.
 
-    Equivalent to Stata's ``ivregress liml y (x_endog = z) x_exog``.
+    Equivalent to Stata's ``ivregress liml y (x_endog = z) x_exog, small``
+    (``small=False`` for ``ivregress liml`` without ``small``).
 
     Parameters
     ----------
@@ -140,6 +209,15 @@ def liml(
     fuller : float, optional
         Fuller's constant (typically 1 or 4). If None, pure LIML.
     alpha : float, default 0.05
+    small : bool, default True
+        Small-sample statistics, as Stata's ``ivregress liml ..., small``
+        and as ``sp.iv(method="liml")``: the classical variance divides the
+        residual sum of squares by ``N - K``, ``robust`` is HC1, a cluster
+        variance carries ``G/(G-1) * (N-1)/(N-K)``, and inference is t.
+        ``small=False`` gives ``ivregress liml``'s default large-sample
+        statistics: ``N`` divisor, HC0 for ``robust`` / ``hc1``, no cluster
+        factor, and z inference. The coefficients do not change. Not
+        defined with ``robust='many_weak'``.
 
     Returns
     -------
@@ -169,9 +247,26 @@ def liml(
     hansen2008estimation, bekker1994alternative
     """
     if formula is not None:
+        from ..core.utils import refuse_bar_block
+
+        # "y ~ x | d | z" is liml's own spelling; next to an "(d ~ z)" bracket
+        # the bar can only mean fixed effects.
+        if isinstance(formula, str) and formula.count("~") > 1:
+            refuse_bar_block(
+                formula,
+                "sp.liml",
+                "Use sp.iv(formula_without_the_bar, data=df, absorb=[...], "
+                "method='liml'), or write the effects as C(...) terms.",
+            )
         # Parse IV formula
         y, x_exog, x_endog, z = _parse_liml_formula(formula)
 
+    if not isinstance(small, (bool, np.bool_)):
+        raise MethodIncompatibility(
+            f"liml: small must be True or False, got {small!r}.",
+            recovery_hint="small=False is ivregress liml without `small`.",
+        )
+    small = bool(small)
     if x_exog is None:
         x_exog = []
     if data is None or y is None or x_endog is None or z is None:
@@ -188,6 +283,7 @@ def liml(
     refuse_label_columns(data, list(x_endog) + list(x_exog) + list(z), function="liml")
     df = data.dropna(subset=[y] + x_endog + x_exog + z)
     n = len(df)
+    x_exog, z, omitted = _omit_collinear_iv(df, x_endog, list(x_exog), list(z), "liml")
 
     Y = df[y].values.astype(float)
     X_endog = df[x_endog].values.astype(float).reshape(n, -1)
@@ -206,56 +302,29 @@ def liml(
     k = X_all.shape[1]
 
     # Projections are applied, never formed: the n x n matrices used here
-    # before made sp.liml O(n^2) in memory (10 GB at n = 20,000).
-    from .iv import _projector
+    # before made sp.liml O(n^2) in memory (10 GB at n = 20,000). On a large
+    # design one certified factor of the instruments carries all of them.
+    from .iv import _liml_kappa, _projector
 
-    proj_x = _projector(X_exog, np.linalg.inv(X_exog.T @ X_exog))
-    proj_z = _projector(Z_all, np.linalg.inv(Z_all.T @ Z_all))
+    tall = TallGram.of(Z_all)
+    if tall is None:
+        proj_z = _projector(Z_all, np.linalg.inv(Z_all.T @ Z_all))
 
-    # Compute LIML κ via the Anderson (1951) generalized symmetric
-    # eigenvalue problem:  S_exog v = κ S_full v , with
-    #   S_full = W0' M_full W0   (residuals from full model)
-    #   S_exog = W0' M_exog W0   (residuals from exog-only model)
-    # and W0 = [Y, X_endog]. Both are symmetric PSD and
-    # S_exog ≽ S_full in the Loewner order (extra residualisation
-    # shrinks SSR), so all eigenvalues κ ≥ 1 and κ_LIML is the SMALLEST.
-    #
-    # The previous implementation used ``np.linalg.eigvals(inv(A) @ B)``
-    # on the non-symmetric product, which silently returned complex
-    # eigenvalues and produced a biased κ — the same bug already fixed
-    # in ``iv.py::_liml_kappa``. Fixed here by aligning to that
-    # canonical implementation: ``scipy.linalg.eigh(S_exog, S_full)``.
-    W = np.column_stack([Y.reshape(-1, 1), X_endog])
-    S_full = W.T @ (W - proj_z(W))  # W0' M_full W0
-    S_exog = W.T @ (W - proj_x(W))  # W0' M_exog W0
-
-    try:
-        from scipy.linalg import eigh as _sp_eigh
-
-        eigvals = _sp_eigh(S_exog, S_full, eigvals_only=True)
-        kappa = float(np.min(eigvals))
-        if not np.isfinite(kappa) or kappa < 1 - 1e-8:
-            warnings.warn(
-                f"LIML κ = {kappa} outside expected [1, ∞); falling back "
-                "to 2SLS (κ = 1).",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-            kappa = 1.0
-    except Exception:
-        warnings.warn(
-            "LIML generalized eigenvalue solve failed; falling back to 2SLS.",
-            RuntimeWarning,
-            stacklevel=2,
-        )
-        kappa = 1.0
+    # kappa is the smallest generalized eigenvalue of Anderson (1951). It is
+    # the routine of sp.iv(method="liml"), which forms kappa - 1 directly; the
+    # version that stood here took it as the difference of two cross-products
+    # and lost the digits that cancel when kappa is close to one.
+    kappa = _liml_kappa(Y, X_exog, X_endog, Z_excl, tall)
 
     if fuller is not None:
         kappa = kappa - fuller / (n - Z_all.shape[1])
 
     # k-class estimator: β = (X'(I - κMz)X)^{-1} X'(I - κMz)Y, with
     # (I - κMz) X = (1 - κ) X + κ Pz X.
-    PzX = proj_z(X_all)
+    if tall is not None:
+        PzX = np.column_stack([X_exog, tall.project(X_endog)])
+    else:
+        PzX = proj_z(X_all)
     AX = (1.0 - kappa) * X_all + kappa * PzX
     XtWX = X_all.T @ AX
     try:
@@ -265,6 +334,11 @@ def liml(
         beta = np.full(k, np.nan)
 
     resid = Y - X_all @ beta
+    if tall is not None and np.all(np.isfinite(beta)):
+        # One step of refinement: with weak instruments X'(I - kappa M)X is
+        # ill conditioned and the solve alone is good to nine digits only.
+        beta = beta + np.linalg.solve(XtWX, AX.T @ resid)
+        resid = Y - X_all @ beta
 
     # Standard errors
     try:
@@ -293,6 +367,12 @@ def liml(
     robust, cluster = se_req.kind, se_req.cluster
     if many_weak:
         robust = "many_weak"
+        if not small:
+            raise MethodIncompatibility(
+                "liml: small=False is ivregress's large-sample convention; "
+                "robust='many_weak' has its own variance.",
+                recovery_hint="Drop small=False or use another robust=.",
+            )
 
     # Sandwich meat: the instrument-projected regressors P_Z X, for every
     # k-class estimator. This is what Stata's ``ivregress liml`` and
@@ -313,27 +393,37 @@ def liml(
         clusters = df[cluster].values
         unique_cl, codes = np.unique(clusters, return_inverse=True)
         n_cl = len(unique_cl)
-        summed = np.zeros((n_cl, k))
-        np.add.at(summed, codes, scores)
-        correction = n_cl / (n_cl - 1) * (n - 1) / (n - k)
+        summed = group_sums(scores, codes, n_cl)
+        # ``ivregress liml, vce(cluster)`` without ``small`` carries no
+        # finite-sample factor at all (read off Stata 18).
+        correction = n_cl / (n_cl - 1) * (n - 1) / (n - k) if small else 1.0
         var_cov = correction * XtX_inv @ (summed.T @ summed) @ XtX_inv
     elif robust in ("robust", "hc0", "hc1"):
         var_cov = XtX_inv @ (scores.T @ scores) @ XtX_inv
-        if robust != "hc0":
+        if robust != "hc0" and small:
             # ``vce(robust) small`` = N/(N-K); sp.liml(robust=...) used to
             # return the unscaled HC0 while sp.iv(method='liml') returned HC1.
             var_cov = var_cov * (n / (n - k))
     else:
-        sigma2 = np.sum(resid**2) / (n - k)
+        sigma2 = np.sum(resid**2) / ((n - k) if small else n)
         var_cov = sigma2 * XtX_inv
 
     se = np.sqrt(np.diag(var_cov))
 
     # Variable names
-    var_names = ["_cons"] + x_exog + x_endog if x_exog else ["_cons"] + x_endog
-
-    params = pd.Series(beta, index=var_names)
-    std_errors = pd.Series(se, index=var_names)
+    # Estimated on [1, x_exog, x_endog]; reported as Intercept, endogenous,
+    # exogenous (R fixest's order; Stata lists the constant last).
+    var_names = [INTERCEPT] + list(x_exog) + list(x_endog)
+    order = [INTERCEPT] + list(x_endog) + list(x_exog)
+    params = pd.Series(beta, index=var_names).reindex(order)
+    std_errors = pd.Series(se, index=var_names).reindex(order)
+    # the matrix behind the standard errors, in the reported order
+    # (sp.lincom / sp.nlcom / sp.test read data_info['var_cov'])
+    var_cov_out = (
+        pd.DataFrame(var_cov, index=var_names, columns=var_names)
+        .loc[order, order]
+        .to_numpy(dtype=float)
+    )
 
     # Diagnostics
     tss = np.sum((Y - Y.mean()) ** 2)
@@ -349,7 +439,9 @@ def liml(
     try:
         from .iv import _first_stage_diagnostics
 
-        _fs = _first_stage_diagnostics(X_exog, X_endog, Z_all, n, Z_excl.shape[1])
+        _fs = _first_stage_diagnostics(
+            X_exog, X_endog, Z_all, n, Z_excl.shape[1], tall=tall
+        )
         _fvals = [
             fs["f_statistic"]
             for fs in _fs
@@ -371,11 +463,18 @@ def liml(
             "endog_vars": x_endog,
             "instruments": z,
             "first_stage_f": first_stage_f,
+            "omitted": omitted,
+            "small": small,
+            # what the summary prints as "Std. errors"
+            **_liml_vcov_info(robust, cluster, small, locals().get("n_cl")),
         },
         data_info={
             "n_obs": n,
             "df_resid": n - k,
             "dep_var": y,
+            "var_cov": var_cov_out,
+            # ``ivregress liml`` without ``small`` reports z statistics
+            **({} if small else {"inference": "z"}),
         },
         diagnostics={
             "r_squared": r2,
@@ -400,13 +499,14 @@ def liml(
                 "cluster": cluster,
                 "fuller": fuller,
                 "alpha": alpha,
+                "small": small,
             },
             data=data,
             overwrite=False,
         )
     except Exception:  # pragma: no cover
         pass
-    return _result
+    return attach_term_aliases(_result, {"_cons": INTERCEPT}, "sp.liml")
 
 
 @records_call("jive")
@@ -503,6 +603,9 @@ def jive(
     refuse_label_columns(data, list(x_endog) + list(x_exog) + list(z), function="jive")
     df = data.dropna(subset=[y] + x_endog + x_exog + z)
     n = len(df)
+    # A rank-deficient Z or X used to go straight into ``inv`` and returned
+    # meaningless numbers without a warning (Mixtape judge_fe example).
+    x_exog, z, omitted = _omit_collinear_iv(df, x_endog, list(x_exog), list(z), "jive")
 
     Y = df[y].values.astype(float)
     X_endog = df[x_endog].values.astype(float).reshape(n, -1)
@@ -564,9 +667,12 @@ def jive(
 
     se = np.sqrt(np.abs(np.diag(var_cov)))
 
-    var_names = ["_cons"] + x_exog + x_endog if x_exog else ["_cons"] + x_endog
-    params = pd.Series(beta, index=var_names)
-    std_errors = pd.Series(se, index=var_names)
+    # Estimated on [1, x_exog, x_endog]; reported as Intercept, endogenous,
+    # exogenous (R fixest's order; Stata lists the constant last).
+    var_names = [INTERCEPT] + list(x_exog) + list(x_endog)
+    order = [INTERCEPT] + list(x_endog) + list(x_exog)
+    params = pd.Series(beta, index=var_names).reindex(order)
+    std_errors = pd.Series(se, index=var_names).reindex(order)
 
     # First-stage strength so result.violations() flags weak instruments — JIVE
     # is chosen precisely under weak/many instruments, so the diagnostic belongs
@@ -595,6 +701,15 @@ def jive(
             "instruments": z,
             "variant": variant,
             "first_stage_f": first_stage_f,
+            "omitted": omitted,
+            # what the summary prints as "Std. errors": every robust=
+            # other than 'nonrobust' is the HC0 sandwich computed above
+            "robust": "nonrobust" if robust == "nonrobust" else "hc0",
+            **(
+                {"cluster": cluster, "n_clusters": n_cl, "robust": "cluster"}
+                if cluster is not None
+                else {}
+            ),
         },
         data_info={"n_obs": n, "df_resid": n - k, "dep_var": y},
         diagnostics={"n_instruments": len(z), "n_endogenous": len(x_endog)},
@@ -620,7 +735,7 @@ def jive(
         )
     except Exception:  # pragma: no cover
         pass
-    return _result
+    return attach_term_aliases(_result, {"_cons": INTERCEPT}, "sp.jive")
 
 
 @records_call("lasso_iv")

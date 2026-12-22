@@ -12,6 +12,24 @@ the result objects store in different places:
   ``df`` degrees of freedom, or z / chi-squared.
 
 Both are resolved here once.
+
+Where the covariance is looked for, in this order (the first matrix that is
+``(k, k)`` for the ``k`` entries of ``result.params`` -- aligned by label
+when it is a DataFrame -- finite, and whose diagonal reproduces
+``result.std_errors`` is used):
+
+1. ``result.data_info[key]`` for ``key`` in ``var_cov``, ``vcov``,
+   ``cov_params``, ``cov``, ``var_cov_full``;
+2. ``result.model_info[key]``, the same keys;
+3. ``result._results.var_cov`` (wrapped fits);
+4. ``result._lm_result.cov`` (``sp.panel``'s linearmodels fit);
+5. ``result.vcov``: a matrix attribute, or a method called with no
+   argument (``MixedResult.vcov()``, ``ZIResult.vcov()``).
+
+An estimator that wants ``sp.test`` / ``sp.lincom`` / ``sp.nlcom`` /
+``sp.margins`` to work stores the matrix behind its reported standard
+errors under ``data_info['var_cov']`` (or ``model_info['var_cov']``) with
+the rows in the order of ``params``, or exposes ``vcov()``.
 """
 
 from __future__ import annotations
@@ -31,7 +49,19 @@ __all__ = [
     "require_covariance",
 ]
 
-_COVARIANCE_KEYS = ("var_cov", "vcov", "cov_params", "cov")
+_COVARIANCE_KEYS = ("var_cov", "vcov", "cov_params", "cov", "var_cov_full")
+#: what a ``vcov()`` method may raise when it has no matrix to give
+_VCOV_METHOD_ERRORS = (
+    MethodIncompatibility,
+    AttributeError,
+    KeyError,
+    NotImplementedError,
+    TypeError,
+    ValueError,
+    np.linalg.LinAlgError,
+)
+#: results whose ``vcov()`` method is being called (re-entrancy guard)
+_IN_VCOV_METHOD: set = set()
 
 
 class AttrArray:
@@ -140,7 +170,8 @@ def coefficient_covariance(result: Any) -> tuple[Optional[np.ndarray], np.ndarra
     """Return ``(V, se)`` for ``result.params``.
 
     ``V`` is the full covariance matrix when the result carries one **and**
-    its diagonal reproduces the reported standard errors (relative 1e-6).
+    its diagonal reproduces the reported standard errors (relative 1e-6);
+    the places searched, in order, are listed in the module docstring.
     Several estimators replace ``std_errors`` after the fit -- CR2 / wild
     bootstrap / Conley paths -- without touching the stored matrix; that
     stale matrix describes different standard errors than the ones printed,
@@ -165,7 +196,22 @@ def coefficient_covariance(result: Any) -> tuple[Optional[np.ndarray], np.ndarra
     linearmodels_fit = getattr(result, "_lm_result", None)
     if linearmodels_fit is not None:
         candidates.append(getattr(linearmodels_fit, "cov", None))
-    candidates.append(getattr(result, "vcov", None))
+    vcov_attr = getattr(result, "vcov", None)
+    if callable(vcov_attr):
+        # EconometricResults.vcov() itself asks this function: a method is
+        # called only from outside such a call for the same result
+        key = id(result)
+        if key in _IN_VCOV_METHOD:
+            vcov_attr = None
+        else:
+            _IN_VCOV_METHOD.add(key)
+            try:
+                vcov_attr = vcov_attr()
+            except _VCOV_METHOD_ERRORS:
+                vcov_attr = None
+            finally:
+                _IN_VCOV_METHOD.discard(key)
+    candidates.append(vcov_attr)
 
     for cand in candidates:
         if cand is None or callable(cand):
@@ -225,35 +271,39 @@ class _CoefficientScaleView:
 def coefficient_scale(result: Any) -> Any:
     """``result`` on the scale of its estimated coefficients.
 
-    ``sp.poisson`` / ``sp.nbreg`` / ``sp.xtnbreg`` with ``irr=True`` report
-    ``exp(b)`` with standard errors ``exp(b) se(b)``. Stata's ``test`` /
-    ``lincom`` / ``nlcom`` after ``poisson, irr`` work on ``e(b) = b``, so
-    these functions read such a fit through this view: ``b``, ``se(b)`` and
-    the covariance of ``b``. Ancillary parameters (names starting with
-    ``/``) are not exponentiated by the fits and are left as they are.
+    ``sp.poisson`` / ``sp.nbreg`` / ``sp.xtnbreg`` / ``sp.xtpoisson`` with
+    ``irr=True`` and ``sp.mlogit`` with ``rrr=True`` report ``exp(b)`` with
+    standard errors ``exp(b) se(b)``. Stata's ``test`` / ``lincom`` /
+    ``nlcom`` after ``poisson, irr`` work on ``e(b) = b``, so these
+    functions read such a fit through this view: ``b``, ``se(b)`` and the
+    covariance of ``b``. Ancillary parameters (names starting with ``/``, or
+    listed in ``data_info["not_ratios"]``) are not exponentiated by the fits
+    and are left as they are.
     Any other result is returned unchanged.
     """
     model_info = getattr(result, "model_info", None) or {}
     params = getattr(result, "params", None)
-    if not model_info.get("irr") or not isinstance(params, pd.Series):
+    ratios = model_info.get("irr") or model_info.get("rrr")
+    if not ratios or not isinstance(params, pd.Series):
         return result
+    data_info = dict(getattr(result, "data_info", None) or {})
+    plain = set(data_info.get("not_ratios") or ())
     names = [str(n) for n in params.index]
-    expo = np.array([not n.startswith("/") for n in names])
+    expo = np.array([not n.startswith("/") and n not in plain for n in names])
     reported = params.to_numpy(dtype=float)
     se = _standard_errors(result, len(params))
     b = reported.copy()
     b[expo] = np.log(reported[expo])
     se_b = se.copy()
     se_b[expo] = se[expo] / reported[expo]
-    data_info = dict(getattr(result, "data_info", None) or {})
     # sp.xtnbreg(irr=True) maps its covariance to the IRR scale (J V J'),
-    # sp.poisson / sp.nbreg keep the b-scale matrix: undo the former.
+    # sp.poisson / sp.nbreg / sp.mlogit keep the b-scale matrix: undo the former.
     V_reported, _ = coefficient_covariance(result)
     if V_reported is not None:
         scale = np.where(expo, 1.0 / reported, 1.0)
         data_info["var_cov"] = V_reported * np.outer(scale, scale)
     view_info = dict(model_info)
-    view_info["irr"] = False
+    view_info["irr"] = view_info["rrr"] = False
     return _CoefficientScaleView(
         pd.Series(b, index=params.index),
         pd.Series(se_b, index=params.index),

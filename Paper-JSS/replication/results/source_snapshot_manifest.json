@@ -3,30 +3,26 @@
   "git": {
     "actual_is_clean": false,
     "branch": "detached-or-unknown",
-    "commit": "b19703981bc1acecde721183dc5c846a761d6fd3",
+    "commit": "3845f06a4c94b8bdbe4046a11a094cb4b59699a1",
     "is_clean": false,
-    "short_commit": "b19703981",
+    "short_commit": "3845f06a4",
     "status_counts": {
       "M": 35
     },
-    "tags_at_head": [
-      "v1.46.7"
-    ]
+    "tags_at_head": []
   },
   "jss_source_snapshot": {
     "contains_unreleased_source_changes": true,
     "display_path_redaction_note": "Active external-review filenames are omitted from the JSS source-snapshot gate, and retired external-review filenames are displayed under retired-external aliases.",
     "displayed_generated_dirty_paths": [
       "M Paper-JSS/replication/results/data_provenance_audit.json",
+      "M Paper-JSS/replication/results/data_provenance_audit.md",
       "M Paper-JSS/replication/results/editor_screening_checklist.json",
       "M Paper-JSS/replication/results/editor_screening_checklist.md",
-      "M Paper-JSS/replication/results/experiment_triage.json",
-      "M Paper-JSS/replication/results/experiment_triage.md",
       "M Paper-JSS/replication/results/jss_formal_compliance_audit.json",
       "M Paper-JSS/replication/results/jss_formal_compliance_audit.md",
       "M Paper-JSS/replication/results/jss_full_audit.json",
       "M Paper-JSS/replication/results/jss_full_audit.md",
-      "M Paper-JSS/replication/results/listings_execute_audit.json",
       "M Paper-JSS/replication/results/release_boundary_audit.json",
       "M Paper-JSS/replication/results/release_boundary_audit.md",
       "M Paper-JSS/replication/results/reproduce_tier1_output.txt",
@@ -51,17 +47,15 @@
       "M tests/perf/results/perf_table.tex"
     ],
     "displayed_watched_dirty_paths": [
-      "M Paper-JSS/README.md",
+      "M Paper-JSS/cover-letter.md",
       "M Paper-JSS/replication/results/data_provenance_audit.json",
+      "M Paper-JSS/replication/results/data_provenance_audit.md",
       "M Paper-JSS/replication/results/editor_screening_checklist.json",
       "M Paper-JSS/replication/results/editor_screening_checklist.md",
-      "M Paper-JSS/replication/results/experiment_triage.json",
-      "M Paper-JSS/replication/results/experiment_triage.md",
       "M Paper-JSS/replication/results/jss_formal_compliance_audit.json",
       "M Paper-JSS/replication/results/jss_formal_compliance_audit.md",
       "M Paper-JSS/replication/results/jss_full_audit.json",
       "M Paper-JSS/replication/results/jss_full_audit.md",
-      "M Paper-JSS/replication/results/listings_execute_audit.json",
       "M Paper-JSS/replication/results/release_boundary_audit.json",
       "M Paper-JSS/replication/results/release_boundary_audit.md",
       "M Paper-JSS/replication/results/reproduce_tier1_output.txt",
@@ -71,8 +65,9 @@
       "M Paper-JSS/replication/results/source_snapshot_manifest.md",
       "M Paper-JSS/replication/results/submission_risk_ledger.json",
       "M Paper-JSS/replication/results/submission_risk_ledger.md",
-      "M Paper-JSS/replication/scripts/build_arxiv.py",
-      "M Paper-JSS/replication/scripts/listings_execute_audit.py",
+      "M docs/guides/stability.md",
+      "M tests/coverage_monte_carlo/mechanisms/results_rd_drawwise.json",
+      "M tests/jss_review_freeze.json",
       "M tests/perf/figures/track_c_loglog.pdf",
       "M tests/perf/figures/track_c_loglog.png",
       "M tests/perf/results/01_hdfe_R.json",
@@ -85,19 +80,18 @@
       "M tests/perf/results/04_dml_py.json",
       "M tests/perf/results/_timed_path.json",
       "M tests/perf/results/perf_table.md",
-      "M tests/perf/results/perf_table.tex"
+      "M tests/perf/results/perf_table.tex",
+      "M tests/test_jss_release_manifest.py"
     ],
     "generated_dirty_paths": [
       "M Paper-JSS/replication/results/data_provenance_audit.json",
+      "M Paper-JSS/replication/results/data_provenance_audit.md",
       "M Paper-JSS/replication/results/editor_screening_checklist.json",
       "M Paper-JSS/replication/results/editor_screening_checklist.md",
-      "M Paper-JSS/replication/results/experiment_triage.json",
-      "M Paper-JSS/replication/results/experiment_triage.md",
       "M Paper-JSS/replication/results/jss_formal_compliance_audit.json",
       "M Paper-JSS/replication/results/jss_formal_compliance_audit.md",
       "M Paper-JSS/replication/results/jss_full_audit.json",
       "M Paper-JSS/replication/results/jss_full_audit.md",
-      "M Paper-JSS/replication/results/listings_execute_audit.json",
       "M Paper-JSS/replication/results/release_boundary_audit.json",
       "M Paper-JSS/replication/results/release_boundary_audit.md",
       "M Paper-JSS/replication/results/reproduce_tier1_output.txt",
@@ -122,25 +116,25 @@
       "M tests/perf/results/perf_table.tex"
     ],
     "hand_edited_dirty_paths": [
-      "M Paper-JSS/README.md",
-      "M Paper-JSS/replication/scripts/build_arxiv.py",
-      "M Paper-JSS/replication/scripts/listings_execute_audit.py"
+      "M Paper-JSS/cover-letter.md",
+      "M docs/guides/stability.md",
+      "M tests/coverage_monte_carlo/mechanisms/results_rd_drawwise.json",
+      "M tests/jss_review_freeze.json",
+      "M tests/test_jss_release_manifest.py"
     ],
     "interpretation": "Source snapshot evidence; synchronize with a tagged release before final publication or keep these rows explicitly labelled as source-snapshot evidence.",
     "is_tagged_release_snapshot": false,
     "submission_archive_status": "Audited source-snapshot submission archive; the failing final-publication release gate is a tag/changelog synchronization gate, not a JSS upload reproducibility failure.",
     "watched_dirty_paths": [
-      "M Paper-JSS/README.md",
+      "M Paper-JSS/cover-letter.md",
       "M Paper-JSS/replication/results/data_provenance_audit.json",
+      "M Paper-JSS/replication/results/data_provenance_audit.md",
       "M Paper-JSS/replication/results/editor_screening_checklist.json",
       "M Paper-JSS/replication/results/editor_screening_checklist.md",
-      "M Paper-JSS/replication/results/experiment_triage.json",
-      "M Paper-JSS/replication/results/experiment_triage.md",
       "M Paper-JSS/replication/results/jss_formal_compliance_audit.json",
       "M Paper-JSS/replication/results/jss_formal_compliance_audit.md",
       "M Paper-JSS/replication/results/jss_full_audit.json",
       "M Paper-JSS/replication/results/jss_full_audit.md",
-      "M Paper-JSS/replication/results/listings_execute_audit.json",
       "M Paper-JSS/replication/results/release_boundary_audit.json",
       "M Paper-JSS/replication/results/release_boundary_audit.md",
       "M Paper-JSS/replication/results/reproduce_tier1_output.txt",
@@ -150,8 +144,9 @@
       "M Paper-JSS/replication/results/source_snapshot_manifest.md",
       "M Paper-JSS/replication/results/submission_risk_ledger.json",
       "M Paper-JSS/replication/results/submission_risk_ledger.md",
-      "M Paper-JSS/replication/scripts/build_arxiv.py",
-      "M Paper-JSS/replication/scripts/listings_execute_audit.py",
+      "M docs/guides/stability.md",
+      "M tests/coverage_monte_carlo/mechanisms/results_rd_drawwise.json",
+      "M tests/jss_review_freeze.json",
       "M tests/perf/figures/track_c_loglog.pdf",
       "M tests/perf/figures/track_c_loglog.png",
       "M tests/perf/results/01_hdfe_R.json",
@@ -164,29 +159,28 @@
       "M tests/perf/results/04_dml_py.json",
       "M tests/perf/results/_timed_path.json",
       "M tests/perf/results/perf_table.md",
-      "M tests/perf/results/perf_table.tex"
+      "M tests/perf/results/perf_table.tex",
+      "M tests/test_jss_release_manifest.py"
     ]
   },
   "package_git": {
     "branch": "detached-or-unknown",
-    "commit": "b19703981bc1acecde721183dc5c846a761d6fd3",
+    "commit": "3845f06a4c94b8bdbe4046a11a094cb4b59699a1",
     "is_clean": false,
-    "short_commit": "b19703981",
+    "short_commit": "3845f06a4",
     "status_counts": {
-      "M": 13
+      "M": 17
     },
-    "tags_at_head": [
-      "v1.46.7"
-    ]
+    "tags_at_head": []
   },
-  "package_metadata_version": "1.46.7",
+  "package_metadata_version": "1.61.0",
   "paper_git": {
-    "branch": "jss-improve-2026-11",
-    "commit": "8ac55e5277df28b881c972062612d40d6d918e51",
+    "branch": "reanchor-1.61",
+    "commit": "9b3eb5edc4f79ae8566d1237520f38ea1ce77e85",
     "is_clean": false,
-    "short_commit": "8ac55e5",
+    "short_commit": "9b3eb5e",
     "status_counts": {
-      "M": 22
+      "M": 18
     },
     "tags_at_head": []
   },
@@ -199,36 +193,36 @@
       "tag the exact package-source commit used by the JSS archive",
       "re-run make submission-ready after the tag so manifests record a clean release snapshot"
     ],
-    "generated_dirty_count": 32,
-    "has_package_tag_at_head": true,
+    "generated_dirty_count": 30,
+    "has_package_tag_at_head": false,
     "is_clean_combined_worktree": false,
-    "paper_release_blocker_count": 3,
+    "paper_release_blocker_count": 1,
     "ready_for_final_publication": false,
     "release_blocker_breakdown": {
       "generated_status_counts": {
-        "M": 32
+        "M": 30
       },
       "hand_edited_status_counts": {
-        "M": 3
+        "M": 5
       },
       "package_code_paths": 0,
-      "package_docs_paths": 0,
+      "package_docs_paths": 1,
       "paper_manuscript_paths": 0,
       "paper_other_paths": 1,
-      "paper_replication_paths": 2,
-      "validation_test_paths": 0
+      "paper_replication_paths": 0,
+      "validation_test_paths": 3
     },
-    "release_blocker_count": 3,
+    "release_blocker_count": 5,
     "release_gate_checks": [
       {
         "check": "clean_combined_worktree",
-        "detail": "3 hand-edited final-publication gate paths; 32 generated dirty paths",
+        "detail": "5 hand-edited final-publication gate paths; 30 generated dirty paths",
         "ok": false
       },
       {
         "check": "package_tag_at_head",
-        "detail": "v1.46.7",
-        "ok": true
+        "detail": "no package-source tag at HEAD",
+        "ok": false
       },
       {
         "check": "versions_consistent",
@@ -242,23 +236,23 @@
       },
       {
         "check": "source_paths_finalized",
-        "detail": "0 source/test/docs paths still dirty",
-        "ok": true
+        "detail": "4 source/test/docs paths still dirty",
+        "ok": false
       },
       {
         "check": "paper_paths_finalized",
-        "detail": "3 Paper-JSS paths still dirty",
+        "detail": "1 Paper-JSS paths still dirty",
         "ok": false
       }
     ],
-    "source_release_blocker_count": 0,
+    "source_release_blocker_count": 4,
     "strict_release_command": "python Paper-JSS/replication/scripts/source_snapshot_manifest.py --strict-release",
     "unreleased_changelog_heading_count": 0,
     "unreleased_changelog_line_count": 0,
     "unreleased_changelog_nonempty": false,
     "version_consistent_inside_source": true
   },
-  "schema_bundle_version": "1.46.7",
-  "source_init_version": "1.46.7",
+  "schema_bundle_version": "1.61.0",
+  "source_init_version": "1.61.0",
   "version_consistent_inside_source": true
 }

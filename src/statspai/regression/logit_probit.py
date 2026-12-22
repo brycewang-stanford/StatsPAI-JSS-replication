@@ -22,6 +22,7 @@ Hosmer, D.W. & Lemeshow, S. (2000).
 """
 
 import functools
+import inspect
 import warnings
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -34,6 +35,7 @@ from .._aliases import accepts_aliases
 from .._frame_input import accepts_frames
 from .._input_validation import MissingPolicy, checks_input
 from ..core._call_record import records_call
+from ..core._formula_state import FIT_STATE_ATTR
 from ..core._vcov_spec import markout_clusters
 from ..core.results import EconometricResults
 from ..core.utils import create_design_matrices
@@ -179,6 +181,23 @@ def _hessian(
     pq = p * (1.0 - p)
     # d²ℓ/dz² for each obs
     d2 = (y - p) * (fp * pq - f**2 * (1.0 - 2.0 * p)) / pq**2 - f**2 / pq
+    if weights is not None:
+        d2 = d2 * weights
+    return _as_float_array(X.T @ (d2[:, np.newaxis] * X))
+
+
+def _expected_hessian(
+    beta: np.ndarray,
+    X: np.ndarray,
+    cdf_func: LinkFunc,
+    pdf_func: LinkFunc,
+    weights: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Minus the expected information, ``-X' diag(f^2 / (p (1 - p))) X``."""
+    z = X @ beta
+    p = np.clip(cdf_func(z), 1e-15, 1.0 - 1e-15)
+    f = pdf_func(z)
+    d2 = -(f**2) / (p * (1.0 - p))
     if weights is not None:
         d2 = d2 * weights
     return _as_float_array(X.T @ (d2[:, np.newaxis] * X))
@@ -521,6 +540,46 @@ def _score_obs(
 # =========================================================================
 
 
+def _is_frequency_count(w: np.ndarray) -> bool:
+    """Whole-number weights: every row stands for ``w`` identical rows."""
+    return bool(np.array_equal(w, np.round(w)))
+
+
+def _frequency_vcov(
+    bread: np.ndarray,
+    scores_w: np.ndarray,
+    w: np.ndarray,
+    kind: str,
+    clusters: Optional[np.ndarray],
+    n_obs: float,
+) -> np.ndarray:
+    """Variance under frequency weights: the one the expanded rows give.
+
+    ``scores_w`` are the weighted scores ``w_i * s_i``. A row that stands
+    for ``w_i`` identical observations adds ``w_i * s_i s_i'`` to the
+    robust meat (not ``(w_i s_i)(w_i s_i)'``, which is the sampling-weight
+    meat), and the small-sample factors count ``N = sum(w)`` observations.
+    Within a cluster the copies add up, so the cluster meat is the one on
+    the weighted scores; rows of weight zero are not in the sample.
+    """
+    from ..core._vcov import ml_vcov, sandwich_vcov
+
+    if kind == "nonrobust":
+        return ml_vcov(bread, kind=kind)
+    pos = w > 0
+    if kind == "cluster":
+        assert clusters is not None
+        return ml_vcov(bread, scores_w[pos], kind=kind, clusters=clusters[pos])
+    k = scores_w.shape[1]
+    factor = {
+        "robust": n_obs / (n_obs - 1.0),
+        "hc0": 1.0,
+        "hc1": n_obs / max(n_obs - k, 1.0),
+    }[kind]
+    per_copy = scores_w[pos] / np.sqrt(w[pos])[:, None]
+    return sandwich_vcov(bread, per_copy, dof_adjust=factor)
+
+
 def _marginal_effects(
     beta: np.ndarray,
     X: np.ndarray,
@@ -598,34 +657,51 @@ def _marginal_effects(
 
 
 def _hosmer_lemeshow(
-    y: np.ndarray, p_hat: np.ndarray, n_groups: int = 10
+    y: np.ndarray,
+    p_hat: np.ndarray,
+    n_groups: int = 10,
+    counts: Optional[np.ndarray] = None,
 ) -> Tuple[float, float]:
     """
-    Hosmer-Lemeshow goodness-of-fit test.
+    Hosmer-Lemeshow goodness-of-fit test, grouped as Stata ``estat gof,
+    group(n_groups)``: the cut points are the quantiles of the fitted
+    probability and rows with equal probabilities stay in one group, so
+    fewer than ``n_groups`` groups can form (df = groups formed - 2).
+    ``sp.logit_gof(result, groups=)`` is the same test with its table.
+
+    ``counts`` are frequency weights: each row stands for that many
+    identical observations, so the test is the one on the expanded data.
 
     Returns (chi2_stat, p_value).
     """
+    if counts is not None:
+        reps = np.rint(np.asarray(counts, dtype=float)).astype(np.int64)
+        y, p_hat = np.repeat(y, reps), np.repeat(p_hat, reps)
     n = len(y)
-    order = np.argsort(p_hat)
-    y_sorted = y[order]
-    p_sorted = p_hat[order]
-
-    # Create groups (approximately equal sized)
-    groups = np.array_split(np.arange(n), n_groups)
+    ordered = np.sort(p_hat)
+    cuts = []
+    for q in range(1, n_groups):
+        h = n * q / n_groups
+        i = int(np.floor(h + 1e-12))
+        if abs(h - i) < 1e-12:
+            cuts.append((ordered[max(i, 1) - 1] + ordered[min(i + 1, n) - 1]) / 2.0)
+        else:
+            cuts.append(ordered[min(i + 1, n) - 1])
+    group = np.searchsorted(np.asarray(cuts), p_hat, side="left")
 
     chi2 = 0.0
-    for grp_idx in groups:
-        n_g = len(grp_idx)
-        if n_g == 0:
-            continue
-        o_g = y_sorted[grp_idx].sum()
-        e_g = p_sorted[grp_idx].sum()
-        pi_g = e_g / n_g
-        denom = n_g * pi_g * (1.0 - pi_g)
+    formed = 0
+    for g in np.unique(group):
+        sel = group == g
+        n_g = int(sel.sum())
+        formed += 1
+        o_g = y[sel].sum()
+        e_g = p_hat[sel].sum()
+        denom = e_g * (1.0 - e_g / n_g)
         if denom > 1e-15:
             chi2 += (o_g - e_g) ** 2 / denom
 
-    df = n_groups - 2
+    df = formed - 2
     p_value = stats.chi2.sf(chi2, df) if df > 0 else np.nan
     return chi2, p_value
 
@@ -686,17 +762,23 @@ def _classification_table(
     y: np.ndarray,
     p_hat: np.ndarray,
     cutoff: float = 0.5,
+    counts: Optional[np.ndarray] = None,
 ) -> Dict[str, Any]:
-    """Confusion matrix with sensitivity/specificity."""
+    """Confusion matrix with sensitivity/specificity.
+
+    ``counts`` are frequency weights: every cell counts each row that many
+    times, as Stata's ``estat classification`` after ``[fweight=]``.
+    """
+    c = np.ones(len(y)) if counts is None else np.asarray(counts, dtype=float)
     y_pred = (p_hat >= cutoff).astype(int)
-    tp = np.sum((y == 1) & (y_pred == 1))
-    tn = np.sum((y == 0) & (y_pred == 0))
-    fp = np.sum((y == 0) & (y_pred == 1))
-    fn = np.sum((y == 1) & (y_pred == 0))
+    tp = np.rint(np.sum(c[(y == 1) & (y_pred == 1)]))
+    tn = np.rint(np.sum(c[(y == 0) & (y_pred == 0)]))
+    fp = np.rint(np.sum(c[(y == 0) & (y_pred == 1)]))
+    fn = np.rint(np.sum(c[(y == 1) & (y_pred == 0)]))
 
     sensitivity = tp / (tp + fn) if (tp + fn) > 0 else np.nan
     specificity = tn / (tn + fp) if (tn + fp) > 0 else np.nan
-    pcp = (tp + tn) / len(y) * 100
+    pcp = (tp + tn) / (tp + tn + fp + fn) * 100
 
     return {
         "tp": int(tp),
@@ -813,10 +895,22 @@ def _fit_binary(
     perfect_prediction: str = "drop",
     weights_as: Optional[str] = None,
     design: Optional[Any] = None,
+    information: str = "observed",
 ) -> EconometricResults:
     """
     Internal workhorse for logit / probit / cloglog estimation.
     """
+    information = str(information).lower()
+    if information not in ("observed", "expected"):
+        raise MethodIncompatibility(
+            f"{link}: information must be 'observed' or 'expected', got "
+            f"{information!r}.",
+            recovery_hint=(
+                "'observed' is Stata's probit / cloglog; 'expected' is R "
+                "glm()'s Fisher scoring."
+            ),
+            diagnostics={"information": information},
+        )
     svy = None
     if design is not None:
         from ..survey._regression_design import refuse_design_options
@@ -850,7 +944,12 @@ def _fit_binary(
     # ── Prepare data ────────────────────────────────────────────────────
     factor_levels: Optional[Dict[str, Any]] = None
     if formula is not None and data is not None:
-        y_df, X_df = create_design_matrices(formula, data)
+        from ._design_rows import design_frame, design_rows
+
+        # positional, so that repeated index labels do not multiply rows
+        _frame = design_frame(data)
+        y_df, X_df = create_design_matrices(formula, _frame)
+        row_pos, row_index = design_rows(data, _frame, X_df.index)
         from ..postestimation._design import fitted_factor_levels
 
         # for predict(): which values of each factor the fit saw
@@ -867,6 +966,8 @@ def _fit_binary(
         refuse_label_columns(data, list(x), function="logit / probit")
         cols = [y] + list(x)
         clean = data[cols].dropna()
+        row_pos = np.flatnonzero(data[cols].notna().all(axis=1).to_numpy())
+        row_index = clean.index
         y_vec = clean[y].values.astype(float)
         dep_var = y
         X_raw = clean[x].values.astype(float)
@@ -874,7 +975,6 @@ def _fit_binary(
         var_names = ["Intercept"] + list(x)
     else:
         raise ValueError("Provide either (formula, data) or (y, x, data).")
-    row_index = X_df.index if formula is not None and data is not None else clean.index
 
     # A dependent regressor leaves the likelihood flat in one direction;
     # omit it (Stata's rule) instead of reporting wherever Newton stopped.
@@ -912,6 +1012,7 @@ def _fit_binary(
             X_mat = X_mat[_keep][:, live]
             var_names = [var_names[j] for j in live]
             row_index = row_index[_keep]
+            row_pos = row_pos[_keep]
             warnings.warn(
                 f"{link}: " + "; ".join(pp_notes) + " (Stata's rule). "
                 "Pass perfect_prediction='keep' to keep them.",
@@ -961,7 +1062,7 @@ def _fit_binary(
         svy_rows = positions(data, row_index, link)
         w = svy.weights[svy_rows]
     if weights is not None and data is not None:
-        w = data.loc[row_index, weights].values.astype(float)
+        w = data[weights].to_numpy()[row_pos].astype(float)
         # Same rules as sp.glm / sp.regress: a missing weight is refused
         # (it made every fitted probability NaN), and so are negative or
         # all-zero weights (the fit returned its starting values).
@@ -997,23 +1098,44 @@ def _fit_binary(
         and str(robust).lower() == "nonrobust"
     ):
         robust = "robust"
+    # Stata vce(opg): the inverse outer product of the scores; the shared
+    # SE grammar has no such kind, so the request is taken out first.
+    from ._count_vce import opg_vcov, split_opg_request
+
+    if svy is not None and isinstance(robust, str) and "opg" in robust.lower():
+        raise MethodIncompatibility(
+            f"{link}: vce='opg' cannot be combined with a survey design.",
+            recovery_hint="Use the design-based variance.",
+        )
+    robust, opg = split_opg_request(robust, cluster, weights, link)
     se_req = parse_se_request(
         robust,
         cluster,
         function=link,
-        supported=("nonrobust", "robust", "hc0", "hc1", "cluster"),
+        supported=("nonrobust", "robust", "hc0", "hc1", "hc2", "hc3", "cluster"),
     )
     robust, cluster = se_req.kind, se_req.cluster
+
+    # Declared frequency weights that are whole numbers are Stata's [fw=]:
+    # the fit is the one on the expanded rows, so N is the sum of the
+    # weights and the robust meat counts every copy. Declared with
+    # fractional weights they are importance weights ([iw=]), for which
+    # Stata keeps the row count and the weighted-score sandwich.
+    fw_mode = weights_as == "frequency" and w is not None and _is_frequency_count(w)
+    n_rows = n
+    n_obs = int(round(float(np.sum(w)))) if fw_mode and w is not None else n
 
     # Cluster variable
     cluster_arr = None
     if cluster is not None:
         if data is None:
             raise ValueError("`data` must be provided for clustered SEs.")
-        cluster_arr = data.loc[row_index, cluster].values
+        cluster_arr = data[cluster].to_numpy()[row_pos]
         from ._optim_helpers import require_two_clusters
 
-        require_two_clusters(cluster_arr, link)
+        require_two_clusters(
+            cluster_arr[w > 0] if fw_mode and w is not None else cluster_arr, link
+        )
 
     cdf_func, pdf_func, pdf_deriv_func = _LINKS[link]
 
@@ -1022,6 +1144,11 @@ def _fit_binary(
     beta, H, ll, n_iter = _newton_raphson(
         y_vec, X_mat, link, w, maxiter, tol, info=_nr_info
     )
+    if information == "expected":
+        # Fisher scoring's information X'WX, W = f^2 / (p (1 - p)): what R's
+        # glm() inverts for every link. It equals the observed information
+        # for the logit link only.
+        H = _expected_hessian(beta, X_mat, cdf_func, pdf_func, w)
 
     # ── Variance-covariance ─────────────────────────────────────────────
     # Stata conventions (core._vcov.ml_vcov): vce(robust) carries N/(N-1),
@@ -1035,15 +1162,40 @@ def _fit_binary(
         assert svy_rows is not None
         vcov = design_sandwich(s_obs, _mle_vcov(H), svy, svy_rows)
         svy_df = design_df(svy, svy_rows)
+    elif se_req.kind in ("hc2", "hc3"):
+        from ._binary_hc import leverage_vcov
+
+        vcov = leverage_vcov(
+            beta,
+            y_vec,
+            X_mat,
+            cdf_func,
+            pdf_func,
+            w,
+            se_req.kind,
+            frequency=fw_mode,
+            function=link,
+        )
+    elif fw_mode and w is not None:
+        vcov = _frequency_vcov(
+            _mle_vcov(H), s_obs, w, se_req.kind, cluster_arr, float(n_obs)
+        )
+    elif opg:
+        vcov = opg_vcov(s_obs, link)
     else:
         vcov = ml_vcov(_mle_vcov(H), s_obs, kind=se_req.kind, clusters=cluster_arr)
     se_type = {
-        "nonrobust": "MLE (observed information)",
+        "nonrobust": f"MLE ({information} information)",
         "robust": "Robust (sandwich, N/(N-1))",
         "hc0": "HC0 (sandwich, no small-sample factor)",
         "hc1": "HC1 (sandwich, N/(N-K))",
+        "hc2": "HC2 (leverage-adjusted sandwich, expected information)",
+        "hc3": "HC3 (leverage-adjusted sandwich, expected information)",
         "cluster": f"Clustered ({cluster})",
     }[se_req.kind]
+    if opg:
+        se_type = "OPG (outer product of gradients)"
+        robust = "opg"
     if svy is not None:
         se_type = "Survey linearisation (strata / PSU / fpc; R svyglm)"
 
@@ -1055,15 +1207,18 @@ def _fit_binary(
 
     # ── Diagnostics ─────────────────────────────────────────────────────
     p_hat = cdf_func(X_mat @ beta)
-    _warn_if_separated(y_vec, p_hat, X_mat, w)
+    separation = _warn_if_separated(y_vec, p_hat, X_mat, w)
     lr_chi2 = 2.0 * (ll - ll_null)
     lr_df = k - 1
     lr_pvalue = stats.chi2.sf(lr_chi2, lr_df) if lr_df > 0 else np.nan
     pseudo_r2 = 1.0 - ll / ll_null if ll_null != 0 else np.nan
     aic = -2.0 * ll + 2.0 * k
-    bic = -2.0 * ll + np.log(n) * k
-    cls_table = _classification_table(y_vec, p_hat)
-    hl_chi2, hl_pval = _hosmer_lemeshow(y_vec, p_hat)
+    bic = -2.0 * ll + np.log(n_obs) * k
+    # frequency weights: the statistics of the expanded data, as Stata's
+    # estat classification / estat gof after [fweight=]
+    fw_counts = w if fw_mode else None
+    cls_table = _classification_table(y_vec, p_hat, counts=fw_counts)
+    hl_chi2, hl_pval = _hosmer_lemeshow(y_vec, p_hat, counts=fw_counts)
     # under the fit's weights, as Stata's lroc after a weighted logit
     auc = _roc_auc(y_vec, p_hat, w)
 
@@ -1124,8 +1279,15 @@ def _fit_binary(
         "robust": robust,
         "cluster": cluster,
         "se_type": se_type,
+        "information": information,
         "n_iter": n_iter,
-        "converged": bool(_nr_info.get("converged", False)),
+        # Under certified separation the MLE does not exist (Stata r(2000)):
+        # Newton stops on its step rule, which is not convergence.
+        "converged": bool(_nr_info.get("converged", False))
+        and separation not in ("complete", "quasi-complete"),
+        # 'complete' / 'quasi-complete' (certified), 'suspected',
+        # 'boundary' (boundary probabilities, not separated) or None
+        "separation": separation,
         "odds_ratio": or_series,
         "marginal_effects": me_df,
         "classification": cls_table,
@@ -1138,9 +1300,9 @@ def _fit_binary(
     }
 
     data_info = {
-        "nobs": n,
+        "nobs": n_obs,
         "df_model": k - 1,
-        "df_resid": n - k,
+        "df_resid": n_obs - k,
         "dependent_var": dep_var,
         "fitted_values": p_hat,
         "residuals": y_vec - p_hat,
@@ -1176,7 +1338,17 @@ def _fit_binary(
     # inference (the CRVE is unreliable with few clusters), consistent with
     # sp.regress / sp.panel.
     if cluster_arr is not None:
-        model_info["n_clusters"] = int(len(np.unique(cluster_arr)))
+        model_info["n_clusters"] = int(
+            len(
+                np.unique(
+                    cluster_arr[w > 0] if fw_mode and w is not None else cluster_arr
+                )
+            )
+        )
+    if fw_mode:
+        # nobs is the sum of the frequencies (Stata e(N)); the arrays in
+        # data_info stay one row per row of the data, with fit_weights
+        model_info["n_rows"] = int(n_rows)
     if w is not None and svy is None:
         from ..core._agent_summary import note_weight_diagnostics
 
@@ -1218,6 +1390,8 @@ def _fit_binary(
         data_info["df_inference"] = svy_df
     # labels of the rows the fit used (e(sample)), in fit order
     data_info["sample_index"] = row_index
+    if factor_levels:
+        data_info["factor_levels"] = factor_levels
     result = EconometricResults(
         params=params,
         std_errors=se_series,
@@ -1229,28 +1403,56 @@ def _fit_binary(
     # functools.partial over module-level helpers, not closures: a closure
     # attribute made every logit/probit result unpicklable, which broke the
     # MCP result cache and replication packs.
-    setattr(
-        result,
-        "predict",
-        functools.partial(
-            _bound_result_predict,
-            beta,
-            X_mat,
-            cdf_func,
-            _names=tuple(str(n) for n in var_names),
-            _formula=formula,
-            _vcov=np.asarray(vcov, dtype=float),
-            _alpha=alpha,
-            _levels=factor_levels,
-        ),
+    # filled by @records_call (core/_formula_state.remember_fit_state) with
+    # what poly() / ns() ... memorised, which the predict below reads
+    fit_state: Dict[str, Any] = {}
+    setattr(result, FIT_STATE_ATTR, fit_state)
+    predict = functools.partial(
+        _bound_result_predict,
+        beta,
+        X_mat,
+        cdf_func,
+        _names=tuple(str(n) for n in var_names),
+        _formula=formula,
+        _vcov=np.asarray(vcov, dtype=float),
+        _alpha=alpha,
+        _levels=factor_levels,
+        _fit_state=fit_state,
     )
+    # The partial carries the fit (coefficients, covariance matrix) as bound
+    # arguments; ``inspect.signature`` and ``help`` would print them all.
+    # Show the arguments a caller passes instead.
+    predict.__signature__ = _PREDICT_SIGNATURE  # type: ignore[attr-defined]
+    predict.__doc__ = _bound_result_predict.__doc__
+    setattr(result, "predict", predict)
     setattr(
         result,
         "classification_table",
         functools.partial(
-            _bound_classification_table, beta, X_mat, y_vec, p_hat, cdf_func
+            _bound_classification_table,
+            beta,
+            X_mat,
+            y_vec,
+            p_hat,
+            cdf_func,
+            counts=fw_counts,
         ),
     )
+    if link == "logit":
+        # exp(b) is an odds ratio after any logit fit; odds_ratio=True also
+        # prints this table in summary() (core/_report.summary_block)
+        setattr(
+            result,
+            "odds_ratios",
+            functools.partial(
+                _bound_odds_ratios,
+                np.asarray(beta, dtype=float),
+                np.asarray(std_errors, dtype=float),
+                tuple(str(v) for v in var_names),
+                float(result._inference_df()),
+                float(alpha),
+            ),
+        )
 
     return result
 
@@ -1267,17 +1469,21 @@ def _bound_result_predict(
     data: Optional[pd.DataFrame] = None,
     what: Optional[str] = None,
     alpha: Optional[float] = None,
+    newdata: Optional[pd.DataFrame] = None,
     _names: Tuple[str, ...] = (),
     _formula: Optional[str] = None,
     _vcov: Optional[np.ndarray] = None,
     _alpha: float = 0.05,
     _levels: Optional[Dict[str, Any]] = None,
+    _fit_state: Optional[Dict[str, Any]] = None,
 ) -> Any:
     """``result.predict`` for binary-response fits (picklable via partial).
 
-    ``X_new`` (or ``data=``) is a DataFrame holding the variables of the
-    model, from which the design -- transforms, factors and interactions
-    included -- is rebuilt, or an array that already is the design matrix.
+    ``X_new`` (or ``data=``, or ``newdata=`` as in R and ``sp.regress``)
+    is a DataFrame holding the variables of the model, from which the
+    design -- transforms, factors and interactions included -- is rebuilt,
+    or an array that already is the design matrix. Only one of the three
+    spellings may be given.
     ``pred_type`` is ``'response'`` (probabilities), ``'link'`` (the index)
     or ``'class'`` (0/1 at ``cutoff``).
 
@@ -1300,8 +1506,22 @@ def _bound_result_predict(
                 "outcome; use 'mean', 'link' or 'confidence'.",
                 recovery_hint="A 0/1 outcome has no prediction interval.",
             )
+    given = [
+        name
+        for name, value in (("X_new", X_new), ("data", data), ("newdata", newdata))
+        if value is not None
+    ]
+    if len(given) > 1:
+        raise MethodIncompatibility(
+            f"predict(): new data given twice ({' and '.join(given)}).",
+            recovery_hint="Pass the new data once, as newdata= (or data=, or "
+            "positionally).",
+            diagnostics={"given": given},
+        )
     if data is not None:
         X_new = data
+    elif newdata is not None:
+        X_new = newdata
     if isinstance(X_new, pd.DataFrame):
         from types import SimpleNamespace
 
@@ -1312,6 +1532,10 @@ def _bound_result_predict(
         shim = SimpleNamespace(
             params=pd.Series(np.asarray(beta, dtype=float), index=list(_names)),
             model_info={"formula": _formula},
+            # the levels seen at fit time code a new frame that lacks some
+            data_info={"factor_levels": _levels},
+            # the state of poly() / ns() ... at fit time
+            **{FIT_STATE_ATTR: _fit_state},
         )
         try:
             X_pred = np.asarray(design_for(shim, X_new).build(X_new), dtype=float)
@@ -1366,10 +1590,49 @@ def _bound_classification_table(
     p_hat: np.ndarray,
     cdf_func: Any,
     cutoff: float = 0.5,
+    counts: Optional[np.ndarray] = None,
 ) -> Dict[str, Any]:
     """``result.classification_table`` (picklable via partial)."""
     probs = p_hat if cutoff == 0.5 else cdf_func(X_mat @ beta)
-    return _classification_table(y_vec, _as_float_array(probs), cutoff)
+    return _classification_table(y_vec, _as_float_array(probs), cutoff, counts)
+
+
+def _bound_odds_ratios(
+    beta: np.ndarray,
+    se: np.ndarray,
+    names: Tuple[str, ...],
+    df: float,
+    fit_alpha: float,
+    alpha: Optional[float] = None,
+) -> pd.DataFrame:
+    """``result.odds_ratios`` after ``sp.logit`` (picklable via partial).
+
+    Stata ``logit, or`` / ``logistic``: ``exp(b)``, its delta-method
+    standard error ``exp(b) se``, the z (or design t) statistic and p-value
+    of ``b`` (the same test as the coefficient table) and the interval
+    ``exp(b -/+ c se)``, the endpoints of the coefficient interval mapped
+    through ``exp``. ``alpha`` defaults to the level of the fit.
+    """
+    level = fit_alpha if alpha is None else alpha
+    if not 0.0 < float(level) < 1.0:
+        raise ValueError(f"odds_ratios(): alpha must be in (0, 1), got {level!r}.")
+    beta = np.asarray(beta, dtype=float)
+    se = np.asarray(se, dtype=float)
+    dist = stats.norm if not np.isfinite(df) else stats.t(df)
+    crit = float(dist.ppf(1.0 - level / 2.0))
+    stat = beta / se
+    name = "z" if not np.isfinite(df) else "t"
+    return pd.DataFrame(
+        {
+            "Odds ratio": np.exp(beta),
+            "Std. err.": np.exp(beta) * se,
+            name: stat,
+            f"P>|{name}|": 2.0 * dist.sf(np.abs(stat)),
+            f"[{level / 2:.3f}": np.exp(beta - crit * se),
+            f"{1 - level / 2:.3f}]": np.exp(beta + crit * se),
+        },
+        index=list(names),
+    )
 
 
 # =========================================================================
@@ -1423,18 +1686,32 @@ def logit(
         ``'robust'`` is Stata's ``vce(robust)`` (HC0 times ``N/(N-1)``) and
         ``'hc1'`` scales by ``N/(N-K)`` instead. They are not synonyms; to
         match Stata use ``'robust'``. ``result.inference_rule()`` reports
-        which one a fit used.
+        which one a fit used. ``'opg'`` is Stata's ``vce(opg)``, the
+        inverse outer product of the scores (unweighted fits only).
+        ``'hc2'`` / ``'hc3'`` divide each score by ``(1 - h)^(1/2)`` /
+        ``(1 - h)``, ``h`` the leverage of the row (R ``sandwich::vcovHC``
+        on a ``glm``; not available in Stata), for small samples with
+        influential rows; they use the expected information.
     cluster : str, optional
         Column name for clustered standard errors.
     weights : str, optional
         Weight column. Alone it is a frequency weight (Stata ``[fw=]`` /
         ``[iw=]``): the model-based variance scales with the weights. For
-        sampling weights say so with ``weights_as='sampling'``.
+        sampling weights say so with ``weights_as='sampling'``. The number
+        of observations and a robust or clustered variance read the
+        weights as counts only when ``weights_as='frequency'`` says so.
     weights_as : {'frequency', 'sampling'}, optional
-        What the weights are. ``'frequency'`` is what ``weights=`` alone
-        already means. ``'sampling'`` (Stata ``[pw=]``) is for sampling and
-        inverse-probability weights: the same coefficients with the robust
-        variance, unless ``robust=`` or ``cluster=`` asks for another.
+        What the weights are. ``'frequency'`` is the model-based variance
+        ``weights=`` alone already gives. With whole-number weights it is
+        Stata's ``[fw=]`` in full, the fit on the data with every row
+        repeated ``w`` times: ``nobs`` is the sum of the weights (the row
+        count is ``model_info['n_rows']``), BIC uses it, and
+        ``robust=`` / ``cluster=`` give the variance of the expanded rows.
+        With fractional weights it is ``[iw=]``: the row count, and
+        Stata's weighted-score sandwich. ``'sampling'`` (Stata ``[pw=]``)
+        is for sampling and inverse-probability weights: the same
+        coefficients with the robust variance, unless ``robust=`` or
+        ``cluster=`` asks for another.
         Saying which also silences the warning about dispersed weights
         under the model-based variance. ``'analytic'`` is refused: Stata's
         ``[aw=]`` rescales the weights to sum to ``N``, which this
@@ -1442,7 +1719,12 @@ def logit(
     marginal_effects : str, optional
         ``'average'`` (AME), ``'mean'`` (MEM), or ``'at'`` (MER).
     odds_ratio : bool, default False
-        Report odds ratios instead of log-odds coefficients.
+        Also report odds ratios (Stata ``logit, or``): ``summary()`` prints
+        the table of ``exp(b)`` with its delta-method standard error and
+        interval under the coefficient table, and
+        ``model_info['odds_ratio']`` holds it. ``params`` stay log-odds, so
+        postestimation is unchanged. ``result.odds_ratios(alpha=None)``
+        returns the table after any logit fit, with or without this flag.
     maxiter : int, default 100
         Maximum Newton-Raphson iterations.
     tol : float, default 1e-8
@@ -1557,6 +1839,7 @@ def probit(
     design: Optional[Any] = None,
     *,
     missing: MissingPolicy = "drop",
+    information: str = "observed",
 ) -> EconometricResults:
     """
     Probit regression via maximum likelihood.
@@ -1579,18 +1862,32 @@ def probit(
         ``'robust'`` is Stata's ``vce(robust)`` (HC0 times ``N/(N-1)``) and
         ``'hc1'`` scales by ``N/(N-K)`` instead. They are not synonyms; to
         match Stata use ``'robust'``. ``result.inference_rule()`` reports
-        which one a fit used.
+        which one a fit used. ``'opg'`` is Stata's ``vce(opg)``, the
+        inverse outer product of the scores (unweighted fits only).
+        ``'hc2'`` / ``'hc3'`` divide each score by ``(1 - h)^(1/2)`` /
+        ``(1 - h)``, ``h`` the leverage of the row (R ``sandwich::vcovHC``
+        on a ``glm``; not available in Stata), for small samples with
+        influential rows; they use the expected information.
     cluster : str, optional
         Column name for clustered standard errors.
     weights : str, optional
         Weight column. Alone it is a frequency weight (Stata ``[fw=]`` /
         ``[iw=]``): the model-based variance scales with the weights. For
-        sampling weights say so with ``weights_as='sampling'``.
+        sampling weights say so with ``weights_as='sampling'``. The number
+        of observations and a robust or clustered variance read the
+        weights as counts only when ``weights_as='frequency'`` says so.
     weights_as : {'frequency', 'sampling'}, optional
-        What the weights are. ``'frequency'`` is what ``weights=`` alone
-        already means. ``'sampling'`` (Stata ``[pw=]``) is for sampling and
-        inverse-probability weights: the same coefficients with the robust
-        variance, unless ``robust=`` or ``cluster=`` asks for another.
+        What the weights are. ``'frequency'`` is the model-based variance
+        ``weights=`` alone already gives. With whole-number weights it is
+        Stata's ``[fw=]`` in full, the fit on the data with every row
+        repeated ``w`` times: ``nobs`` is the sum of the weights (the row
+        count is ``model_info['n_rows']``), BIC uses it, and
+        ``robust=`` / ``cluster=`` give the variance of the expanded rows.
+        With fractional weights it is ``[iw=]``: the row count, and
+        Stata's weighted-score sandwich. ``'sampling'`` (Stata ``[pw=]``)
+        is for sampling and inverse-probability weights: the same
+        coefficients with the robust variance, unless ``robust=`` or
+        ``cluster=`` asks for another.
         Saying which also silences the warning about dispersed weights
         under the model-based variance. ``'analytic'`` is refused: Stata's
         ``[aw=]`` rescales the weights to sum to ``N``, which this
@@ -1625,6 +1922,14 @@ def probit(
         too: the estimator is refitted with every replicate's weights
         and the replicate variance replaces the linearisation (R
         ``svrepdesign`` / Stata ``svy brr`` / ``svy jackknife``).
+    information : {'observed', 'expected'}, default 'observed'
+        Information matrix the model-based and sandwich variances invert.
+        ``'observed'`` is the negative Hessian of the log likelihood
+        (Stata's ``probit``). ``'expected'`` is Fisher scoring's
+        ``X' diag(f^2 / (p (1 - p))) X``, the one R's ``glm(family =
+        binomial(link = "probit"))`` reports, also inside
+        ``sandwich::vcovHC``. The two agree for the logit link only;
+        point estimates are the same.
     missing : {'drop', 'raise'} or dict, default 'drop'
         Rows with a missing value in a column the call uses (outcome,
         regressors, weights, cluster). ``'drop'`` deletes them listwise and
@@ -1681,6 +1986,7 @@ def probit(
         perfect_prediction=perfect_prediction,
         weights_as=weights_as,
         design=design,
+        information=information,
     )
 
 
@@ -1703,6 +2009,7 @@ def cloglog(
     at_values: Optional[Dict[str, float]] = None,
     perfect_prediction: str = "drop",
     weights_as: Optional[str] = None,
+    information: str = "observed",
 ) -> EconometricResults:
     """
     Complementary log-log regression via maximum likelihood.
@@ -1728,18 +2035,32 @@ def cloglog(
         ``'robust'`` is Stata's ``vce(robust)`` (HC0 times ``N/(N-1)``) and
         ``'hc1'`` scales by ``N/(N-K)`` instead. They are not synonyms; to
         match Stata use ``'robust'``. ``result.inference_rule()`` reports
-        which one a fit used.
+        which one a fit used. ``'opg'`` is Stata's ``vce(opg)``, the
+        inverse outer product of the scores (unweighted fits only).
+        ``'hc2'`` / ``'hc3'`` divide each score by ``(1 - h)^(1/2)`` /
+        ``(1 - h)``, ``h`` the leverage of the row (R ``sandwich::vcovHC``
+        on a ``glm``; not available in Stata), for small samples with
+        influential rows; they use the expected information.
     cluster : str, optional
         Column name for clustered standard errors.
     weights : str, optional
         Weight column. Alone it is a frequency weight (Stata ``[fw=]`` /
         ``[iw=]``): the model-based variance scales with the weights. For
-        sampling weights say so with ``weights_as='sampling'``.
+        sampling weights say so with ``weights_as='sampling'``. The number
+        of observations and a robust or clustered variance read the
+        weights as counts only when ``weights_as='frequency'`` says so.
     weights_as : {'frequency', 'sampling'}, optional
-        What the weights are. ``'frequency'`` is what ``weights=`` alone
-        already means. ``'sampling'`` (Stata ``[pw=]``) is for sampling and
-        inverse-probability weights: the same coefficients with the robust
-        variance, unless ``robust=`` or ``cluster=`` asks for another.
+        What the weights are. ``'frequency'`` is the model-based variance
+        ``weights=`` alone already gives. With whole-number weights it is
+        Stata's ``[fw=]`` in full, the fit on the data with every row
+        repeated ``w`` times: ``nobs`` is the sum of the weights (the row
+        count is ``model_info['n_rows']``), BIC uses it, and
+        ``robust=`` / ``cluster=`` give the variance of the expanded rows.
+        With fractional weights it is ``[iw=]``: the row count, and
+        Stata's weighted-score sandwich. ``'sampling'`` (Stata ``[pw=]``)
+        is for sampling and inverse-probability weights: the same
+        coefficients with the robust variance, unless ``robust=`` or
+        ``cluster=`` asks for another.
         Saying which also silences the warning about dispersed weights
         under the model-based variance. ``'analytic'`` is refused: Stata's
         ``[aw=]`` rescales the weights to sum to ``N``, which this
@@ -1762,6 +2083,14 @@ def cloglog(
         predicts failure perfectly"); the omitted names and row count are
         in ``model_info``. ``'keep'`` is the pre-1.33 behaviour.
 
+    information : {'observed', 'expected'}, default 'observed'
+        Information matrix the model-based and sandwich variances invert.
+        ``'observed'`` is the negative Hessian of the log likelihood
+        (Stata's ``cloglog``). ``'expected'`` is Fisher scoring's
+        ``X' diag(f^2 / (p (1 - p))) X``, the one R's ``glm(family =
+        binomial(link = "cloglog"))`` reports, also inside
+        ``sandwich::vcovHC``. The two agree for the logit link only;
+        point estimates are the same.
     Returns
     -------
     EconometricResults
@@ -1797,4 +2126,14 @@ def cloglog(
         at_values=at_values,
         perfect_prediction=perfect_prediction,
         weights_as=weights_as,
+        information=information,
     )
+
+
+def _public_predict_signature() -> inspect.Signature:
+    """``result.predict``'s signature without the arguments the fit binds."""
+    params = list(inspect.signature(_bound_result_predict).parameters.values())[3:]
+    return inspect.Signature([q for q in params if not q.name.startswith("_")])
+
+
+_PREDICT_SIGNATURE = _public_predict_signature()

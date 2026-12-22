@@ -99,9 +99,10 @@ you want `firpo_qte`.
 
 Standard errors: `se="analytic"` (influence function, and the only path that
 gives uniform bands and curve tests) or `se="bootstrap"`. The default
-`se="auto"` picks analytic without covariates and bootstrap with them,
-because the analytic form treats `p(X)` as known — which is conservative
-when it is estimated.
+`se="auto"` picks analytic without covariates and bootstrap with them.
+The analytic form accounts for the estimated logit `p(X)` (stacked with the
+logit score). Stata `ivqte`'s analytic SE is larger because its formula
+adds the first-stage term instead of subtracting it.
 
 ### `sp.dist_iv` / `sp.beyond_average_late` — endogenous treatment
 
@@ -125,6 +126,9 @@ share.
   changes-in-changes. **Prefer this.**
 - `method="qdid"` → quantile DiD,
   `[Q₁₁(τ) − Q₁₀(τ)] − [Q₀₁(τ) − Q₀₀(τ)]`.
+- `method="mdid"` → mean DiD, as in `qte::mdid`. The treated pre-period
+  distribution is shifted by the control group's mean change. That is
+  stronger than parallel trends in means, since it also fixes the shape.
 
 QDiD assumes the untreated outcome distribution shifts by the *same amount
 at every rank* between periods. That is a strong restriction, and it is why
@@ -135,7 +139,7 @@ does not hinge on the choice).
 !!! note "`sp.qdid` is not CiC"
     Through 1.20.0 this function was labelled Athey & Imbens (2006)
     changes-in-changes. The numbers were always QDiD; only the attribution
-    was wrong. `qte::MDiD` and `qte::ddid2` are not yet available.
+    was wrong. `qte::ddid2` is not yet available.
 
 ### `sp.panel_qtet` — three-period panel, Callaway & Li (2019)
 
@@ -227,6 +231,27 @@ data. Fixtures and generators live in
 `tests/reference_parity/_fixtures/_generate_qte_firpo_R.R` and
 `_generate_qte_panel_R.R`.
 
+`qte` 2.1.0 (CRAN, November 2026) renamed the panel estimators to `qdid` /
+`panel_qtt` and switched them to type-1 quantiles (the smallest order
+statistic whose ECDF reaches the level). To reproduce it, pass
+`quantile_type=1`:
+
+```python
+sp.panel_qtet(df, y="re", treat="treat", unit="id", time="year",
+              t=1978, tmin1=1975, tmin2=1974, quantile_type=1)  # panel_qtt
+sp.qdid(two_period, y="re", group="treat", time="post",
+        quantile_type=1)                                        # qdid
+```
+
+`sp.qdid(method="mdid", quantile_type=1)` reproduces 2.1.0's `mdid`.
+`sp.qdid(quantile_type=1)` also follows 2.1.0's construction. Each treated
+pre-period outcome `y` becomes `y + Q01(F10(y)) - Q00(F10(y))`, and the QTT
+compares quantiles of that counterfactual sample. `quantile_type=7` gives
+1.3.1's type-7 `QDiD`. Both match R to machine precision
+(`tests/reference_parity/test_qte21_parity.py`). On outcomes with many
+zeros the conventions differ by thousands at the low quantiles, so say which
+one a table uses.
+
 One thing worth knowing when you compare against R yourself: R's weighted
 quantiles come from `BMisc::weighted_quantile`, which minimises the check
 function with `stats::optimize` — a golden-section search on a
@@ -243,14 +268,12 @@ separately reports where the two coincide numerically.
 
 ## 5. Known gaps
 
-- `qte::MDiD` and `qte::ddid2` are not implemented.
+- `qte::ddid2` is not implemented.
 - `sp.panel_qtet` implements the no-covariate (`pscore`) branch of
   `qte::panel.qtet`. The covariate-adjusted `method="qr"` / `method="pscore"`
   paths are not ported.
 - Uniform bands and curve-level tests are currently available on the Firpo
   estimators only, since they require influence functions.
-- Analytic standard errors treat `p(X)` as known; use the bootstrap when the
-  propensity model is estimated and you need the efficiency gain reflected.
 
 See [`docs/rfc/qte_two_month_plan.md`](../rfc/qte_two_month_plan.md) for the
 full work plan and its evidence.

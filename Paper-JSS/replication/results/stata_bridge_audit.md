@@ -1,11 +1,11 @@
 # Stata Bridge Audit
 
 Status: PASS
-Stata modules: 87
-R-joined Stata modules: 87
+Stata modules: 88
+R-joined Stata modules: 88
 Py-Stata-only migration modules: none
 Pending scripted bridges: none
-Reproducibility-report modules: 87
+Reproducibility-report modules: 88
 
 This audit does not require Stata. It verifies the frozen Stata bridge:
 each `_Stata.json` must have a matching `.do` file, non-empty rows,
@@ -19,13 +19,13 @@ separate Stata license.
 | `02_iv` | 7 | R+Stata | 18 MP | ivregress 2sls, vce(robust) small |
 | `03_hdfe` | 2 | R+Stata | 18 MP | reghdfe, absorb(firm year) vce(unadjusted) |
 | `04_csdid` | 19 | R+Stata | 18 MP | csdid ... method(reg) long2 \| estat simple/event/group/calendar |
-| `05_sunab` | 8 | R+Stata | 18 MP | eventstudyinteract Y rel_dummies, cohort(first_treat) control_cohort(nevertreat) absorb(i.countyreal i.year) vce(cluster countyreal) |
+| `05_sunab` | 10 | R+Stata | 18 MP | eventstudyinteract Y rel_dummies, cohort(first_treat) control_cohort(nevertreat) absorb(i.countyreal i.year) vce(cluster countyreal) |
 | `06_rd` | 6 | R+Stata | 18 MP | rdrobust Y X, c(0) |
 | `07_scm` | 20 | R+Stata | 18 MP | synth gdppc gdppc(1955..1969), trunit(.) trperiod(1970) nested |
 | `08_dml` | 1 | R+Stata | 18 MP | DML2 PLR: foldwise OLS residualization and pooled orthogonal score |
 | `09_rddensity` | 6 | R+Stata | 18 MP | rddensity x, c(0) |
 | `10_honest_did` | 10 | R+Stata | 18 MP | honestdid, b(b) vcov(V) numpre(3) mvec(...) delta(sd) |
-| `11_psm` | 4 | R+Stata | 18 MP | teffects psmatch (re78) (treat ..., logit), atet nneighbor(1) |
+| `11_psm` | 5 | R+Stata | 18 MP | teffects psmatch (re78) (treat ..., logit), atet nneighbor(1); psmatch2 treat ..., outcome(re78) logit neighbor(1) ai(1) ties |
 | `12_sdid` | 2 | R+Stata | 18 MP | sdid cigsale state year treated, vce(placebo) |
 | `14_ols_cluster` | 3 | R+Stata | 18 MP | regress lemp treat year, vce(cluster countyreal) |
 | `15_hdfe_cluster` | 2 | R+Stata | 18 MP | reghdfe y x1 x2, absorb(firm year) vce(cluster firm) |
@@ -43,7 +43,7 @@ separate Stata license.
 | `27_glmm_aghq` | 3 | R+Stata | 18 MP | melogit y x1 \|\| gid:, intpoints(8) |
 | `28_frontier` | 7 | R+Stata | 18 MP | frontier lny lnk lnl, distribution(hnormal) |
 | `29_panel_sfa` | 5 | R+Stata | 18 MP | constraint 1 [mu]_cons = 0; xtfrontier lny lnk lnl, ti constraints(1) |
-| `30_oaxaca` | 10 | R+Stata | 18 MP | oaxaca log_wage educ exper, by(female) [vce(robust) fixed] |
+| `30_oaxaca` | 14 | R+Stata | 18 MP | oaxaca log_wage educ exper, by(female) [vce(robust) fixed] [weight(1) detail] |
 | `31_dfl` | 6 | R+Stata | 18 MP | Newton-Raphson logit P(group==0\|educ,exper); reference=1 reweights group 0 to group 1 covariates |
 | `32_rif` | 6 | R+Stata | 18 MP | Hmisc type-7 quantile + R stats::density binned Gaussian density + groupwise RIF-OLS decomposition |
 | `33_var` | 11 | R+Stata | 18 MP | var y1 y2, lags(1/2) |
@@ -98,12 +98,14 @@ separate Stata license.
 | `85_twfe_event_study` | 8 | R+Stata | 18 MP | reghdfe y d_m4 d_m3 d_m2 d_p0 d_p1 d_p2 d_p3 d_p4, absorb(unit time) vce(cluster unit) |
 | `86_fect` | 99 | R+Stata | 18 MP | fect Y, treat(D) unit(id) time(time) cov(X1 X2) method(fe\|ife\|mc) force(two-way) tol(1e-12) maxiterations(20000) [r(2) \| lambda(0.002)] |
 | `87_interflex` | 17 | R+Stata | 18 MP | interflex Y D X Z1, type(linear\|binning\|kernel) vce(robust) neval(5) cutoffs(0.3 1.7) bw(1) |
-| `88_rdbwselect` | 64 | R+Stata | 18 MP | rdbwselect y x, c(0) bwselect(mserd) |
+| `88_rdbwselect` | 68 | R+Stata | 18 MP | rdbwselect y x, c(0) bwselect(mserd) |
 | `89_rdms` | 15 | R+Stata | 18 MP | rdms y x1 x2 z, cvar(Cvar C2var) |
 | `90_eivreg` | 8 | R+Stata | 18 MP | eivreg y x1 x2 z [aw=w], r(x1 .8 x2 .7) |
 | `91_biprobit` | 10 | R+Stata | 18 MP | biprobit (y1 = x1 x3) (y2 = x2 x3), tolerance(1e-12) ltolerance(1e-14) nrtolerance(1e-14) |
+| `92_lpdid_nonabsorbing` | 18 | R+Stata | 18 MP |  |
 
 ## Warnings
 
 - 82_staggered has neither stata_command, identification_note, nor stata_bridge_status
 - 83_lpdid has neither stata_command, identification_note, nor stata_bridge_status
+- 92_lpdid_nonabsorbing has neither stata_command, identification_note, nor stata_bridge_status

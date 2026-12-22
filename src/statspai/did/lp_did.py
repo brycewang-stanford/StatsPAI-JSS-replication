@@ -14,9 +14,15 @@ Econometrics*, 40(7), 741-758. [@dube2025local]
    to reghdfe's 1e-7 solver tolerance, standard errors to 1e-8, identical
    per-horizon sample sizes; ``tests/test_lp_did_lpdid_reference.py`` and the
    parity suite's module ``83_lpdid``). The clean-control window at lead
-   ``h < 0`` is ``[t+h, t-1]``, lpdid's ``CCS_m<h> = CCS_0`` rule. Not
-   verified against ``lpdid``: non-absorbing (switch-off) treatments, the
-   ``rw`` reweighting option, and covariates.
+   ``h < 0`` is ``[t+h, t-1]``, lpdid's ``CCS_m<h> = CCS_0`` rule. A
+   treatment that switches off and on again is handled by ``nonabsorbing=``
+   and ``first_treatment=`` (``_lp_did_nonabsorbing.py``), pinned against
+   ``lpdid``'s ``nonabsorbing()`` option on panels with entries, exits and
+   re-entries (``tests/reference_parity/test_lp_did_nonabsorbing_stata.py``).
+   ``reweight=True`` is pinned against ``rw``, with and without a
+   covariate (``tests/reference_parity/test_lp_did_reweight_stata.py``).
+   Covariates, outcome lags and absorbed effects are pinned in
+   ``tests/reference_parity/test_lp_did_covariates_stata.py``.
 
 Scope
 -----
@@ -44,14 +50,16 @@ base period fixed within each horizon regression.
 - Joint tests across horizons (e.g., H0: all placebos = 0) are NOT
   implemented in this first cut. Use ``sp.honest_did`` on the
   event-study output for parallel-trends sensitivity.
-- Weighting: untreated-unit aggregation uses equal weights per the
-  paper's "regression LP-DiD"; the reweighted variant is out of scope
-  for this MVP.
+- Weighting: the default regression weights each period's effect by the
+  variance of treatment in it; ``reweight=True`` weights every treated
+  observation equally.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+import warnings
+from functools import partial
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -63,8 +71,28 @@ from ..core._call_record import records_call
 from ..core._covariates import expands_categorical_covariates as _expands_categorical
 from ..core._vcov_spec import accepts_vce
 from ..core.results import CausalResult
+from ..exceptions import DataInsufficient, MethodIncompatibility
 from . import _core as _dc
-from .event_study import _outer_sum, _unsortable
+from ._lp_did_checks import (
+    _check_lags,
+    _check_n_boot,
+    _check_pre_mean,
+    _check_weights,
+    _check_window,
+    _warn_if_spells,
+)
+from ._lp_did_core import (  # noqa: F401
+    _baseline,
+    _build_lp_did_sample,
+    _equally_weighted_att,
+    _is_spanned,
+    _lag_columns,
+    _ols_with_cluster_se,
+    _stable_zero_window,
+    _stable_zero_window_by_unit,
+)
+from ._lp_did_nonabsorbing import NonabsorbingDesign, has_reversal
+from ._lp_did_wild import wild_lp_did
 
 
 @records_call("lp_did")
@@ -80,10 +108,24 @@ def lp_did(
     *,
     horizons: Tuple[int, int] = (-3, 5),
     controls: Optional[List[str]] = None,
-    clean_controls: str = "not_yet_treated",
+    clean_controls: Optional[str] = None,
     time_fe: bool = True,
     cluster: Optional[str] = None,
     alpha: float = 0.05,
+    nonabsorbing: Optional[int] = None,
+    first_treatment: bool = False,
+    one_off: bool = False,
+    reweight: bool = False,
+    fixed_sample: bool = False,
+    pre_mean: Optional[Union[int, str]] = None,
+    n_boot: Optional[int] = None,
+    seed: Optional[int] = None,
+    y_lags: Optional[int] = None,
+    dy_lags: Optional[int] = None,
+    absorb: Optional[Union[str, List[str]]] = None,
+    weights: Optional[str] = None,
+    pooled_post: Optional[Tuple[int, int]] = None,
+    pooled_pre: Optional[Tuple[int, int]] = None,
 ) -> CausalResult:
     """Local-Projections DiD event-study estimator.
 
@@ -99,27 +141,131 @@ def lp_did(
         Integer-valued time column. Values must be consecutive or LP-DiD
         cannot compute long differences at each horizon.
     treatment : str
-        Binary time-varying treatment indicator (0/1). Units may switch
-        from 0 to 1; switch-off events are treated as separate events
-        per the LP-DiD identification as implemented here (not verified against
-        the published paper).
+        Binary time-varying treatment indicator (0/1). When some units
+        leave treatment (and possibly return), pass ``nonabsorbing=`` or
+        ``first_treatment=True``; without either the absorbing-treatment
+        sample rule is applied to the reversing panel and a warning says so.
     horizons : (int, int), default ``(-3, 5)``
         Inclusive (min, max) event-time horizons. Negative values are
         placebo pre-treatment leads.
     controls : list of str, optional
         Additional covariates added to each horizon-h regression.
-    clean_controls : {'not_yet_treated', 'never_treated'}, default
-        ``'not_yet_treated'``.
-        Which untreated units to include as controls at each horizon.
+    clean_controls : {'not_yet_treated', 'never_treated', 'stabilized'}, optional
+        Which observations serve as controls at each horizon. The default is
+        ``'not_yet_treated'``, or ``'stabilized'`` when ``nonabsorbing=`` is
+        given.
         'not_yet_treated' keeps units whose treatment == 0 from t−1
-        through t+h; 'never_treated' keeps only units that never
-        treated during the sample.
+        through t+h (with ``nonabsorbing=`` or ``first_treatment=``: units
+        untreated in every period up to t+h); 'never_treated' keeps only
+        units never treated during the sample; 'stabilized' (needs
+        ``nonabsorbing=``) keeps every observation whose treatment status
+        did not change in the ``nonabsorbing`` periods before t nor up to
+        t+h, treated or not.
     time_fe : bool, default True
         Include calendar-time fixed effects.
     cluster : str, optional
         Cluster variable for robust SE (defaults to ``unit``).
     alpha : float, default 0.05
         Significance level for confidence intervals.
+    nonabsorbing : int, optional
+        For a treatment that can be reversed (units leave treatment and may
+        return): the number of periods ``L`` after which the effect of a
+        treatment event is assumed to stop changing. Stata
+        ``lpdid, nonabsorbing(L)``. The treated arm is every entry into
+        treatment whose unit had no change of status in the ``L`` periods
+        before and stays treated through t+h; exits are not events, they make
+        the unit unclean for ``L`` periods. With the default
+        ``clean_controls='stabilized'`` a unit whose status has been stable
+        for ``L`` periods is a control again, at 0 or at 1. ``β_h`` is then
+        the effect of entering treatment and staying treated for h periods.
+        A short ``L`` keeps more observations and assumes more: check that
+        the estimates stop moving as ``L`` grows.
+    first_treatment : bool, default False
+        Keep only each unit's first entry into treatment in the treated arm
+        (``lpdid, nonabsorbing(, firsttreat)``). With
+        ``clean_controls='not_yet_treated'`` (the default when
+        ``nonabsorbing`` is not given) or ``'never_treated'`` this is the
+        effect of entering for the first time and staying treated against
+        remaining untreated, and needs no stabilization assumption. Later
+        spells of the same unit are not used.
+    one_off : bool, default False
+        The treatment is a shock confined to one period (a hurricane, a
+        strike): the indicator is 1 in the period of the shock and 0 after
+        it, although the effect may last (``lpdid``'s ``oneoff``). Every 1 is
+        an event and the return to 0 is not an exit. Needs ``nonabsorbing=L``
+        (effect stable ``L`` periods after a shock) or
+        ``first_treatment=True`` (first shock). With ``nonabsorbing=L`` an
+        event is a shock with no other shock in the ``L`` periods before it
+        nor up to t+h, and the whole window must be observed, so the first
+        ``L`` periods of the panel are not used. With
+        ``first_treatment=True`` later shocks do not remove a unit, so a lag
+        includes the effect of any further shock by then.
+    reweight : bool, default False
+        Estimate the equally weighted ATT (``lpdid``'s ``rw``): the mean over
+        treated observations of the long difference minus the mean long
+        difference of the clean controls in the same period. The default
+        regression gives a variance-weighted average instead, with positive
+        weights that favour periods where the treated and control shares are
+        balanced. The two agree when effects are homogeneous. With
+        ``controls`` the estimator is regression adjustment: period effects
+        and slopes come from the clean controls, so effects may vary with the
+        covariates.
+    fixed_sample : bool, default False
+        Use the same observations at every horizon h >= 0, so that the path of
+        the estimates is not moved by units leaving the sample (``lpdid``'s
+        ``nocomp``). An observation is kept when it is in the sample of every
+        one of those horizons, which costs the entries of the last ``h_max``
+        periods. A lead uses the same observations where its own outcome is
+        observed. With a stabilization window (``nonabsorbing=L``) the leads
+        are held to the same observations too.
+    pre_mean : int or 'max', optional
+        Measure changes from the mean outcome of the last ``pre_mean`` periods
+        before t, or of all of them with ``'max'``, instead of from Y_{t−1}
+        alone (``lpdid``'s ``pmd``). It is less noisy when the outcome has
+        little serial correlation and leans on parallel trends over the whole
+        baseline. With ``nonabsorbing=L`` every baseline period must itself be
+        clean, which costs ``pre_mean`` more periods, and ``'max'`` is not
+        available. Horizon −1 is then no longer the zero reference: it is
+        estimated like any other lead (``lpdid`` leaves it at 0).
+    n_boot : int, optional
+        Take p-values and confidence intervals from a wild cluster bootstrap
+        with this many draws (``lpdid``'s ``bootstrap()``), for every horizon
+        and both pooled windows. Use it with few clusters, or few treated
+        ones, where the normal approximation rejects too often. Rademacher
+        weights, null imposed; the interval inverts the test and need not be
+        symmetric. With G clusters and ``2**G <= n_boot`` all sign vectors are
+        used once and the result does not depend on ``seed``. ``se`` stays the
+        cluster-robust standard error. Not available for ``reweight=True``
+        with ``controls``, which is not one regression.
+    seed : int, optional
+        Seed of the bootstrap draws.
+    y_lags : int, optional
+        Control for the outcome in the ``y_lags`` periods before t
+        (``lpdid``'s ``ylags()``).
+    dy_lags : int, optional
+        Control for the ``dy_lags`` changes of the outcome before t, the
+        first being Y_{t−1} − Y_{t−2} (``lpdid``'s ``dylags()``). Outcome
+        lags fit the shallow leads exactly: with ``y_lags=k`` every lead down
+        to −k is zero by construction and is reported as NaN with a warning
+        (−k−1 with ``dy_lags=k``). Judge pre-trends on deeper leads.
+    absorb : str or list of str, optional
+        Categorical columns whose effects are added to the period effects
+        (``lpdid``'s ``absorb()``). Unit effects are already removed by
+        differencing; absorbing the unit adds unit-specific linear trends.
+        With ``reweight=True`` outcome lags and absorbed effects enter the
+        regression adjustment, like ``controls``.
+    weights : str, optional
+        Column of sampling weights, read at t (``lpdid``'s ``weights()``).
+        Only their relative size matters. Rows with a missing or zero weight
+        leave the regression. With ``reweight=True`` the estimate is the
+        weighted mean effect over treated observations.
+    pooled_post, pooled_pre : (int, int), optional
+        Event-time windows, ends included, of the pooled estimates in
+        ``model_info['pooled']`` (``lpdid``'s ``post_pooled()`` and
+        ``pre_pooled()``), e.g. ``pooled_post=(1, 4)``,
+        ``pooled_pre=(-4, -3)``. The defaults are ``(0, h_max)`` and
+        ``(h_min, -2)``. The sample is the one that is clean over the whole
+        window.
 
     Returns
     -------
@@ -127,6 +273,26 @@ def lp_did(
         ``estimate`` is the ATT at horizon 0 (``β_0``); the full
         event-study is in ``model_info['event_study']`` with the
         canonical columns via :func:`statspai.did._core.event_study_frame`.
+        A horizon whose sample has no period holding both a treated
+        observation and a clean control is not identified: it is reported
+        as NaN with a ``UserWarning`` and listed in
+        ``model_info['horizons_without_comparison']``.
+
+    Raises
+    ------
+    DataInsufficient
+        Horizon 0 has no period with both a treated observation and a
+        clean control.
+    MethodIncompatibility
+        ``nonabsorbing`` is not a positive integer,
+        ``clean_controls='stabilized'`` is given without ``nonabsorbing``,
+        ``one_off`` is given without ``nonabsorbing`` or ``first_treatment``
+        or with a first shock against stabilized controls, ``pre_mean`` is
+        not a positive integer or ``'max'`` (or is ``'max'`` with a
+        stabilization window), ``y_lags`` or ``dy_lags`` is not a positive
+        integer, ``weights`` holds a negative value, a pooled window is not
+        ordered or on the wrong side of t, ``n_boot`` is below 99 or meets ``reweight=True`` with
+        covariates, or a non-absorbing mode meets duplicate unit-period rows.
 
     Examples
     --------
@@ -158,12 +324,95 @@ def lp_did(
     (not verified against the published paper); switching to
     ``clean_controls='never_treated'`` removes the cleanest subset of
     controls at the cost of ignoring late-treated units.
+
+    **Treatment that switches off and on again.** Three questions can be
+    asked of such a panel and each has its own call:
+
+    * the effect of a treatment event, every spell counted, under effect
+      stabilization: ``nonabsorbing=L``;
+    * the effect of entering for the first time and staying treated:
+      ``first_treatment=True``;
+    * the same against never-treated units only:
+      ``first_treatment=True, clean_controls='never_treated'``.
+
+    When the indicator marks shocks that last one period, add
+    ``one_off=True`` to any of them. Without it a unit has to stay treated
+    through t+h to count, and no shock does.
+
+    In these modes periods are matched on the calendar: the panel is
+    completed to the full unit x period grid, a missing row is a missing
+    outcome, and the time column's sorted distinct values are taken to be
+    consecutive periods. The estimates reproduce Stata ``lpdid``'s
+    ``nonabsorbing()`` option. ``sp.did_multiplegt_dyn`` (no restriction on
+    carry-over, ``by_path=`` to separate the paths), ``sp.fect`` and
+    ``sp.panel_match`` answer neighbouring questions; see the guide
+    "Treatment that switches off and on again".
     """
-    if clean_controls not in {"not_yet_treated", "never_treated"}:
+    nonabs_mode = nonabsorbing is not None or bool(first_treatment)
+    if clean_controls is None:
+        clean_controls = "stabilized" if nonabsorbing is not None else "not_yet_treated"
+    if clean_controls not in {"not_yet_treated", "never_treated", "stabilized"}:
         raise ValueError(
             f"clean_controls={clean_controls!r} must be "
-            "'not_yet_treated' or 'never_treated'"
+            "'not_yet_treated', 'never_treated' or 'stabilized'"
         )
+    if nonabsorbing is not None and (
+        isinstance(nonabsorbing, bool)
+        or int(nonabsorbing) != nonabsorbing
+        or int(nonabsorbing) < 1
+    ):
+        raise MethodIncompatibility(
+            f"nonabsorbing must be a positive integer, got {nonabsorbing!r}.",
+            recovery_hint=(
+                "Pass the number of periods after which the effect of a "
+                "treatment event is assumed stable, e.g. nonabsorbing=5."
+            ),
+            diagnostics={"nonabsorbing": repr(nonabsorbing)},
+        )
+    if clean_controls == "stabilized" and nonabsorbing is None:
+        raise MethodIncompatibility(
+            "clean_controls='stabilized' needs the stabilization window: "
+            "units return to the control group once their treatment status "
+            "has been stable for that many periods.",
+            recovery_hint=(
+                "Pass nonabsorbing=L, or use clean_controls='not_yet_treated' "
+                "/ 'never_treated' with first_treatment=True."
+            ),
+            diagnostics={"clean_controls": clean_controls},
+        )
+    if one_off and not nonabs_mode:
+        raise MethodIncompatibility(
+            "one_off=True needs to know which units are clean after a shock.",
+            recovery_hint=(
+                "Pass nonabsorbing=L (effect stable L periods after a shock) "
+                "or first_treatment=True (first shock against units not yet "
+                "hit)."
+            ),
+            diagnostics={"one_off": True},
+        )
+    if one_off and first_treatment and clean_controls == "stabilized":
+        raise MethodIncompatibility(
+            "one_off=True with first_treatment=True compares a first shock "
+            "with units never hit so far; 'stabilized' controls are not "
+            "available for it.",
+            recovery_hint=(
+                "Use clean_controls='not_yet_treated' or 'never_treated', or "
+                "drop first_treatment to use every shock with nonabsorbing=L."
+            ),
+            diagnostics={"clean_controls": clean_controls},
+        )
+
+    windowed = nonabsorbing is not None and not (
+        first_treatment and clean_controls != "stabilized"
+    )
+    _check_pre_mean(pre_mean, windowed)
+    _check_lags(y_lags=y_lags, dy_lags=dy_lags)
+    effects = [absorb] if isinstance(absorb, str) else list(absorb or [])
+    effects = [c for c in dict.fromkeys(effects) if not (time_fe and c == time)]
+    _check_n_boot(n_boot, bool(reweight and (controls or y_lags or dy_lags or effects)))
+
+    _check_window("pooled_post", pooled_post, 0, None)
+    _check_window("pooled_pre", pooled_pre, None, -2 if pre_mean is None else -1)
 
     df = data.copy()
     check_columns(
@@ -175,6 +424,8 @@ def lp_did(
             "treatment": treatment,
             "controls": None if controls is None else list(controls),
             "cluster": cluster,
+            "absorb": effects or None,
+            "weights": weights,
         },
         function="sp.lp_did",
     )
@@ -182,7 +433,54 @@ def lp_did(
     # Ensure sorted and treatment binary.
     if not set(df[treatment].dropna().unique()) <= {0, 1}:
         raise ValueError(f"Treatment column {treatment!r} must be binary 0/1")
+    if weights is not None:
+        _check_weights(df[weights])
+    if nonabs_mode:
+        # A row without a unit or a period has no place on the calendar grid.
+        df = df[df[unit].notna() & df[time].notna()]
     df = df.sort_values([unit, time]).reset_index(drop=True)
+
+    regressors = list(controls or []) + _lag_columns(
+        df, y, unit, time, int(y_lags or 0), int(dy_lags or 0), nonabs_mode
+    )
+    cluster_var = cluster if cluster is not None else unit
+    design: Optional[NonabsorbingDesign] = None
+    if nonabs_mode:
+        if bool(df.duplicated([unit, time]).any()):
+            raise MethodIncompatibility(
+                "nonabsorbing= / first_treatment= need one row per unit and "
+                f"period; ({unit!r}, {time!r}) has duplicates.",
+                recovery_hint="Aggregate to one row per unit and period first.",
+                diagnostics={"n_duplicates": int(df.duplicated([unit, time]).sum())},
+            )
+        design = NonabsorbingDesign(
+            df,
+            y=y,
+            unit=unit,
+            time=time,
+            treatment=treatment,
+            stabilization=None if nonabsorbing is None else int(nonabsorbing),
+            first_treatment=bool(first_treatment),
+            clean_controls=clean_controls,
+            carry=regressors + effects + [cluster_var] + ([weights] if weights else []),
+            one_off=bool(one_off),
+            pre_mean=pre_mean,
+        )
+        if one_off:
+            _warn_if_spells(df, unit, treatment)
+    elif has_reversal(df, unit, treatment):
+        warnings.warn(
+            f"sp.lp_did: treatment {treatment!r} switches back off in some "
+            "units, and the absorbing-treatment sample rule is being applied: "
+            "every entry is an event whether or not the unit stays treated, "
+            "and a unit that left treatment is a control again one period "
+            "later. Pass nonabsorbing=L (effects assumed stable after L "
+            "periods, Stata lpdid's nonabsorbing(L)) or first_treatment=True "
+            "(first entry against not-yet-treated units), and add "
+            "one_off=True if each 1 is a shock confined to one period.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     # Long-panel treatment change Δd_{i,t}.
     df["_d_prev"] = df.groupby(unit)[treatment].shift(1)
@@ -190,11 +488,8 @@ def lp_did(
 
     # Identify "newly treated" events: delta_d == 1 (switch on).
     # LP-DiD canonical spec uses these as the treated arm at event time t.
-    # Switch-off events (delta_d == -1) are outside this MVP.
-    # Switch-off events: handled as described below; the published paper's
-    # treatment of them has not been verified against this implementation.
-
-    cluster_var = cluster if cluster is not None else unit
+    # A treatment that also switches off goes through ``design`` above
+    # (nonabsorbing= / first_treatment=), not through this rule.
 
     h_min, h_max = horizons
     if h_min > h_max:
@@ -208,16 +503,21 @@ def lp_did(
     else:
         never_treated_ids = None  # unused
 
-    # Per-horizon regression
-    es_rows: List[Dict[str, Any]] = []
-    horizon_range = list(range(h_min, h_max + 1))
-    horizon_scores: Dict[int, Dict[Any, float]] = {}
+    extra_cols = [
+        c
+        for c in dict.fromkeys([cluster_var] + effects + ([weights] if weights else []))
+        if c not in (unit, time)
+    ]
 
-    for h in horizon_range:
-        # Build long-difference sample: for each (i, t) where Δd_{i,t} is
-        # observed, check that (i, t+h) exists, and that the "clean control"
-        # condition holds across the relevant window.
+    def _own_sample(h: int) -> Optional[pd.DataFrame]:
+        rows = _unweighted_sample(h)
+        if rows is None or weights is None:
+            return rows
+        return rows[(rows[weights] > 0).to_numpy()]
 
+    def _unweighted_sample(h: int) -> Optional[pd.DataFrame]:
+        if design is not None:
+            return design.sample(h)
         rows = _build_lp_did_sample(
             df=df,
             y=y,
@@ -225,11 +525,98 @@ def lp_did(
             time=time,
             treatment=treatment,
             h=h,
-            controls=controls or [],
+            controls=regressors,
             clean_controls=clean_controls,
             never_treated_ids=never_treated_ids,
+            extra_cols=extra_cols,
+            pre_mean=pre_mean,
         )
-        if rows is None or len(rows) == 0:
+        # A row with no cluster cannot enter the cluster-robust variance, so
+        # it does not enter the regression either (as Stata's vce(cluster)).
+        # Nor does a row whose absorbed effect is unknown.
+        needed = effects + ([] if cluster is None else [cluster_var])
+        if rows is None or not needed:
+            return rows
+        return rows[rows[needed].notna().all(axis=1).to_numpy()]
+
+    common: Optional[pd.Index] = None
+    if fixed_sample:
+        for h in range(h_min if windowed else max(h_min, 0), h_max + 1):
+            rows = _own_sample(h)
+            index = pd.Index([]) if rows is None else rows.index
+            common = index if common is None else common.intersection(index)
+
+    def _sample(h: int) -> Optional[pd.DataFrame]:
+        rows = _own_sample(h)
+        if rows is None or common is None:
+            return rows
+        return rows[rows.index.isin(common)]
+
+    estimator = partial(
+        _equally_weighted_att if reweight else _ols_with_cluster_se,
+        absorb=effects,
+        weights=weights,
+    )
+
+    def _spanned(rows: pd.DataFrame, y_col: str) -> bool:
+        if not (y_lags or dy_lags or effects):
+            return False
+        return _is_spanned(
+            rows,
+            y_col=y_col,
+            x_cols=["_delta_d"] + regressors,
+            time_col=time,
+            time_fe=time_fe,
+            absorb=effects,
+        )
+
+    def _bootstrap(
+        rows: pd.DataFrame, y_col: str, se: Optional[float]
+    ) -> Optional[Tuple[float, float, float]]:
+        if n_boot is None or se is None or not (np.isfinite(se) and se > 0):
+            return None
+        return wild_lp_did(
+            rows,
+            y_col=y_col,
+            x_cols=["_delta_d"] + regressors,
+            time_col=time,
+            cluster_col=cluster_var,
+            time_fe=time_fe,
+            absorb=effects,
+            weights=weights,
+            reweight=bool(reweight),
+            n_boot=int(n_boot),
+            seed=seed,
+            alpha=alpha,
+            se=float(se),
+        )
+
+    # Per-horizon regression
+    es_rows: List[Dict[str, Any]] = []
+    horizon_range = list(range(h_min, h_max + 1))
+    horizon_scores: Dict[int, Dict[Any, float]] = {}
+    no_comparison: List[int] = []
+    spanned: List[int] = []
+
+    for h in horizon_range:
+        # Build long-difference sample: for each (i, t) where Δd_{i,t} is
+        # observed, check that (i, t+h) exists, and that the "clean control"
+        # condition holds across the relevant window.
+
+        rows = _sample(h)
+        usable = (
+            rows is not None and len(rows) > 0 and _has_comparison(rows, time, time_fe)
+        )
+        if usable and _spanned(rows, "_dy"):
+            usable = False
+            spanned.append(h)
+        elif not usable:
+            no_comparison.append(h)
+        if rows is None or not usable:
+            # No sample, or no period in it holds both a treated observation
+            # and a clean control: the coefficient is not identified (the
+            # treated indicator is collinear with the period effects). Or the
+            # covariates fit the treatment or the outcome exactly.
             es_rows.append(
                 {
                     "relative_time": h,
@@ -239,16 +626,16 @@ def lp_did(
                     "ci_lower": np.nan,
                     "ci_upper": np.nan,
                     "type": "placebo" if h < 0 else "dynamic",
-                    "n_obs": 0,
+                    "n_obs": 0 if rows is None else int(len(rows)),
                 }
             )
             continue
 
         # Regression: Δy ~ Δd + controls + time FE
         y_col = "_dy"
-        x_cols = ["_delta_d"] + (controls or [])
+        x_cols = ["_delta_d"] + regressors
         horizon_scores[h] = {}
-        beta_h, se_h, n_obs = _ols_with_cluster_se(
+        beta_h, se_h, n_obs = estimator(
             rows,
             y_col=y_col,
             x_cols=x_cols,
@@ -283,6 +670,56 @@ def lp_did(
                 "n_obs": int(n_obs),
             }
         )
+        boot = _bootstrap(rows, y_col, se_h)
+        if boot is not None:
+            es_rows[-1].update(zip(("pvalue", "ci_lower", "ci_upper"), boot))
+
+    if 0 in no_comparison:
+        raise DataInsufficient(
+            "sp.lp_did: at horizon 0 no period holds both a unit entering "
+            f"treatment and a clean control (clean_controls={clean_controls!r}), "
+            "so the effect is not identified.",
+            recovery_hint=(
+                "Widen the control group: clean_controls='not_yet_treated', or "
+                "with a treatment that switches off nonabsorbing=L with a "
+                "smaller L. sp.check_absorbing describes the treatment paths."
+                + (
+                    " fixed_sample=True keeps only observations clean at every "
+                    "horizon: shorten horizons or drop it."
+                    if fixed_sample
+                    else ""
+                )
+            ),
+            diagnostics={
+                "clean_controls": clean_controls,
+                "horizons_without_comparison": no_comparison,
+            },
+        )
+    if no_comparison:
+        warnings.warn(
+            f"sp.lp_did: horizon(s) {no_comparison} have no period with both a "
+            "treated observation and a clean control and are not estimable "
+            "(reported as NaN).",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    if 0 in spanned:
+        raise DataInsufficient(
+            "sp.lp_did: at horizon 0 the covariates and absorbed effects "
+            "reproduce the treatment indicator, so its effect is not identified.",
+            recovery_hint="Drop absorb= columns that determine treatment timing.",
+            diagnostics={"absorb": effects, "horizons_fitted_exactly": spanned},
+        )
+    if spanned:
+        warnings.warn(
+            f"sp.lp_did: at horizon(s) {spanned} the covariates fit the long "
+            "difference or the treatment exactly, so there is nothing to "
+            "estimate (reported as NaN). Outcome lags do this to the shallow "
+            "leads; judge pre-trends on deeper ones.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     es_df = _dc.event_study_frame(es_rows)
 
@@ -307,26 +744,30 @@ def lp_did(
     # control through ``t+H`` (the horizon-``H`` sample); and the mirror
     # image over the pre window ``[h_min, -2]`` (``-1`` is the reference).
     pooled: Dict[str, Any] = {}
+    post = pooled_post or (0, h_max)
+    pre = pooled_pre or (h_min, -2)
     for label, hs, h_anchor in (
-        ("post", list(range(0, h_max + 1)), h_max),
-        ("pre", list(range(h_min, -1)), h_min),
+        ("post", list(range(post[0], post[1] + 1)), post[1]),
+        ("pre", list(range(pre[0], pre[1] + 1)), pre[0]),
     ):
-        if not hs or (label == "post" and h_max < 0) or (label == "pre" and h_min > -2):
+        if not hs:
             continue
         pooled[label] = _pooled_lp_did(
             df=df,
             y=y,
             unit=unit,
             time=time,
-            treatment=treatment,
             hs=hs,
-            h_anchor=h_anchor,
-            controls=controls or [],
-            clean_controls=clean_controls,
-            never_treated_ids=never_treated_ids,
+            sample=None if h_anchor in no_comparison else _sample(h_anchor),
+            pooled_outcome=None if design is None else design.pooled_outcome(hs),
+            controls=regressors,
             cluster_var=cluster_var,
             time_fe=time_fe,
             alpha=alpha,
+            estimator=estimator,
+            pre_mean=pre_mean,
+            bootstrap=_bootstrap,
+            spanned=_spanned,
         )
 
     # Headline estimate: ATT at horizon 0.
@@ -344,7 +785,20 @@ def lp_did(
 
     return CausalResult(
         method="LP-DiD (Dube-Girardi-Jordà-Taylor 2023)",
-        estimand="ATT at event-time h=0",
+        estimand=(
+            "ATT at event-time h=0"
+            if not nonabs_mode
+            else (
+                f"ATT of {'a first' if first_treatment else 'a'} one-period "
+                "shock at event-time h=0"
+                if one_off
+                else (
+                    "ATT of a first entry into treatment at event-time h=0"
+                    if first_treatment
+                    else "ATT of an entry into treatment at event-time h=0"
+                )
+            )
+        ),
         estimate=headline_est,
         se=headline_se,
         pvalue=headline_p,
@@ -356,6 +810,18 @@ def lp_did(
             "event_study_vcov": es_vcov,
             "horizons": horizon_range,
             "clean_controls": clean_controls,
+            "nonabsorbing": None if nonabsorbing is None else int(nonabsorbing),
+            "first_treatment": bool(first_treatment),
+            "one_off": bool(one_off),
+            "reweight": bool(reweight),
+            "fixed_sample": bool(fixed_sample),
+            "pre_mean": pre_mean,
+            "inference": (
+                "cluster-robust"
+                if n_boot is None
+                else "wild cluster bootstrap (restricted, Rademacher)"
+            ),
+            "n_boot": None if n_boot is None else int(n_boot),
             "time_fe": time_fe,
             "cluster_var": cluster_var,
             "controls": controls,
@@ -364,6 +830,14 @@ def lp_did(
             # [h_min, -2]; each is {estimate, se, pvalue, ci_lower, ci_upper,
             # n_obs, horizons}.
             "pooled": pooled,
+            # Horizons whose sample had no treated-versus-control comparison.
+            "horizons_without_comparison": no_comparison,
+            # Horizons the covariates or absorbed effects fit exactly.
+            "horizons_fitted_exactly": spanned,
+            "y_lags": y_lags,
+            "dy_lags": dy_lags,
+            "absorb": effects or None,
+            "weights": weights,
             # Not implemented: joint placebo test + overall Wald across horizons
             # will follow a subsequent PR; left out here to keep MVP honest.
             "joint_placebo_test": None,
@@ -372,40 +846,46 @@ def lp_did(
     )
 
 
+def _has_comparison(sample: pd.DataFrame, time: str, time_fe: bool) -> bool:
+    """Whether the treated indicator varies where it has to.
+
+    With period effects the coefficient is identified only from periods that
+    hold both a treated observation and a control; without them, from the
+    sample holding both.
+    """
+    d = sample["_delta_d"]
+    if not time_fe:
+        return bool(d.nunique() > 1)
+    return bool((d.groupby(sample[time]).nunique() > 1).any())
+
+
 def _pooled_lp_did(
     *,
     df: pd.DataFrame,
     y: str,
     unit: str,
     time: str,
-    treatment: str,
     hs: List[int],
-    h_anchor: int,
+    sample: Optional[pd.DataFrame],
+    pooled_outcome: Optional[pd.DataFrame],
     controls: List[str],
-    clean_controls: str,
-    never_treated_ids: Optional[set],
     cluster_var: str,
     time_fe: bool,
     alpha: float,
+    estimator: Any,
+    pre_mean: Optional[Union[int, str]],
+    bootstrap: Any,
+    spanned: Any,
 ) -> Dict[str, Any]:
     """One pooled LP-DiD regression over the horizons ``hs``.
 
     Mirrors ``lpdid``: the left-hand side is the average of ``Y_{t+h}`` over
     ``hs`` minus ``Y_{t-1}`` and the sample is the clean-control sample of the
     anchor horizon (the end of the window), so every observation in it has a
-    clean window covering all of ``hs``.
+    clean window covering all of ``hs``. ``sample`` is that anchor sample;
+    ``pooled_outcome`` carries the averaged long difference when it has
+    already been formed on the calendar grid (the non-absorbing modes).
     """
-    sample = _build_lp_did_sample(
-        df=df,
-        y=y,
-        unit=unit,
-        time=time,
-        treatment=treatment,
-        h=h_anchor,
-        controls=controls,
-        clean_controls=clean_controls,
-        never_treated_ids=never_treated_ids,
-    )
     empty = {
         "estimate": np.nan,
         "se": np.nan,
@@ -417,19 +897,24 @@ def _pooled_lp_did(
     }
     if sample is None or len(sample) == 0:
         return empty
-    local = df[[unit, time, y]].copy()
-    grp = local.groupby(unit)[y]
-    local["_y_base"] = grp.shift(1)
-    leads = np.column_stack([grp.shift(-h).values for h in hs])
-    local["_y_avg"] = leads.mean(axis=1)
-    local["_dy_pooled"] = local["_y_avg"] - local["_y_base"]
+    if pooled_outcome is not None:
+        local = pooled_outcome
+    else:
+        local = df[[unit, time, y]].copy()
+        grp = local.groupby(unit)[y]
+        local["_y_base"] = _baseline(local, y, unit, pre_mean)
+        leads = np.column_stack([grp.shift(-h).values for h in hs])
+        local["_y_avg"] = leads.mean(axis=1)
+        local["_dy_pooled"] = local["_y_avg"] - local["_y_base"]
     merged = sample.merge(
         local[[unit, time, "_dy_pooled"]], on=[unit, time], how="left"
     )
     merged = merged[np.isfinite(merged["_dy_pooled"].values)]
     if len(merged) == 0:
         return empty
-    beta, se, n_obs = _ols_with_cluster_se(
+    if not _has_comparison(merged, time, time_fe) or spanned(merged, "_dy_pooled"):
+        return {**empty, "n_obs": int(len(merged))}
+    beta, se, n_obs = estimator(
         merged,
         y_col="_dy_pooled",
         x_cols=["_delta_d"] + controls,
@@ -445,247 +930,17 @@ def _pooled_lp_did(
         }
     z_crit = stats.norm.ppf(1 - alpha / 2)
     z = beta / se
+    pvalue, lower, upper = bootstrap(merged, "_dy_pooled", se) or (
+        2 * (1 - stats.norm.cdf(abs(z))),
+        beta - z_crit * se,
+        beta + z_crit * se,
+    )
     return {
         "estimate": float(beta),
         "se": float(se),
-        "pvalue": float(2 * (1 - stats.norm.cdf(abs(z)))),
-        "ci_lower": float(beta - z_crit * se),
-        "ci_upper": float(beta + z_crit * se),
+        "pvalue": float(pvalue),
+        "ci_lower": float(lower),
+        "ci_upper": float(upper),
         "n_obs": int(n_obs),
         "horizons": list(hs),
     }
-
-
-# -------------------------------------------------------------------
-# Helpers
-# -------------------------------------------------------------------
-
-
-def _build_lp_did_sample(
-    *,
-    df: pd.DataFrame,
-    y: str,
-    unit: str,
-    time: str,
-    treatment: str,
-    h: int,
-    controls: List[str],
-    clean_controls: str,
-    never_treated_ids: Optional[set],
-) -> Optional[pd.DataFrame]:
-    """Assemble the regression sample at horizon h.
-
-    For each unit × period where treatment change Δd_{i,t} is observed
-    (delta_d ∈ {-1, 0, 1}), include the observation if
-    - Y_{i, t+h} exists (period t+h observed for unit i),
-    - Y_{i, t-1} exists (already guaranteed since we computed delta_d),
-    - "clean control" condition holds: treatment is stable (equal to
-      pre-switch value) from t−1 through t+h for the control arm.
-
-    Returns a DataFrame with columns
-    [unit, time, _dy, _delta_d, *controls] or None if empty.
-    """
-    # Compute Δy_{i, t+h} = Y_{i, t+h} − Y_{i, t−1}
-    # In the long panel, Y_{i, t−1} is the lag of y at t; Y_{i, t+h} is the
-    # lead by h relative to t.
-    df_local = df.copy()
-    df_local["_y_base"] = df_local.groupby(unit)[y].shift(1)  # Y_{t−1}
-    df_local["_y_future"] = df_local.groupby(unit)[y].shift(-h)  # Y_{t+h}
-    df_local["_dy"] = df_local["_y_future"] - df_local["_y_base"]
-
-    # Clean control condition.
-    # For switch-on event at t (delta_d == 1):
-    #   control units have d_{t−1} == 0 AND stable 0 through t+h.
-    # For stay-at-zero control:
-    #   d_{t−1} == 0 AND d stays == 0 through t+h.
-    # We implement this by requiring, for each row:
-    #   treatment value at t equals treatment value at t-1 OR the unit is
-    #   "newly treated" (treated arm). The controls must have d == 0 from
-    #   t−1 through t+h.
-
-    # Stable-0 flag for each (i, t): treatment equals 0 for all periods in
-    # [t−1, t+h] for this unit. For h >= 0, we check [t−1, t+h]; for h < 0
-    # (placebo), we check [t+h, t−1] -- the periods whose outcomes enter the
-    # long difference Y_{t+h} - Y_{t-1}.  This is the Stata ``lpdid`` rule
-    # (``CCS_m<h> = CCS_0``: a control is any observation untreated at t,
-    # with the lead-h difference observed).  Requiring one period more,
-    # [t+h-1, t-1], drops the earliest observable calendar year at every
-    # lead: the pure-control observations it removes leave the coefficient
-    # unchanged but shift the residual degrees of freedom, and at the deepest
-    # lead it removes early switchers and moves the point estimate.
-    window_start_offset = min(-1, h)
-    window_end_offset = max(0, h)
-
-    is_stable_zero = _stable_zero_window(
-        df_local, unit, time, treatment, window_start_offset, window_end_offset
-    )
-
-    df_local["_stable_zero_window"] = is_stable_zero
-
-    # Sample: rows where Δy is computable AND
-    # (treated: delta_d == 1) OR
-    # (clean control: stable zero across the window AND
-    #   if clean_controls == 'never_treated', unit is in never_treated set)
-    treated_mask = df_local["_delta_d"] == 1
-    if clean_controls == "never_treated":
-        control_mask = (
-            df_local[unit].isin(never_treated_ids) & df_local["_stable_zero_window"]
-        )
-    else:
-        control_mask = df_local["_stable_zero_window"] & (df_local["_delta_d"] == 0)
-
-    keep = (treated_mask | control_mask) & df_local["_dy"].notna()
-    for c in controls:
-        keep &= df_local[c].notna()
-
-    sample = df_local.loc[keep, [unit, time, "_dy", "_delta_d"] + controls].copy()
-    if len(sample) == 0:
-        return None
-    # Ensure delta_d is coded 0/1 for the regression (treated = 1).
-    sample["_delta_d"] = sample["_delta_d"].clip(lower=0).astype(float)
-    return sample
-
-
-def _stable_zero_window(
-    df: pd.DataFrame, unit: str, time: str, treatment: str, lo: int, hi: int
-) -> np.ndarray:
-    """Rows whose unit has treatment 0 at every row position in ``[k+lo, k+hi]``.
-
-    The window is counted in **rows of the unit**, not calendar periods, and
-    must lie entirely inside the unit's rows. ``df`` is sorted by
-    ``[unit, time]`` with a default index.
-    """
-    codes = df.groupby(unit).ngroup().to_numpy()
-    n = len(codes)
-    if n == 0:
-        return np.zeros(0, dtype=bool)
-    new_run = np.r_[True, codes[1:] != codes[:-1]]
-    times = df[time]
-    tied = (
-        bool(times.isna().any())
-        or bool(df.duplicated([unit, time]).any())
-        or int(new_run.sum()) != len(np.unique(codes))
-    )
-    if tied:
-        # Ties in (unit, time) leave the within-unit order to the sort; only
-        # the per-unit definition reproduces it.
-        return _stable_zero_window_by_unit(df, unit, time, treatment, lo, hi)
-    starts = np.flatnonzero(new_run)
-    run_id = np.cumsum(new_run) - 1
-    sizes = np.diff(np.r_[starts, n])
-    pos = np.arange(n) - starts[run_id]
-    inside = (pos + lo >= 0) & (pos + hi < sizes[run_id]) & (codes >= 0)
-    not_zero = np.r_[0, np.cumsum(~(df[treatment].to_numpy() == 0))]
-    rows = np.flatnonzero(inside)
-    out = np.zeros(n, dtype=bool)
-    out[rows] = not_zero[rows + hi + 1] == not_zero[rows + lo]
-    return out
-
-
-def _stable_zero_window_by_unit(
-    df: pd.DataFrame, unit: str, time: str, treatment: str, lo: int, hi: int
-) -> np.ndarray:
-    """Per-unit definition of :func:`_stable_zero_window` (tied rows)."""
-    out = np.zeros(len(df), dtype=bool)
-    for _uid, idx in df.groupby(unit).groups.items():
-        u_df = df.loc[idx].sort_values(time)
-        treat_vals = u_df[treatment].values
-        n = len(treat_vals)
-        for k in range(n):
-            w_lo = k + lo
-            w_hi = k + hi
-            if w_lo < 0 or w_hi >= n:
-                continue
-            if np.all(treat_vals[w_lo : w_hi + 1] == 0):
-                out[u_df.index[k]] = True
-    return out
-
-
-def _ols_with_cluster_se(
-    sample: pd.DataFrame,
-    *,
-    y_col: str,
-    x_cols: List[str],
-    time_col: str,
-    cluster_col: str,
-    time_fe: bool,
-    scores_out: Optional[Dict[Any, float]] = None,
-) -> Tuple[float, Optional[float], int]:
-    """OLS with cluster-robust SE. Returns (β on first x, SE on first x, n).
-
-    When ``scores_out`` is a dict it is filled with the per-cluster
-    influence of the first coefficient, ``sqrt(c) * [(X'X)^-1 X_g' u_g]_0``
-    with ``c`` this regression's CR1 factor, so the squared scores sum to
-    the reported variance and scores from several horizons' regressions
-    give their joint (``suest``-style) covariance.
-    """
-    y = sample[y_col].values.astype(float)
-    X_parts = [sample[c].values.astype(float).reshape(-1, 1) for c in x_cols]
-
-    # Time FE via one-hot minus baseline.
-    if time_fe:
-        time_vals = sample[time_col].values
-        unique_times = np.unique(time_vals)
-        if len(unique_times) > 1:
-            # Drop one for identification.
-            for t in unique_times[1:]:
-                X_parts.append((time_vals == t).astype(float).reshape(-1, 1))
-
-    # Intercept.
-    X_parts.append(np.ones((len(y), 1)))
-
-    X = np.hstack(X_parts)
-
-    # Drop rows with any NaN in X or y.
-    valid = np.isfinite(y) & np.all(np.isfinite(X), axis=1)
-    X, y = X[valid], y[valid]
-    n, k = X.shape
-    if n <= k:
-        return np.nan, None, 0
-
-    XtX_inv = np.linalg.pinv(X.T @ X)
-    beta = XtX_inv @ (X.T @ y)
-    resid = y - X @ beta
-
-    # Cluster-robust SE.
-    clusters = (
-        sample.loc[sample.index[valid[: len(sample)]], cluster_col].values
-        if valid.sum() == len(sample)
-        else sample[cluster_col].values[valid]
-    )
-    if _unsortable(np.asarray(clusters)):
-        unique_clusters = np.unique(clusters)
-        n_cl = len(unique_clusters)
-        cluster_scores = np.vstack(
-            [X[clusters == c].T @ resid[clusters == c] for c in unique_clusters]
-        )
-    else:
-        # Rows are gathered cluster by cluster (stable, so in their original
-        # order) and each score is the same BLAS product the masked loop
-        # formed. The operands are copied out of the sorted arrays because a
-        # BLAS kernel can round differently on an unaligned view.
-        unique_clusters, codes = np.unique(clusters, return_inverse=True)
-        codes = np.asarray(codes).reshape(-1)
-        n_cl = len(unique_clusters)
-        order = np.argsort(codes, kind="stable")
-        bounds = np.r_[0, np.cumsum(np.bincount(codes, minlength=n_cl))]
-        # ``clusters == nan`` never matched: a missing cluster is counted but
-        # carries a zero score.
-        matched = ~pd.isna(unique_clusters)
-        Xs, rs = X[order], resid[order]
-        cluster_scores = np.zeros((n_cl, k))
-        for g in np.flatnonzero(matched):
-            lo, hi = bounds[g], bounds[g + 1]
-            cluster_scores[g] = Xs[lo:hi].copy().T @ rs[lo:hi].copy()
-    meat = _outer_sum(cluster_scores)
-    correction = (n_cl / max(n_cl - 1, 1)) * ((n - 1) / max(n - k, 1))
-    var_cov = correction * (XtX_inv @ meat @ XtX_inv)
-    if scores_out is not None:
-        row0 = XtX_inv[0]
-        root_c = float(np.sqrt(correction))
-        for g, c in enumerate(unique_clusters):
-            scores_out[c] = root_c * float(row0 @ cluster_scores[g].copy())
-
-    beta_first = float(beta[0])
-    se_first = float(np.sqrt(max(var_cov[0, 0], 0.0)))
-    return beta_first, se_first, int(n)

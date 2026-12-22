@@ -8,6 +8,7 @@ Provides:
 Equivalent to Stata's ``summarize``, ``tabstat``, ``balancetable``.
 """
 
+import re
 from typing import Any, Callable, Dict, List, Optional, Union
 
 import numpy as np
@@ -36,6 +37,7 @@ def sumstats(
     total: bool = False,
     filename: Optional[str] = None,
     use_labels: bool = True,
+    weights_as: Optional[str] = None,
 ) -> Union[str, pd.DataFrame]:
     """
     Generate descriptive statistics table.
@@ -58,10 +60,17 @@ def sumstats(
         Available: 'n', 'mean', 'sd', 'min', 'max', 'sum', 'range',
         'variance', 'semean', 'cv', 'skewness', 'kurtosis', 'iqr',
         'median', and the percentiles 'p1', 'p5', 'p10', 'p25', 'p50',
-        'p75', 'p90', 'p95', 'p99'. Skewness and kurtosis are the moment
+        'p75', 'p90', 'p95', 'p99' or any other 'p<number>' strictly
+        between 0 and 100 ('p55', 'p2.5'; with
+        ``percentile_method='stata'`` these are Stata's ``_pctile`` /
+        ``pctile, nq()`` values). Skewness and kurtosis are the moment
         ratios ``m3 / m2**1.5`` and ``m4 / m2**2`` with divisor ``N`` (a
         normal distribution has kurtosis 3), as Stata's ``summarize,
-        detail``. An unknown name raises.
+        detail``. An unknown name raises. The columns are headed ``N``,
+        ``Mean``, ``Std. Dev.`` (``'sd'``), ``Min``, ``Max``, ``Sum``,
+        ``Range``, ``Variance``, ``Std. Err.`` (``'semean'``), ``CV``,
+        ``Skewness``, ``Kurtosis``, ``IQR``, ``Median`` (``'median'`` and
+        ``'p50'``) and ``P<number>`` for the other percentiles.
     output : str, default 'text'
         'text', 'latex', 'html', 'markdown', 'dataframe', 'numeric', or a
         file path (.xlsx / .docx / .tex / .html / .md / .txt / .csv).
@@ -80,9 +89,15 @@ def sumstats(
     by_labels : dict, optional
         Group labels for ``by=`` panel headers, e.g.
         ``{0: 'Control', 1: 'Treated'}``. Without them the value labels
-        stored for ``by`` are used (see ``use_labels``); when there are
-        none and ``by`` is binary 0/1, ``Control``/``Treated`` is
-        auto-applied so academic Table 1 reads correctly out of the box.
+        stored for ``by`` are used (see ``use_labels``). When there are
+        none, the groups are headed by their values (``0`` / ``1``), as
+        Stata's ``tabstat, by()`` prints them; with ``output='numeric'``
+        the column key is the group value itself in its own type (``1.0``
+        for a float column, ``1`` for an integer one), not its string.
+        Only a 0/1 column whose name says it is a treatment (``treat``,
+        ``treated``, ``treatment``, ``trt``, ``d``, or a name starting with
+        ``treat``) is headed ``Control`` / ``Treated``; earlier releases headed
+        every 0/1 ``by`` that way.
     percentile_method : {'linear', 'stata'}, default 'linear'
         How a percentile between two order statistics is defined.
         ``'linear'`` interpolates (numpy / pandas default, R's type 7).
@@ -115,6 +130,15 @@ def sumstats(
         Stata ``.dta`` read with ``sp.read_data``) instead of the column
         names, and the value labels of ``by`` as the panel headers.
         ``False`` shows the names.
+    weights_as : {'analytic', 'frequency'}, optional
+        How to read ``weights``. ``None`` / ``'analytic'``: analytic
+        weights, as described under ``weights``. ``'frequency'``: each row
+        stands for ``w`` identical observations (Stata ``summarize x
+        [fweight=w]``); every statistic is that of the expanded data, so
+        ``N`` is the sum of the weights, the variance divides by
+        ``sum(w) - 1``, ``sum`` is ``sum(w x)`` and the percentiles follow
+        ``percentile_method`` on the expanded data. Frequency weights must
+        be whole numbers; rows with a zero weight are left out.
 
     Returns
     -------
@@ -195,11 +219,19 @@ def sumstats(
         "p95": ("P95", pct(95)),
         "p99": ("P99", pct(99)),
     }
+    # any other percentile: 'p55', 'p2.5', 'p99.5'
+    for st in stats:
+        m = re.fullmatch(r"p(\d+(?:\.\d+)?)", st) if isinstance(st, str) else None
+        if m is not None and st not in stat_funcs and 0 < float(m.group(1)) < 100:
+            stat_funcs[st] = (f"P{m.group(1)}", pct(float(m.group(1))))
     unknown = [st for st in stats if st not in stat_funcs]
     if unknown:
         raise MethodIncompatibility(
             f"sumstats: unknown statistic(s) {unknown}.",
-            recovery_hint="Available: " + ", ".join(sorted(stat_funcs)) + ".",
+            recovery_hint="Available: "
+            + ", ".join(sorted(stat_funcs))
+            + ", and 'p<number>' for any percentile strictly between 0 and "
+            "100 ('p55', 'p2.5').",
         )
 
     numeric = output == "numeric"
@@ -217,6 +249,7 @@ def sumstats(
             if coded:
                 by_labels = dict(coded)
     data, vars, labels = _expand_categoricals(data, list(vars), labels, exclude=by)
+    frequency = _frequency_weights(data, weights, weights_as)
     if weights is not None:
         if (pd.to_numeric(data[weights], errors="coerce") < 0).any():
             raise MethodIncompatibility(
@@ -224,9 +257,15 @@ def sumstats(
                 recovery_hint="Analytic weights must be zero or positive.",
             )
         vars = [v for v in vars if v != weights]
-        stat_funcs = {
-            st: (label, _weighted(st)) for st, (label, _) in stat_funcs.items()
-        }
+        if frequency:
+            stat_funcs = {
+                st: (label, _frequency_weighted(st, percentile_method))
+                for st, (label, _) in stat_funcs.items()
+            }
+        else:
+            stat_funcs = {
+                st: (label, _weighted(st)) for st, (label, _) in stat_funcs.items()
+            }
     if by is None:
         df_result = _compute_stats(
             data, vars, stats, stat_funcs, fmt, labels, numeric=numeric,
@@ -237,7 +276,11 @@ def sumstats(
         # Auto Control/Treated for binary 0/1 unless caller supplied labels.
         if by_labels is None:
             unique_set = set(groups)
-            if unique_set <= {0, 1, 0.0, 1.0} and len(unique_set) >= 1:
+            if (
+                unique_set <= {0, 1, 0.0, 1.0}
+                and len(unique_set) >= 1
+                and _names_a_treatment(by)
+            ):
                 by_labels = {
                     0: "Control",
                     1: "Treated",
@@ -246,7 +289,13 @@ def sumstats(
                 }
         panels = {}
         for g in groups:
-            label = by_labels.get(g, str(g)) if by_labels else str(g)
+            if by_labels and g in by_labels:
+                label = by_labels[g]
+            elif numeric:
+                # the group value itself, so .loc[(1.0, "Mean")] works
+                label = g.item() if isinstance(g, np.generic) else g
+            else:
+                label = _value_head(g)
             subset = data[data[by] == g]
             panels[label] = _compute_stats(
                 subset, vars, stats, stat_funcs, fmt, labels, numeric=numeric,
@@ -272,6 +321,26 @@ _StatFunc = tuple[str, Callable[[pd.Series], Any]]
 #: Output keywords both tables accept, and the file extensions they write.
 _OUTPUT_KEYWORDS = ("text", "latex", "html", "markdown", "dataframe")
 _FILE_EXTENSIONS = (".xlsx", ".docx", ".tex", ".html", ".md", ".txt", ".csv")
+
+
+_TREATMENT_NAMES = frozenset({"d", "trt", "treat", "treated", "treatment"})
+
+
+def _names_a_treatment(by: Any) -> bool:
+    """Whether a ``by`` column name says the column is a treatment.
+
+    A 0/1 grouping variable is usually not one (insured, female, college),
+    and a table that heads those groups Control / Treated misleads.
+    """
+    name = str(by).strip().lower()
+    return name in _TREATMENT_NAMES or name.startswith("treat")
+
+
+def _value_head(g: Any) -> str:
+    """Panel header for a group value: ``1.0`` reads ``1``, as Stata prints."""
+    if isinstance(g, (float, np.floating)) and float(g).is_integer():
+        return str(int(g))
+    return str(g)
 
 
 def _check_output(
@@ -433,7 +502,7 @@ def _weighted(stat: str) -> Callable[[pd.Series], Any]:
             return n * mean
         if stat == "iqr":
             return weighted_percentile(x, w, 75) - weighted_percentile(x, w, 25)
-        if stat == "median" or stat[1:].isdigit():
+        if stat == "median" or stat[1:].replace(".", "", 1).isdigit():
             return weighted_percentile(
                 x, w, 50.0 if stat == "median" else float(stat[1:])
             )
@@ -449,6 +518,102 @@ def _weighted(stat: str) -> Callable[[pd.Series], Any]:
             return float(np.sqrt(var))
         if stat == "semean":
             return float(np.sqrt(var / n))
+        return float(np.sqrt(var) / mean)  # cv
+
+    return fn
+
+
+def _frequency_weights(
+    data: pd.DataFrame, weights: Optional[str], weights_as: Optional[str]
+) -> bool:
+    """Validate ``weights_as``; True for frequency weights."""
+    if weights_as is None:
+        return False
+    key = str(weights_as).lower()
+    if key not in ("analytic", "frequency"):
+        raise MethodIncompatibility(
+            f"sumstats: weights_as must be 'analytic' or 'frequency', got "
+            f"{weights_as!r}.",
+            recovery_hint="Stata summarize takes [aweight=] and [fweight=]; "
+            "sampling weights change only standard errors, which sumstats "
+            "does not report.",
+        )
+    if weights is None:
+        raise MethodIncompatibility(
+            f"sumstats: weights_as={key!r} says how to read weights=, and no "
+            "weights were passed.",
+            recovery_hint="Pass weights=, or drop weights_as=.",
+        )
+    if key == "analytic":
+        return False
+    w = pd.to_numeric(data[weights], errors="coerce").to_numpy(dtype=float)
+    w = w[np.isfinite(w)]
+    if np.any(w != np.round(w)):
+        raise MethodIncompatibility(
+            "sumstats: frequency weights must be whole numbers.",
+            recovery_hint="Use weights_as='analytic' for fractional weights "
+            "(Stata refuses non-integer [fweight=] too).",
+            diagnostics={"n_fractional": int(np.sum(w != np.round(w)))},
+        )
+    return True
+
+
+def _frequency_weighted(stat: str, method: str) -> Callable[[pd.Series], Any]:
+    """The statistic ``stat`` of the data expanded by integer frequency
+    weights carried in ``attrs`` (put there by ``_used``), computed without
+    expanding them."""
+
+    def order_stat(xs: np.ndarray, cum: np.ndarray, k: int) -> float:
+        # the k-th (1-based) value of the expanded, sorted data
+        return float(xs[min(int(np.searchsorted(cum, k, side="left")), xs.size - 1)])
+
+    def percentile(x: np.ndarray, w: np.ndarray, p: float) -> float:
+        if method == "stata":
+            return weighted_percentile(x, w, p)
+        order = np.argsort(x, kind="stable")
+        xs, cum = x[order], np.cumsum(w[order])
+        h: float = (cum[-1] - 1.0) * p / 100.0 + 1.0  # R type 7, 1-based
+        lo = int(np.floor(h))
+        a = order_stat(xs, cum, lo)
+        if h == lo:
+            return a
+        return a + (h - lo) * (order_stat(xs, cum, lo + 1) - a)
+
+    def fn(s: pd.Series) -> Any:
+        x = s.to_numpy(dtype=float)
+        w = np.asarray(s.attrs["_weights"], dtype=float)
+        N = float(w.sum())
+        if stat == "n":
+            return int(round(N))
+        if x.size == 0:
+            return float("nan")
+        mean = float(np.sum(w * x) / N)
+        if stat == "mean":
+            return mean
+        if stat == "min":
+            return float(x.min())
+        if stat == "max":
+            return float(x.max())
+        if stat == "range":
+            return float(x.max() - x.min())
+        if stat == "sum":
+            return float(np.sum(w * x))
+        if stat == "iqr":
+            return percentile(x, w, 75) - percentile(x, w, 25)
+        if stat == "median" or stat[1:].replace(".", "", 1).isdigit():
+            return percentile(x, w, 50.0 if stat == "median" else float(stat[1:]))
+        d = x - mean
+        m2 = float(np.sum(w * d**2) / N)
+        if stat in ("skewness", "kurtosis"):
+            k = 3 if stat == "skewness" else 4
+            return float(np.sum(w * d**k) / N / m2 ** (k / 2)) if m2 > 0 else np.nan
+        var = m2 * N / (N - 1) if N > 1 else float("nan")
+        if stat == "variance":
+            return var
+        if stat == "sd":
+            return float(np.sqrt(var))
+        if stat == "semean":
+            return float(np.sqrt(var / N))
         return float(np.sqrt(var) / mean)  # cv
 
     return fn

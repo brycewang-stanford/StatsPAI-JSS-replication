@@ -361,6 +361,12 @@ def rdrobust(
     scalepar: float = 1.0,
     *,
     missing: MissingPolicy = "drop",
+    nnmatch: int = 3,
+    scaleregul: float = 1.0,
+    bwcheck: Optional[int] = None,
+    bwrestrict: bool = True,
+    stdvars: bool = False,
+    rdrobust_version: str = "4.0.0",
 ) -> CausalResult:
     """
     Local polynomial RD estimation with robust bias-corrected inference.
@@ -529,12 +535,82 @@ def rdrobust(
         'predictors': 'drop'}``: ``'response'`` is the outcome,
         ``'predictors'`` every other column the call uses (weights and
         cluster included), and a role left out is ``'drop'``.
+    nnmatch : int, default 3
+        Minimum number of neighbours for the nearest-neighbour variance
+        (``vce='nn'``), in the bandwidth selector and in the standard
+        errors; ``rdrobust``'s ``nnmatch`` (Stata: ``vce(nn #)``). Ties at
+        the last neighbour's distance are all used.
+    scaleregul : float, default 1.0
+        Scale of the regularisation term in the denominator of the
+        bandwidth selectors; ``0`` removes the term (wider bandwidths).
+    bwcheck : int, optional
+        Widen the preliminary bandwidths of the selector so that they hold
+        at least this many distinct values of the running variable on each
+        side. ``masspoints='adjust'`` sets 10 by itself when it detects mass
+        points. A bandwidth passed as ``h=`` is not changed.
+    bwrestrict : bool, default True
+        Cap the selected bandwidths at the range of the running variable.
+    stdvars : bool, default False
+        Divide the outcome and the centred running variable by their
+        standard deviations before selecting the bandwidth and scale the
+        bandwidth back. The selectors are scale equivariant, so this
+        guards against overflow and underflow with a score of very large or
+        very small magnitude. On a score with ties it also decides which
+        neighbours are tied in the nearest-neighbour variance: under
+        ``rdrobust_version='4.0.0'`` the distances are measured on the score
+        divided by R's ``sd()`` of the sorted score, and the estimate is
+        computed on that quotient multiplied back, as R does. Mass-point
+        counts stay on the original score. ``False`` is the default of R
+        ``rdrobust`` 4.0.0; from 4.1.1 / Stata 11.1.1 the reference
+        packages default to on.
+    rdrobust_version : {'4.0.0', '4.1.1'}, default '4.0.0'
+        Release of the reference package whose numerical conventions are
+        followed. ``'4.0.0'`` (R; Stata 10.0.0, Python 2.0.0) is the default.
+        Track A modules 06 / 88 / 89 follow ``'4.1.1'`` against R rdrobust
+        4.1.3 and Stata 11.1.1 since 2026-12-16. ``'4.1.1'`` (R; Stata
+        11.1.1, Python 2.1.1, October 2026; those numbers are accepted too)
+        pads the first preliminary bandwidth and the ``bwcheck`` bound by
+        ``1 + sqrt(machine epsilon)``, so that the observation that sets
+        them keeps a positive kernel weight, and treats nearest-neighbour
+        distances within that relative tolerance as tied. On a continuous
+        score, selected bandwidths move by about 1e-7 to 1e-5 in relative
+        terms, more when the estimate is close to zero. On a score with
+        mass points (many observations at the same value, so many tied
+        nearest-neighbour distances) the change is of order 1e-3: on the
+        U.S. House elections vote-margin data (6,558 races, 4,689 distinct
+        margins), h moves from 0.1356263 to 0.1352985 (2.4e-3 relative),
+        the bias-corrected estimate by 1e-3 and, with
+        ``h=`` fixed, the ``vce='nn'`` standard error by 1.9e-3. With
+        ``h=`` given only ``vce='nn'`` on a score with ties or near-ties is
+        affected. Pick the release that matches the reference you compare
+        with; neither is more correct.
+
+        Under ``'4.0.0'`` the nearest-neighbour distances are measured on
+        ``x`` as supplied, as R 4.0.0 does. On a score with ties or on a
+        grid, ``c=c`` and the same call on ``x - c`` with ``c=0`` can
+        therefore differ (bandwidths by up to about 3e-3 in relative
+        terms): the two subtractions round differently, and the last bit
+        decides whether two neighbours are equally far. Under ``'4.1.1'``
+        the tolerance removes the difference.
 
     Returns
     -------
     CausalResult
         Results with conventional and robust inference, bandwidth info,
-        and all standard CausalResult methods.  When ``bootstrap='rbc'``
+        and all standard CausalResult methods.
+
+        The headline fields are the **robust bias-corrected** ones:
+        ``.estimate`` is the bias-corrected point estimate and ``.se``,
+        ``.ci`` and ``.pvalue`` its robust inference. This is *not* the
+        ``Conventional`` coefficient that R / Stata ``rdrobust`` print in
+        the first row; that one is ``model_info['conventional']``
+        (``estimate``, ``se``, ``pvalue``, ``ci``), and ``.detail`` lists
+        the Conventional and Robust rows side by side
+        (``model_info['robust']`` repeats the headline). To report the
+        usual "conventional point estimate with robust CI", take
+        ``model_info['conventional']['estimate']`` together with ``.ci``.
+
+        When ``bootstrap='rbc'``
         the ``model_info`` dict contains a ``'rbc_bootstrap'`` block with
         the studentised CI and length-ratio vs the analytic robust CI.
 
@@ -599,6 +675,38 @@ def rdrobust(
                 "bwselect": bwselect,
                 "bootstrap": bootstrap,
             },
+        )
+    from ._cct_bandwidth import release_conventions
+
+    nnmatch = _require_int_at_least(nnmatch, "nnmatch", 1)
+    scaleregul = _require_nonnegative_float(scaleregul, "scaleregul")
+    if bwcheck is not None:
+        bwcheck = _require_int_at_least(bwcheck, "bwcheck", 1)
+    for _name, _flag in (("bwrestrict", bwrestrict), ("stdvars", stdvars)):
+        if not isinstance(_flag, (bool, np.bool_)):
+            raise MethodIncompatibility(
+                f"rdrobust: {_name} must be True or False, got {_flag!r}.",
+                diagnostics={_name: repr(_flag)},
+            )
+    bwrestrict, stdvars = bool(bwrestrict), bool(stdvars)
+    _release = release_conventions(rdrobust_version)["release"]
+    _selector_options = {
+        "nnmatch": nnmatch != 3,
+        "scaleregul": scaleregul != 1.0,
+        "bwcheck": bwcheck is not None,
+        "bwrestrict": not bwrestrict,
+        "stdvars": stdvars,
+        "rdrobust_version": _release != "4.0.0",
+    }
+    _selector_set = sorted(k for k, v in _selector_options.items() if v)
+    if _selector_set and (engine == "bayes" or bwselect == "cct"):
+        raise MethodIncompatibility(
+            f"rdrobust: {', '.join(_selector_set)} belong to the native "
+            "estimator and are not passed on with engine='bayes' or "
+            "bwselect='cct'.",
+            recovery_hint="Drop the option(s), or use the default engine and "
+            "a native bwselect such as 'mserd'.",
+            diagnostics={"options": _selector_set},
         )
     p_given = p is not None
     if engine == "bayes":
@@ -766,6 +874,9 @@ def rdrobust(
     Y, X_c, D, Z, _valid = _parse_data(
         data, y, x, c, fuzzy, covs, extra=_extra, return_mask=True
     )
+    # The score as supplied, row for row with ``X_c``: rdrobust 4.0.0
+    # measures nearest-neighbour distances on it (``_cct_bandwidth._RELEASES``).
+    _X_score = data[x].values.astype(float)[_valid]
     W_obs: Optional[np.ndarray] = None
     if weights is not None:
         W_obs = data[weights].to_numpy(dtype=float)[_valid]
@@ -820,6 +931,7 @@ def rdrobust(
                 diagnostics={"donut": donut, "n_remaining": int(keep.sum())},
             )
         Y, X_c = Y[keep], X_c[keep]
+        _X_score = _X_score[keep]
         if D is not None:
             D = D[keep]
         if Z is not None:
@@ -938,8 +1050,8 @@ def rdrobust(
 
             _cct = cct_bandwidth(
                 Y,
-                X_c,
-                c=0.0,
+                _X_score,  # the selector centres it: the same X_c, bit for bit
+                c=c,
                 p=p,
                 q=q,
                 deriv=deriv,
@@ -951,6 +1063,12 @@ def rdrobust(
                 fuzzy=D,
                 weights=W_obs,
                 masspoints=masspoints,
+                nnmatch=nnmatch,
+                scaleregul=scaleregul,
+                bwcheck=bwcheck,
+                bwrestrict=bwrestrict,
+                stdvars=stdvars,
+                release=_release,
             )
         except NumericalInstability:
             # The selector says the bandwidth is undefined on this sample;
@@ -1063,10 +1181,20 @@ def rdrobust(
 
             _hl, _hr = h if isinstance(h, tuple) else (h, h)
             _bl, _br = b if isinstance(b, tuple) else (b, b)
+            # rdrobust 4.0.0 with stdvars = TRUE estimates, after selecting
+            # the bandwidths, on the score divided by its sd and multiplied
+            # back. On a gridded score that changes which neighbours are tied
+            # in the nearest-neighbour variance [BB: R rdrobust 4.0.0, 240
+            # samples on four grids, robust SE equal only with x / s * s;
+            # with a bandwidth given, stdvars changes nothing].
+            _x_est = _X_score
+            _s_std = None if _cct is None else _cct.get("score_scale")
+            if _s_std:
+                _x_est = (_X_score / _s_std) * _s_std
             _cctvals = cct_bias_corrected(
                 Y,
-                X_c,
-                0.0,
+                _x_est,
+                c,
                 float(_hl),
                 float(_hr),
                 float(_bl),
@@ -1080,6 +1208,8 @@ def rdrobust(
                 cluster=cl_vals_all,
                 fuzzy=D,
                 weights=W_obs,
+                nnmatch=nnmatch,
+                release=_release,
             )
             # (tau_conv, tau_bc, se_conv, se_robust)
             _tau_bc_cct = _cctvals
@@ -1209,6 +1339,8 @@ def rdrobust(
             vce=vce,
             cluster=cl_vals_all,
             weights=W_obs,
+            nnmatch=nnmatch,
+            release=_release,
         )
         fs_F = float((fs_c / fs_s) ** 2) if fs_s > 0 else float("inf")
 
@@ -1335,6 +1467,14 @@ def rdrobust(
         "weighted": weights is not None,
         "cct_delegation": False,
         "reference_backend": "statspai",
+        "nnmatch": nnmatch,
+        "rdrobust_version": _release,
+        "bandwidth_options": {
+            "scaleregul": scaleregul,
+            "bwcheck": bwcheck,
+            "bwrestrict": bwrestrict,
+            "stdvars": stdvars,
+        },
     }
 
     # --- rbc bootstrap (Cattaneo-Jansson-Ma 2026) -----------------------
@@ -1773,6 +1913,7 @@ def rdplot(
     x_label: Optional[str] = None,
     y_label: Optional[str] = None,
     masspoints: str = "adjust",
+    support: Optional[Tuple[float, float]] = None,
 ) -> Tuple[Any, Any]:
     """
     RD plot: binned scatter with polynomial fit on each side of the cutoff.
@@ -1848,6 +1989,14 @@ def rdplot(
         of either side are mass points; ``'check'`` only reports the share;
         ``'off'`` ignores mass points (the Gow and Lubberink RD chapter
         passes it).
+    support : (float, float), optional
+        Extended support ``(lower, upper)`` of the running variable used to
+        build the bins, as in R / Stata ``rdplot(support=)``. An end
+        replaces the sample minimum / maximum only when it lies outside it,
+        so ``support=(-100, 100)`` with ``nbins=(20, 20)`` gives bins of
+        width 5 even when the data stop short of 100. The global
+        polynomial is then drawn over the extended range too (unless ``h``
+        is given). Default is the sample range.
 
     Returns
     -------
@@ -1909,6 +2058,7 @@ def rdplot(
         ci=100.0 * ci_level,
         masspoints=masspoints,
         cluster=Cl,
+        support=support,
     )
     vb, vp = res["vars_bins"], res["vars_poly"]
     n_left_bins = int(np.sum(vb["rdplot_mean_bin"] < c))
@@ -2720,11 +2870,23 @@ def _rbc_bootstrap(
             uniq_r = np.unique(cl_r)
             pick_l = rng.choice(uniq_l, size=uniq_l.size, replace=True)
             pick_r = rng.choice(uniq_r, size=uniq_r.size, replace=True)
-            draw_l = np.concatenate([idx_l[cl_l == c] for c in pick_l])
-            draw_r = np.concatenate([idx_r[cl_r == c] for c in pick_r])
+            parts_l = [idx_l[cl_l == c] for c in pick_l]
+            parts_r = [idx_r[cl_r == c] for c in pick_r]
+            draw_l = np.concatenate(parts_l)
+            draw_r = np.concatenate(parts_r)
+            # A cluster drawn k times is k clusters of the draw: each copy
+            # gets its own id. With the original labels the copies were
+            # one cluster to the draw's cluster-robust variance, which
+            # made se* too large for the spread of tau* and the bootstrap
+            # t too narrow.
+            drawn_ids = np.repeat(
+                np.arange(len(parts_l) + len(parts_r)),
+                [len(part) for part in parts_l + parts_r],
+            )
         else:
             draw_l = rng.choice(idx_l, size=idx_l.size, replace=True)
             draw_r = rng.choice(idx_r, size=idx_r.size, replace=True)
+            drawn_ids = None
 
         draw = np.concatenate([draw_l, draw_r])
         Yb = Y[draw]
@@ -2734,7 +2896,7 @@ def _rbc_bootstrap(
         if lb.sum() < p + 2 or rb.sum() < p + 2:
             continue
         Zb = Z[draw] if Z is not None else None
-        cl_b = cluster_vals[draw] if cluster_vals is not None else None
+        cl_b = drawn_ids
 
         try:
             tb_conv, _, _, _ = _rd_estimate(

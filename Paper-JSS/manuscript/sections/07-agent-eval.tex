@@ -1,49 +1,43 @@
 \subsection{Interface checks}\label{sec:agentbench}
 
-This subsection reports only \emph{mechanical} and \emph{contractual} evidence
-that the agent-facing surface is correctly wired. Whether the interface
-improves an LLM agent's empirical work is a question that schema coverage
-cannot answer, as the last paragraph of this subsection explains.
+We examine two properties of the interface. First, what information can a
+client extract from the registry? Second, can it complete a sequence of
+dependent calls and recover from an invalid handle?
 
 \paragraph{Mechanical evidence.}\label{sec:agentbench-mechanical}
 
-All $\RegistryTotal$ public functions emit a tool schema. That holds by
-construction, since the registry pipes any typed signature into a JSON
-Schema. The stronger contract is that all \SchemaParameterDescribed{} of the
-\SchemaParameterTotal{} parameters across those schemas carry a non-empty
-description. Agent metadata, meaning at least one non-empty assumption,
-pre-condition, failure mode, limitation, or sample-size field, is present,
-curated or inherited, for \AgentCardCount{} functions (\AgentCardPct). Of the
-\AgentDefaultCardCount{} without it, \AgentUncuratedClassInfra{} are result
-classes and infrastructure helpers and \AgentUncuratedEstimator{} are
-estimator entry points outside the curated set.
+All $\RegistryTotal$ registry entries generate tool schemas automatically.
+We therefore examine their contents. All \SchemaParameterDescribed{} of the
+\SchemaParameterTotal{} parameters have nonempty descriptions. For
+\AgentCardCount{} entries (\AgentCardPct), at least one curated or inherited
+field describes assumptions, preconditions, failure modes, limitations, or
+sample size. Of the remaining \AgentDefaultCardCount{} entries,
+\AgentUncuratedClassInfra{} are result classes or infrastructure helpers and
+\AgentUncuratedEstimator{} are estimator entry points.
 
-A non-empty description does not make a parameter's meaning unambiguous to a
-machine. Across all schemas, \SchemaParameterDefault{} parameters
-(\SchemaParameterDefaultPct) declare a default and \SchemaParameterEnum{}
-(\SchemaParameterEnumPct) an enumerated domain. Of the
-\SuiteSchemaParameters{} parameters of the \SuiteSchemaEntries{} suite entry
-points with a schema, \SuiteSchemaEnum{} declare an enumerated domain and
-\SuiteSchemaDefault{} a default. Mutually exclusive options (\code{robust=}
-and \code{vce=}) and conditions on an option (a clustered covariance needs a
-cluster variable) are stated in the descriptions and enforced at call time.
-They are not yet expressed in the schema, which is the next step for this
-interface.
+Across the registry, \SchemaParameterDefault{} parameters
+(\SchemaParameterDefaultPct) specify defaults and \SchemaParameterEnum{}
+(\SchemaParameterEnumPct) enumerate valid choices. Among the
+\SuiteSchemaParameters{} parameters for the \SuiteSchemaEntries{} registered
+members of our suite, the corresponding counts are \SuiteSchemaDefault{} and
+\SuiteSchemaEnum{}. Some constraints still require interpretation. For
+instance, \code{robust=} and \code{vce=} are mutually exclusive, and
+clustered covariance estimation requires a cluster variable. Descriptions
+state these rules and the software enforces them at run time. The schemas
+alone cannot enforce them.
 
 \paragraph{Contractual trace evidence.}\label{sec:agentbench-procedural}
 
-The MCP server (Section~\ref{sec:mcp}) negotiates the handshake revisions
-2024-11-05 through 2025-11-25 and serves the per-request revision 2026-07-28.
-The package's own tests, not an external conformance certification, exercise
-them. We also execute one deterministic trace through the live server. It
-writes a temporary calibrated \texttt{mpdta} replica (so the traced estimate
-\(-0.0330\) is the replica value, not the original-data \(-0.03995\)), calls
-\code{tools/list}, and fits \code{callaway\_santanna} with
-\code{as\_handle=true}. The returned handle goes to \code{audit\_result} and
-then to \code{honest\_did\_from\_result}. The trace resolves the returned
-citation keys through the MCP \code{bibtex} tool and sends a stale handle to
-check for a recoverable \code{isError} envelope with a refit hint
-(Table~\ref{tab:agent-trace}).
+Internal tests cover MCP handshake revisions 2024-11-05 through 2025-11-25
+and per-request revision 2026-07-28. These tests provide no external
+certification. Table~\ref{tab:agent-trace} follows a deterministic session
+on the live server. We write a temporary simulated \texttt{mpdta} replica,
+call \code{tools/list}, and fit \code{callaway\_santanna} with
+\code{as\_handle=true}. The estimate is \(-0.0330\) on the replica and
+\(-0.03995\) on the original data. We pass the handle to
+\code{audit\_result} and \code{honest\_did\_from\_result}, then resolve
+citation keys with \code{bibtex}. Finally, we submit a stale handle and
+check that the server returns \code{isError} with instructions to refit.
 
 \begin{table}[t]
 \centering\small
@@ -53,16 +47,13 @@ error. The normalized transcript is in the replication archive.}
 \label{tab:agent-trace}
 \end{table}
 
-\paragraph{No behavioural benchmark claim.}\label{sec:agentbench-behavioural}
+\paragraph{Limits of the interface tests.}\label{sec:agentbench-behavioural}
 
-Mechanical and contractual evidence does not answer whether an LLM agent
-using this interface produces \emph{better empirical analyses} than one using
-\pkg{statsmodels} or \proglang{R} packages. That question requires frozen
-model releases, fixed prompts, matched tool budgets, and a scoring rubric, in
-the manner of tool-use and holistic LLM benchmarks
-\citep{patil2024gorilla,liang2023helm}. The archive
-includes
-\code{replication/\allowbreak results/\allowbreak agent\_benchmark\_protocol.md}.
-It records the matched arms, task families, scoring dimensions, leakage
-controls, and minimum report items required before any behavioural claim is
-made. The paper makes no such claim.
+Whether an LLM agent produces better analyses with this interface than with
+\pkg{statsmodels} or \proglang{R} remains open. A behavioural comparison
+would require fixed model releases and prompts, equal tool budgets, and a
+common scoring rubric \citep{patil2024gorilla,liang2023helm}. The archive specifies
+matched arms, task families, scoring dimensions, leakage controls, and the
+results to report before any behavioural claim is made. The paper makes no such claim.
+See \code{replication/\allowbreak results/\allowbreak
+agent\_benchmark\_protocol.md}.

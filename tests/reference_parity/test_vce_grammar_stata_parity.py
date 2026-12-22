@@ -137,14 +137,14 @@ def _estimators() -> Dict[str, Tuple[Fit, Dict[str, str]]]:
         ),
         "zip": (
             lambda kw: sp.zip_model("yz ~ x1 + x2", d(), **kw),
-            {"x1": "x1", "cons": "const", "inf_x2": "inflate_x2"},
+            {"x1": "x1", "cons": I, "inf_x2": "inflate:x2"},
         ),
         "zinb": (
             lambda kw: sp.zinb("yzn ~ x1 + x2", d(), **kw),
             {
                 "x1": "x1",
-                "cons": "const",
-                "inf_x2": "inflate_x2",
+                "cons": I,
+                "inf_x2": "inflate:x2",
                 "lnalpha": "ln_alpha",
             },
         ),
@@ -154,11 +154,11 @@ def _estimators() -> Dict[str, Tuple[Fit, Dict[str, str]]]:
         ),
         "biprobit": (
             lambda kw: sp.biprobit(d(), "y1", "y2", ["x1", "x2"], ["x1", "x2"], **kw),
-            {"x1_1": "eq1.x1", "x2_2": "eq2.x2"},
+            {"x1_1": "eq1:x1", "x2_2": "eq2:x2"},
         ),
         "betareg": (
             lambda kw: sp.betareg(d(), "yf", ["x1", "x2"], **kw),
-            {"x1": "x1", "cons": "_cons", "scale": "_cons_phi"},
+            {"x1": "x1", "cons": "Intercept", "scale": "_cons_phi"},
         ),
         "fracreg": (
             lambda kw: sp.fracreg(d(), "yf", ["x1", "x2"], **kw),
@@ -190,7 +190,7 @@ def _estimators() -> Dict[str, Tuple[Fit, Dict[str, str]]]:
         )
     # Panel binary: 12-point non-adaptive Gauss-Hermite on both sides; the
     # cluster variable gg (10 groups) nests the 40 panels.
-    panel = dict(id="g", time="id", n_quadrature=12)
+    panel = dict(id="g", time="id", n_quadrature=12, intmethod="ghermite")
     out["xtlogit_re"] = (
         lambda kw: sp.panel_logit(
             d(),
@@ -397,7 +397,7 @@ def test_panel_robust_clusters_on_the_panel(family):
     assert _ref()[f"{family}_robust"]["N_clust"] == 40
     fit = sp.panel_logit if family == "xtlogit_re" else sp.panel_probit
     y = "ybp" if family == "xtlogit_re" else "ypp"
-    kw = dict(id="g", time="id", method="re", n_quadrature=12)
+    kw = dict(id="g", time="id", method="re", n_quadrature=12, intmethod="ghermite")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         a = fit(_data(), y, ["x1", "x2"], vce="robust", **kw)
@@ -493,7 +493,7 @@ def test_ivreg_accepts_cluster_keyword_with_cluster_argument():
 @pytest.mark.parametrize(
     "family,kw",
     [
-        ("logit", {"vce": "hc3"}),
+        ("logit", {"vce": "bogus"}),
         ("poisson", {"vce": "hc3"}),
         ("nbreg", {"vce": "hc2"}),
         ("ologit", {"vce": "bogus"}),

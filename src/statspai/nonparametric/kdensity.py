@@ -132,11 +132,19 @@ def _kernel_fn(u: np.ndarray, kernel: str = "gaussian") -> np.ndarray:
     elif kernel == "epanechnikov":
         return np.where(np.abs(u) <= 1, 0.75 * (1 - u**2), 0.0)
     elif kernel == "uniform":
-        return np.where(np.abs(u) <= 1, 0.5, 0.0)
+        # open interval, as Stata's rectangle kernel: |u| = 1 gets no weight
+        return np.where(np.abs(u) < 1, 0.5, 0.0)
+    elif kernel == "epan":
+        # Stata's default "epanechnikov": unit variance, support |u| < sqrt(5)
+        return np.where(
+            np.abs(u) < np.sqrt(5.0), 0.75 * (1 - u**2 / 5.0) / np.sqrt(5.0), 0.0
+        )
     elif kernel == "triangular":
         return np.where(np.abs(u) <= 1, 1 - np.abs(u), 0.0)
     elif kernel == "biweight":
         return np.where(np.abs(u) <= 1, (15 / 16) * (1 - u**2) ** 2, 0.0)
+    elif kernel == "triweight":
+        return np.where(np.abs(u) <= 1, (35 / 32) * (1 - u**2) ** 3, 0.0)
     elif kernel == "cosine":
         return np.where(np.abs(u) <= 1, (np.pi / 4) * np.cos(np.pi * u / 2), 0.0)
     else:
@@ -279,8 +287,11 @@ def kdensity(
     bandwidth : float, optional
         Kernel bandwidth. If None, selected automatically.
     kernel : str, default 'gaussian'
-        Kernel function: 'gaussian', 'epanechnikov', 'uniform',
-        'triangular', 'biweight', 'cosine'.
+        Kernel function: 'gaussian', 'epanechnikov', 'epan' (Stata's
+        default unit-variance Epanechnikov, support ``|u| < sqrt(5)``;
+        added in 1.48), 'uniform' (``|u| < 1``, Stata's ``rectangle``),
+        'triangular', 'biweight', 'triweight' (``(35/32) (1 - u^2)^3`` on
+        ``|u| <= 1``; added in 1.48), 'cosine'.
     bw_method : str, default 'silverman'
         Bandwidth selection when ``bandwidth`` is None:
 
@@ -291,11 +302,41 @@ def kdensity(
           percentiles (unweighted only).
         * ``'sheather-jones'``: Sheather-Jones solve-the-equation
           (R ``bw.SJ``, computed without binning).
+        * ``'dpi'``: the direct plug-in rule of Sheather and Jones, ``[R(K) /
+          (mu2(K)^2 psi4 n)]^(1/5)`` with ``psi4 = int f''^2`` estimated in
+          two stages from pilot bandwidths that start at the normal
+          reference [@wand1994kernel]. R ``KernSmooth::dpik(truncate =
+          FALSE)`` is the same rule on data binned to ``gridsize`` points
+          (equal to 1e-7 at 20001 points); its default ``truncate = TRUE``
+          leaves the largest observation out. Uses the constants of
+          ``kernel``. Unweighted only; added in 1.53.
+        * ``'lscv'``: least-squares cross-validation, the minimiser of
+          ``int f_h^2 - (2/n) sum_i f_{h,-i}(x_i)`` (R np ``npudensbw(bwmethod
+          = "cv.ls")``; R ``bw.ucv`` for the Gaussian kernel, which bins
+          the data). Unweighted only; added in 1.48.
+        * ``'lcv'``: likelihood cross-validation, the maximiser of
+          ``sum_i log f_{h,-i}(x_i)`` (np ``bwmethod = "cv.ml"``).
+          Unweighted only; added in 1.48.
 
-        Each rule is applied as-is whatever the kernel. Note that the
+        The other rules are applied as-is whatever the kernel. Note that the
         ``'epanechnikov'`` kernel here has support [-1, 1] (Stata's
         ``epan2``), not the unit-variance form of R ``density`` and Stata's
-        default ``epanechnikov``.
+        default ``epanechnikov``. The cross-validated bandwidths use the
+        kernel given and are found by a search over a log-spaced grid from
+        1/50 to 4 times the Silverman bandwidth (at least the range of the
+        data), refined by Brent's method; a minimum at an end of that range
+        warns. Both criteria can have several local optima, and the LSCV
+        bandwidth is notoriously variable; with tied data it can collapse
+        towards zero. The bandwidth returned is the global optimum over
+        that range: the 150-point grid is scanned whole and its three
+        lowest local minima are refined (compact kernels, whose criteria
+        are jagged, on a finer grid first), and the lowest refined value
+        wins. It is not the local optimum nearest the rule-of-thumb
+        bandwidth that a local search started there (an ``optim`` call
+        from Silverman's bandwidth, say) stops at, so the two can differ
+        when the criterion has several minima; then the one here has the
+        lower criterion. To use a particular local optimum, find it
+        yourself and pass it as ``bandwidth``.
     n_grid : int, default 512
         Number of evaluation grid points.
     grid : np.ndarray, optional
@@ -371,10 +412,32 @@ def kdensity(
             bandwidth = _stata_bw(x_data)
         elif bw_method == "sheather-jones":
             bandwidth = _sheather_jones_bw(x_data)
+        elif bw_method == "dpi":
+            if weights is not None:
+                raise MethodIncompatibility(
+                    "sp.kdensity: bw_method='dpi' is implemented for unweighted "
+                    "data only",
+                    recovery_hint="Drop weights= or pass a numeric bandwidth.",
+                )
+            from ._plugin_bw import dpi_density_bandwidth
+
+            bandwidth = dpi_density_bandwidth(x_data, kernel)
+        elif bw_method in ("lscv", "lcv"):
+            if weights is not None:
+                raise MethodIncompatibility(
+                    f"bw_method={bw_method!r} is implemented for unweighted "
+                    "data only",
+                    recovery_hint="Drop weights= or pass a numeric bandwidth.",
+                )
+            from ._bw_cv import density_cv_bandwidth
+
+            bandwidth, _ = density_cv_bandwidth(
+                x_data, kernel, bw_method, _kernel_fn, _silverman_bw(x_data)
+            )
         else:
             raise MethodIncompatibility(
-                "bw_method must be one of 'silverman', 'nrd0', 'stata' or "
-                "'sheather-jones'"
+                "bw_method must be one of 'silverman', 'nrd0', 'stata', "
+                "'sheather-jones', 'dpi', 'lscv' or 'lcv'"
             )
     assert bandwidth is not None
 

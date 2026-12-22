@@ -1,6 +1,13 @@
 #!/usr/bin/env Rscript
 # =====================================================================
 #  Reference values for sp.panel_qtet — Callaway & Li (2019) panel QTT.
+#  Needs qte <= 2.0.0: qte 2.1.0 (CRAN, November 2026; the version in
+#  tests/r_parity/renv.lock since 2026-12-16) removed the two-period API
+#  this script calls. The committed fixture stays frozen at the version it
+#  records. The 2.1.0 equivalents differ by quantile convention (type-1
+#  instead of type-7; qdid also builds a unit-level counterfactual): see
+#  docs/dev/modules/did.md, the qte 2.1.0 probe bullet (2026-12-16). The 2.1.0 port
+#  of qdid / mdid / panel_qtt is _generate_qte21_R.R (qte21_R.json).
 #
 #  Writes qte_panel_qtet_nocov_R.json.
 #

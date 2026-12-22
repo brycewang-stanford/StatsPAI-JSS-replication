@@ -4,7 +4,7 @@
       "file": "manuscript/generated_claims.tex",
       "step": "manuscript claims (registry census)",
       "provenance": "recomputed",
-      "sha256": "5977e7ea5137104c670f7bf50dc20350a75e5f3d8f2056b866454bfd2ea746cc"
+      "sha256": "6a25521cae3bf4514c88e325e8f08a132733ce3bd64bf94103aac6549be8934a"
     },
     {
       "file": "manuscript/figures/ex02_basque_gap.pdf",
@@ -46,13 +46,13 @@
       "file": "manuscript/tables/track_a_cross_language_snapshot.tex",
       "step": "Track-A parity rollup",
       "provenance": "re-tabulated from frozen artifacts",
-      "sha256": "060d2c6e4d9ab88ce46db0f0b544494c703be1d4a802d845fd648d40cf8bfb5f"
+      "sha256": "8c09dad4cecb6702cab3252f8a9d5067cdcd89c3992cc6983d0fd427f69fce10"
     },
     {
       "file": "manuscript/tables/appendix_b_parity.tex",
       "step": "gen_appendix_parity.py",
       "provenance": "re-tabulated from frozen artifacts",
-      "sha256": "505c79b85ecf12742a02a0eb44ab17d90224be9c9309445d507ef16dcf3d360c"
+      "sha256": "843d05d080ce66ecec39d3020266f7436f18e8c71641b4cde8fcaa524e0aa6c8"
     },
     {
       "file": "manuscript/tables/headline_parity.tex",
@@ -82,13 +82,13 @@
       "file": "manuscript/tables/track_c_perf.tex",
       "step": "Track-C performance artifacts",
       "provenance": "re-tabulated from frozen artifacts",
-      "sha256": "ad34be22a0b2ebd9ac69ca348603745422a7aaea24079dce44eff24b15a4509b"
+      "sha256": "6d4b48835af22ee5c174ff6f6fd55fc192dcc5f9d08e89d257d8e30bee8e4c3f"
     },
     {
       "file": "manuscript/figures/track_c_loglog.pdf",
       "step": "Track-C performance artifacts",
       "provenance": "re-tabulated from frozen artifacts",
-      "sha256": "fdd1fd84a535d2ba7153a612e6bee925136185e2b04c476b4ccf60043ca9ef64"
+      "sha256": "099cf9bb65e89fec7fa8edffb6ae714c246846fc53ceaefb40d3d96d39ef3319"
     }
   ]
 }

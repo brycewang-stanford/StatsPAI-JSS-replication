@@ -19,21 +19,34 @@ Simultaneous Equations."
 *Econometrica*, 30(1), 54-78. [@zellner1962three]
 """
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
 from scipy import stats
 
 from .._result_serialize import ResultProtocolMixin
+from ..core._term_names import INTERCEPT, aliased, aliased_frame
+from ..exceptions import DataInsufficient, MethodIncompatibility
+
+#: each equation's constant before 1.48 (Stata's spelling)
+_RETIRED_CONSTANT = "_cons"
 
 
 class SURResult(ResultProtocolMixin):
     """Results from SUR estimation.
 
-    Returned by :func:`sp.sureg`. Holds per-equation coefficients and
-    standard errors, the cross-equation covariance matrix ``sigma`` and
-    the Breusch-Pagan test of a diagonal ``sigma``.
+    Returned by :func:`sp.sureg` and :func:`sp.three_sls`. Holds
+    per-equation coefficients and standard errors, the cross-equation
+    covariance matrix ``sigma`` and the Breusch-Pagan test of a diagonal
+    ``sigma``. Coefficients are labelled ``equation:variable``; each
+    equation's constant is ``Intercept`` (``demand:Intercept``). The
+    label ``demand:_cons`` (before 1.48) still answers on ``params``,
+    ``std_errors``, ``tvalues`` and ``pvalues``, with a
+    ``DeprecationWarning``, until 1.54 at the earliest. A DataFrame built
+    from these series is a plain pandas object and knows the new label
+    only; ``result.tidy(stata_names=True)`` gives the coefficient table
+    with Stata's labels.
 
     Examples
     --------
@@ -76,6 +89,10 @@ class SURResult(ResultProtocolMixin):
         n_equations: int,
         method: str,
         breusch_pagan: Optional[Dict[str, Any]],
+        var_cov: Optional[np.ndarray] = None,
+        small: bool = False,
+        dfk: bool = False,
+        df_resid: Optional[int] = None,
     ) -> None:
         self.equations = equations  # dict: eq_name -> {params, se, r2, ...}
         self.sigma = sigma  # cross-equation covariance matrix
@@ -85,6 +102,153 @@ class SURResult(ResultProtocolMixin):
         self.n_equations = n_equations
         self.method = method
         self.breusch_pagan = breusch_pagan  # test of diagonal Sigma
+        self._var_cov = var_cov
+        # small=True: t / F with M*n - sum(k_m) degrees of freedom (Stata
+        # sureg / reg3 ``small``); otherwise z / chi2.
+        self.small = bool(small)
+        self.dfk = bool(dfk)
+        self.df_resid = df_resid
+        # the constant was ``_cons`` before 1.48: ``eq:_cons`` (and
+        # ``params["_cons"]`` of one equation) still name it for a while
+        self._term_owner = "sp.three_sls" if method == "3SLS" else "sp.sureg"
+        self._term_aliases: Dict[str, str] = {}
+        for eq_name, eq_info in self.equations.items():
+            for key in ("params", "se"):
+                eq_info[key] = aliased(
+                    eq_info.get(key),
+                    {_RETIRED_CONSTANT: INTERCEPT},
+                    f"{self._term_owner} (equation {eq_name!r})",
+                )
+            names = eq_info.get("params")
+            if isinstance(names, pd.Series) and INTERCEPT in names.index:
+                self._term_aliases[f"{eq_name}:{_RETIRED_CONSTANT}"] = (
+                    f"{eq_name}:{INTERCEPT}"
+                )
+
+    def _aliased(self, series: pd.Series) -> pd.Series:
+        out: pd.Series = aliased(series, self._term_aliases, self._term_owner)
+        return out
+
+    @property
+    def vcov(self) -> Optional[pd.DataFrame]:
+        """Joint covariance of :attr:`params` over all equations (Stata's
+        ``e(V)`` after ``sureg`` / ``reg3``), labelled ``equation:variable``.
+        It is what ``sp.test`` / ``sp.lincom`` / ``sp.nlcom`` use for a
+        restriction across equations. ``None`` when the system matrix was
+        singular."""
+        if self._var_cov is None:
+            return None
+        labels = list(self.params.index)
+        out: pd.DataFrame = aliased_frame(
+            pd.DataFrame(self._var_cov, index=labels, columns=labels),
+            self._term_aliases,
+            self._term_owner,
+        )
+        return out
+
+    def _stacked(self, key: str) -> pd.Series:
+        """One equation entry stacked over equations, labelled ``eq:var``
+        as Stata labels the system's ``e(b)``."""
+        parts = []
+        for eq_name, eq_info in self.equations.items():
+            s = pd.Series(eq_info[key], dtype=float)
+            s.index = [f"{eq_name}:{v}" for v in s.index]
+            parts.append(s)
+        stacked = pd.concat(parts) if parts else pd.Series(dtype=float)
+        return self._aliased(stacked)
+
+    @property
+    def params(self) -> pd.Series:
+        """All coefficients, labelled ``equation:variable``."""
+        return self._stacked("params")
+
+    @property
+    def std_errors(self) -> pd.Series:
+        """Standard errors of :attr:`params`, same labels."""
+        return self._stacked("se")
+
+    @property
+    def tvalues(self) -> pd.Series:
+        """z statistics (Stata's ``sureg`` / ``reg3`` report z); t
+        statistics when the fit used ``small=True``."""
+        se = self.std_errors
+        return self._aliased(self.params / se.where(se > 0))
+
+    def _reference(self) -> Any:
+        """The reference distribution of :attr:`tvalues`: Student t with
+        :attr:`df_resid` degrees of freedom under ``small=True`` (Stata's
+        ``e(df_r)``), the standard normal otherwise."""
+        if self.small and self.df_resid is not None and self.df_resid > 0:
+            return stats.t(self.df_resid)
+        return stats.norm
+
+    @property
+    def pvalues(self) -> pd.Series:
+        """Two-sided p-values of :attr:`tvalues` (normal, or t with
+        :attr:`df_resid` degrees of freedom under ``small=True``)."""
+        z = self.tvalues
+        p = pd.Series(2 * self._reference().sf(np.abs(z.to_numpy())), index=z.index)
+        return self._aliased(p)
+
+    def _interval(self, sign: float) -> pd.Series:
+        level = float(getattr(self, "alpha", 0.05))
+        z = float(self._reference().ppf(1 - level / 2))
+        return self.params + sign * z * self.std_errors
+
+    @property
+    def conf_int_lower(self) -> pd.Series:
+        """Lower normal confidence limits of :attr:`params` (level
+        ``1 - alpha`` of the ``sp.sureg`` call)."""
+        return self._interval(-1.0)
+
+    @property
+    def conf_int_upper(self) -> pd.Series:
+        """Upper normal confidence limits of :attr:`params`."""
+        return self._interval(1.0)
+
+    def tidy(
+        self, conf_level: Optional[float] = None, stata_names: bool = False
+    ) -> pd.DataFrame:
+        """Coefficient table with the columns ``term, estimate, std_error,
+        statistic, p_value, conf_low, conf_high``.
+
+        Parameters
+        ----------
+        conf_level : float, optional
+            Level of the interval; by default that of the fit.
+        stata_names : bool, default False
+            ``True`` writes the constants as Stata's ``sureg`` / ``reg3``
+            do, ``demand:_cons`` instead of ``demand:Intercept``.
+        """
+        table: pd.DataFrame = super().tidy(conf_level=conf_level)
+        if stata_names:
+            retired = {new: old for old, new in self._term_aliases.items()}
+            table["term"] = [retired.get(t, t) for t in table["term"]]
+        return table
+
+    @property
+    def data_info(self) -> Dict[str, Any]:
+        # z / chi2 unless small=True (Stata sureg / reg3): sp.test and
+        # sp.lincom read the reference distribution from here
+        info: Dict[str, Any] = {"nobs": self.n_obs, "n_equations": self.n_equations}
+        if self.small:
+            info["df_resid"] = self.df_resid
+        else:
+            info["inference"] = "z"
+        if self._var_cov is not None:
+            info["var_cov"] = self._var_cov
+        return info
+
+    @property
+    def model_info(self) -> Dict[str, Any]:
+        return {
+            "model_type": f"System ({self.method})",
+            "method": self.method,
+            "small": self.small,
+            "dfk": self.dfk,
+            "df_resid": self.df_resid,
+            "constraints": list(getattr(self, "constraints", []) or []),
+        }
 
     def summary(self) -> str:
         lines = [
@@ -109,13 +273,10 @@ class SURResult(ResultProtocolMixin):
             lines.append("-" * 60)
             params = eq_info["params"]
             se = eq_info["se"]
+            ref = self._reference()
             for var in params.index:
                 t_val = params[var] / se[var] if se[var] > 0 else np.nan
-                p_val = (
-                    2 * stats.t.sf(abs(t_val), self.n_obs)
-                    if np.isfinite(t_val)
-                    else np.nan
-                )
+                p_val = 2 * ref.sf(abs(t_val)) if np.isfinite(t_val) else np.nan
                 lines.append(
                     f"{var:<20s} {params[var]:>10.4f} {se[var]:>10.4f} "
                     f"{t_val:>8.3f} {p_val:>8.4f}"
@@ -126,6 +287,104 @@ class SURResult(ResultProtocolMixin):
         return "\n".join(lines)
 
 
+def _resid_cov(E: np.ndarray, k_list: List[int], dfk: bool) -> np.ndarray:
+    """Cross-equation residual covariance of the ``n x M`` residuals ``E``.
+
+    ``E'E / n`` by default; with ``dfk`` element ``(i, j)`` is divided by
+    ``sqrt((n - k_i)(n - k_j))`` instead (Stata ``sureg`` / ``reg3``
+    ``dfk``, R systemfit's default ``methodResidCov = "geomean"``).
+    """
+    n = E.shape[0]
+    if not dfk:
+        S: np.ndarray = E.T @ E / n
+        return S
+    dof = n - np.asarray(k_list, dtype=float)
+    if np.any(dof <= 0):
+        raise DataInsufficient(
+            f"dfk=True needs more observations ({n}) than regressors in "
+            f"every equation (largest: {max(k_list)}).",
+            recovery_hint="Use dfk=False or a larger sample.",
+        )
+    S_dfk: np.ndarray = (E.T @ E) / np.sqrt(np.outer(dof, dof))
+    return S_dfk
+
+
+def _constraint_matrix(
+    constraints: Sequence[str], names: List[str], caller: str = "sureg"
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Linear constraints ``R b = q`` over the stacked coefficients.
+
+    Each constraint is a string over the names ``eq:var`` (or Stata's
+    ``[eq]var``), parsed as ``sp.test`` parses a restriction, e.g.
+    ``"[demand]price = [supply]price"``.
+    """
+    from ..postestimation.hypothesis import _parse_hypothesis
+
+    for text in constraints:
+        if not isinstance(text, str) or "=" not in text:
+            raise MethodIncompatibility(
+                f"{caller}: constraint {text!r} must be a string 'lhs = rhs'.",
+                recovery_hint="E.g. '[eq1]x = [eq2]x' or 'eq1:x + eq1:z = 1'.",
+            )
+    R, q = _parse_hypothesis(
+        list(constraints), pd.Series(np.zeros(len(names)), index=names)
+    )
+    R = np.atleast_2d(np.asarray(R, dtype=float))
+    q = np.asarray(q, dtype=float).reshape(-1)
+    if np.linalg.matrix_rank(R) < R.shape[0]:
+        raise MethodIncompatibility(
+            f"{caller}: the constraints are linearly dependent.",
+            recovery_hint="Drop the redundant constraint.",
+        )
+    return R, q
+
+
+def _constrained_gls(
+    A: np.ndarray, c: np.ndarray, R: np.ndarray, q: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Minimise ``b'A b - 2 c'b`` subject to ``R b = q``; return the
+    solution and ``N (N'AN)^{-1} N'`` with ``N`` a basis of null(R) (the
+    restricted covariance when ``A`` is the GLS information)."""
+    b_p = np.linalg.lstsq(R, q, rcond=None)[0]
+    _, sv, vt = np.linalg.svd(R)
+    N = vt[R.shape[0] :].T
+    NAN = N.T @ A @ N
+    gamma = np.linalg.solve(NAN, N.T @ (c - A @ b_p))
+    V = N @ np.linalg.inv(NAN) @ N.T
+    return b_p + N @ gamma, V
+
+
+def _system_info(
+    X_list: List[np.ndarray],
+    Y_list: List[np.ndarray],
+    W: np.ndarray,
+    Z_list: Optional[List[np.ndarray]] = None,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """``A = X'(W kron I)X`` and ``c = X'(W kron I)Y`` of the stacked system
+    (``Z_list`` replaces the left-hand ``X`` for 3SLS)."""
+    Zs = Z_list if Z_list is not None else X_list
+    k = [X.shape[1] for X in X_list]
+    off = np.concatenate([[0], np.cumsum(k)])
+    A = np.zeros((off[-1], off[-1]))
+    c = np.zeros(off[-1])
+    for i in range(len(X_list)):
+        for j in range(len(X_list)):
+            A[off[i] : off[i + 1], off[j] : off[j + 1]] = W[i, j] * (
+                Zs[i].T @ X_list[j]
+            )
+            c[off[i] : off[i + 1]] += W[i, j] * (Zs[i].T @ Y_list[j])
+    return A, c
+
+
+def _check_bool(value: Any, name: str) -> bool:
+    if not isinstance(value, (bool, np.bool_)):
+        raise MethodIncompatibility(
+            f"{name}= must be True or False, got {value!r}.",
+            recovery_hint=f"Pass {name}=True or {name}=False.",
+        )
+    return bool(value)
+
+
 def sureg(
     equations: Dict[str, Tuple[str, List[str]]],
     data: pd.DataFrame,
@@ -133,6 +392,9 @@ def sureg(
     maxiter: int = 100,
     tol: float = 1e-8,
     alpha: float = 0.05,
+    dfk: bool = False,
+    small: bool = False,
+    constraints: Optional[Sequence[str]] = None,
 ) -> SURResult:
     """
     Seemingly Unrelated Regression (SUR).
@@ -154,10 +416,49 @@ def sureg(
     maxiter : int, default 100
     tol : float, default 1e-8
     alpha : float, default 0.05
+    dfk : bool, default False
+        Small-sample divisor of the residual covariance: element
+        ``(i, j)`` is ``e_i'e_j / sqrt((n - k_i)(n - k_j))`` instead of
+        ``e_i'e_j / n``. Stata ``sureg ..., dfk``; R systemfit's default
+        (``methodResidCov = "geomean"``). It changes the FGLS weights, so
+        the coefficients move as well as the standard errors.
+    small : bool, default False
+        Report t statistics, p-values and intervals with
+        ``M * n - sum(k_m)`` degrees of freedom (``result.df_resid``),
+        as Stata ``sureg ..., small``. Coefficients and standard errors
+        are unchanged.
+    constraints : list of str, optional
+        Linear constraints on the coefficients, within or across
+        equations, as Stata's ``constraint define`` + ``sureg ...,
+        constraints()``: ``"[demand]price = [supply]price"`` (or
+        ``"demand:price = supply:price"``), ``"[y3]x2 + [y3]x3 = 0.1"``;
+        the constant is ``_cons``. As in Stata the first-step
+        (equation-by-equation OLS) estimates that give the residual
+        covariance are constrained too, and the covariance of the
+        constrained estimates is that of the GLS fit on the constraint
+        space. Not with ``method='ols'``.
 
     Returns
     -------
     SURResult
+        ``result.vcov`` is the joint covariance of all coefficients
+        (Stata ``e(V)``), labelled ``equation:variable``; ``sp.test`` /
+        ``sp.lincom`` use it for cross-equation hypotheses such as
+        ``sp.test(result, ["[y1]x1 = [y2]x1", "[y1]x1 = [y3]x1"])`` (chi2,
+        or F under ``small=True``). Each constant is labelled
+        ``equation:Intercept``; Stata writes ``equation:_cons``.
+        ``result.tidy(stata_names=True)`` is the coefficient table with
+        Stata's labels.
+
+    Notes
+    -----
+    ``breusch_pagan`` is the Breusch-Pagan LM test of a diagonal residual
+    covariance, ``n * sum_{i<j} r_ij^2``, with ``r_ij`` the correlations of
+    the residual covariance the system was weighted with: the
+    equation-by-equation OLS residuals for ``method='fgls'`` and
+    ``'ols'``, the last iterate for ``'iterative'``. This is Stata's
+    ``sureg, corr`` (``e(chi2_bp)``); ``dfk`` does not change it. Before
+    1.48 the correlations came from the final SUR residuals.
 
     Examples
     --------
@@ -186,6 +487,8 @@ def sureg(
     >>> sorted(result.equations)
     ['demand', 'supply']
     """
+    dfk = _check_bool(dfk, "dfk")
+    small = _check_bool(small, "small")
     eq_names = list(equations.keys())
     M = len(eq_names)
 
@@ -210,9 +513,36 @@ def sureg(
         Y_list.append(y_eq)
         X_list.append(X_eq)
         k_list.append(X_eq.shape[1])
-        var_names_list.append(["_cons"] + list(indep))
+        var_names_list.append([INTERCEPT] + list(indep))
 
     k_total = sum(k_list)
+    if constraints:
+        if isinstance(constraints, str):
+            constraints = [constraints]
+        if method not in ("fgls", "iterative"):
+            raise MethodIncompatibility(
+                "sureg: constraints= apply with method='fgls' or 'iterative'.",
+            )
+        names = [f"{eq}:{v}" for eq, vs in zip(eq_names, var_names_list) for v in vs]
+        R_c, q_c = _constraint_matrix(list(constraints), names)
+        return _sureg_constrained(
+            equations,
+            eq_names,
+            X_list,
+            Y_list,
+            k_list,
+            var_names_list,
+            R_c,
+            q_c,
+            list(constraints),
+            method,
+            maxiter,
+            tol,
+            alpha,
+            dfk,
+            small,
+            n,
+        )
 
     # Step 1: OLS for each equation
     beta_ols = []
@@ -224,8 +554,9 @@ def sureg(
 
     # Estimate cross-equation covariance
     E = np.column_stack(resid_ols)  # n x M
-    Sigma = E.T @ E / n  # M x M
+    Sigma = _resid_cov(E, k_list, dfk)  # M x M
 
+    var_cov: Optional[np.ndarray] = None  # equation-by-equation OLS has none
     if method == "ols":
         # Just return OLS results
         beta_all = np.concatenate(beta_ols)
@@ -283,7 +614,7 @@ def sureg(
 
             if method == "iterative":
                 E_new = np.column_stack(resid_new)
-                Sigma_new = E_new.T @ E_new / n
+                Sigma_new = _resid_cov(E_new, k_list, dfk)
                 if np.max(np.abs(Sigma_new - Sigma)) < tol:
                     Sigma = Sigma_new
                     Sigma_inv = np.linalg.inv(Sigma)
@@ -296,6 +627,7 @@ def sureg(
             var_cov = np.linalg.inv(XtSX)
             se_all = np.sqrt(np.abs(np.diag(var_cov)))
         except np.linalg.LinAlgError:
+            var_cov = None
             se_all = np.full(k_total, np.nan)
 
     # Build equation-level results
@@ -317,20 +649,18 @@ def sureg(
         }
         offset += k_list[m]
 
-    # Breusch-Pagan test of diagonal Sigma
-    R = np.corrcoef(
-        np.column_stack(
-            [
-                Y_list[m] - X_list[m] @ eq_results[eq_names[m]]["params"].values
-                for m in range(M)
-            ]
-        ).T
-    )
+    # Breusch-Pagan LM test of a diagonal Sigma: the correlations of the
+    # Sigma the system was weighted with (OLS residuals for the two-step
+    # estimator), as Stata's ``sureg, corr``. It used to take the final SUR
+    # residuals, which is not the LM statistic (12.06 vs 25.65 on Baum's
+    # klem data). Correlations do not depend on the dfk divisor.
+    sd = np.sqrt(np.diag(Sigma))
+    R = Sigma / np.outer(sd, sd)
     bp_stat = n * np.sum(np.triu(R, k=1) ** 2)
     bp_df = M * (M - 1) // 2
     bp_p = stats.chi2.sf(bp_stat, bp_df) if bp_df > 0 else np.nan
 
-    return SURResult(
+    _out = SURResult(
         equations=eq_results,
         sigma=pd.DataFrame(Sigma, index=eq_names, columns=eq_names),
         params_all=beta_all,
@@ -339,7 +669,127 @@ def sureg(
         n_equations=M,
         method=method.upper(),
         breusch_pagan={"chi2": bp_stat, "df": bp_df, "p_value": bp_p},
+        var_cov=var_cov,
+        small=small,
+        dfk=dfk,
+        df_resid=M * n - k_total,
     )
+    _out.alpha = alpha  # type: ignore[attr-defined]
+    return _out
+
+
+def _equation_results(
+    equations: Dict[str, Any],
+    eq_names: List[str],
+    X_list: List[np.ndarray],
+    Y_list: List[np.ndarray],
+    k_list: List[int],
+    var_names_list: List[List[str]],
+    beta_all: np.ndarray,
+    se_all: np.ndarray,
+) -> Dict[str, Dict[str, Any]]:
+    eq_results = {}
+    offset = 0
+    for m, eq_name in enumerate(eq_names):
+        b_m = beta_all[offset : offset + k_list[m]]
+        se_m = se_all[offset : offset + k_list[m]]
+        resid_m = Y_list[m] - X_list[m] @ b_m
+        tss = np.sum((Y_list[m] - Y_list[m].mean()) ** 2)
+        rss = np.sum(resid_m**2)
+        eq_results[eq_name] = {
+            "params": pd.Series(b_m, index=var_names_list[m]),
+            "se": pd.Series(se_m, index=var_names_list[m]),
+            "r2": 1 - rss / tss if tss > 0 else 0,
+            "dep_var": equations[eq_name][0],
+        }
+        offset += k_list[m]
+    return eq_results
+
+
+def _sureg_constrained(
+    equations: Dict[str, Any],
+    eq_names: List[str],
+    X_list: List[np.ndarray],
+    Y_list: List[np.ndarray],
+    k_list: List[int],
+    var_names_list: List[List[str]],
+    R: np.ndarray,
+    q: np.ndarray,
+    constraints: List[str],
+    method: str,
+    maxiter: int,
+    tol: float,
+    alpha: float,
+    dfk: bool,
+    small: bool,
+    n: int,
+    Z_list: Optional[List[np.ndarray]] = None,
+) -> SURResult:
+    """SUR under ``R b = q`` (Stata ``sureg ..., constraints()``); with
+    ``Z_list``, the regressors projected on the instruments, 3SLS or 2SLS
+    (``reg3 ..., constraints()``)."""
+    M = len(eq_names)
+    k_total = sum(k_list)
+    off = np.concatenate([[0], np.cumsum(k_list)])
+
+    def resid(b: np.ndarray) -> np.ndarray:
+        return np.column_stack(
+            [Y_list[m] - X_list[m] @ b[off[m] : off[m + 1]] for m in range(M)]
+        )
+
+    # step 1: constrained OLS of the stacked system. Stata primes the error
+    # covariance with I, which dfk divides elementwise by (n - k_i): the
+    # first-step weights are then diag(n - k_i) (it matters only because
+    # the constraints tie the equations together).
+    W0 = np.diag(n - np.asarray(k_list, dtype=float)) if dfk else np.eye(M)
+    A, c = _system_info(X_list, Y_list, W0, Z_list)
+    b, _ = _constrained_gls(A, c, R, q)
+    Sigma = _resid_cov(resid(b), k_list, dfk)
+    Sigma_first = Sigma
+    for _ in range(maxiter if method == "iterative" else 1):
+        if method == "2sls":  # no weight across equations
+            W = np.diag(1.0 / np.diag(Sigma))
+        else:
+            W = np.linalg.inv(Sigma)
+        A, c = _system_info(X_list, Y_list, W, Z_list)
+        b, V = _constrained_gls(A, c, R, q)
+        if method != "iterative":
+            break
+        Sigma_new = _resid_cov(resid(b), k_list, dfk)
+        done = np.max(np.abs(Sigma_new - Sigma)) < tol
+        Sigma = Sigma_new
+        if done:
+            A, c = _system_info(X_list, Y_list, np.linalg.inv(Sigma), Z_list)
+            b, V = _constrained_gls(A, c, R, q)
+            break
+    se = np.sqrt(np.clip(np.diag(V), 0.0, None))
+    sd = np.sqrt(np.diag(Sigma_first))
+    Rc = Sigma_first / np.outer(sd, sd)
+    bp_stat = n * np.sum(np.triu(Rc, k=1) ** 2)
+    bp_df = M * (M - 1) // 2
+    out = SURResult(
+        equations=_equation_results(
+            equations, eq_names, X_list, Y_list, k_list, var_names_list, b, se
+        ),
+        sigma=pd.DataFrame(Sigma, index=eq_names, columns=eq_names),
+        params_all=b,
+        se_all=se,
+        n_obs=n,
+        n_equations=M,
+        method=method.upper(),
+        breusch_pagan={
+            "chi2": bp_stat,
+            "df": bp_df,
+            "p_value": stats.chi2.sf(bp_stat, bp_df) if bp_df > 0 else np.nan,
+        },
+        var_cov=V,
+        small=small,
+        dfk=dfk,
+        df_resid=M * n - k_total,
+    )
+    out.alpha = alpha  # type: ignore[attr-defined]
+    out.constraints = constraints  # type: ignore[attr-defined]
+    return out
 
 
 def three_sls(
@@ -348,6 +798,10 @@ def three_sls(
     instruments: Optional[List[str]] = None,
     maxiter: int = 100,
     alpha: float = 0.05,
+    dfk: bool = False,
+    small: bool = False,
+    method: str = "3sls",
+    constraints: Optional[Sequence[str]] = None,
 ) -> SURResult:
     """
     Three-Stage Least Squares (3SLS).
@@ -365,7 +819,32 @@ def three_sls(
     instruments : list of str
         Full set of instruments (all exogenous variables in the system).
     maxiter : int, default 100
+        Not used: the estimator is the two-step 3SLS of ``reg3``.
     alpha : float, default 0.05
+    dfk : bool, default False
+        Divide element ``(i, j)`` of the 2SLS residual covariance by
+        ``sqrt((n - k_i)(n - k_j))`` instead of ``n`` (Stata
+        ``reg3 ..., dfk``; R systemfit's default
+        ``methodResidCov = "geomean"``). Coefficients and standard errors
+        both change.
+    small : bool, default False
+        t statistics, p-values and intervals with ``M * n - sum(k_m)``
+        degrees of freedom (``result.df_resid``), as Stata
+        ``reg3 ..., small``. Coefficients and standard errors unchanged.
+    method : {'3sls', '2sls'}, default '3sls'
+        ``'2sls'`` is Stata's ``reg3 ..., 2sls``: equation-by-equation
+        two-stage least squares reported as one system, with a block-
+        diagonal covariance (each equation's ``sigma_ii (Xhat'Xhat)^-1``;
+        Stata's ``e(V)`` has zero cross-equation blocks). Stata turns
+        ``dfk`` and ``small`` on by default for ``2sls``; pass
+        ``dfk=True, small=True`` to reproduce ``reg3, 2sls`` (then each
+        equation's standard errors equal ``ivregress 2sls ..., small``).
+    constraints : list of str, optional
+        Linear constraints on the coefficients, within or across
+        equations, as Stata's ``reg3 ..., constraints()``; written as for
+        ``sp.sureg``: ``"[demand]price = [supply]price"`` or
+        ``"demand:price = supply:price"``. As in Stata the first-step 2SLS
+        estimates that give the residual covariance are constrained too.
 
     Returns
     -------
@@ -399,6 +878,12 @@ def three_sls(
     >>> result.n_equations
     2
     """
+    dfk = _check_bool(dfk, "dfk")
+    small = _check_bool(small, "small")
+    if method not in ("3sls", "2sls"):
+        raise MethodIncompatibility(
+            f"three_sls: method must be '3sls' or '2sls', got {method!r}.",
+        )
     eq_names = list(equations.keys())
     M = len(eq_names)
 
@@ -424,7 +909,11 @@ def three_sls(
         instrument_names = list(instruments)
 
     Z = np.column_stack([np.ones(n), df[instrument_names].values.astype(float)])
-    Pz = Z @ np.linalg.solve(Z.T @ Z, Z.T)  # projection onto instruments
+    ZtZ = Z.T @ Z
+
+    def project(X: np.ndarray) -> np.ndarray:  # onto the instruments
+        out: np.ndarray = Z @ np.linalg.solve(ZtZ, Z.T @ X)
+        return out
 
     # Stage 1: 2SLS for each equation
     Y_list, X_list, k_list, var_names_list = [], [], [], []
@@ -441,7 +930,7 @@ def three_sls(
         )
 
         # Instrument endogenous variables
-        X_hat = Pz @ X_eq
+        X_hat = project(X_eq)
 
         b = np.linalg.lstsq(X_hat, y_eq, rcond=None)[0]
         beta_2sls.append(b)
@@ -450,16 +939,76 @@ def three_sls(
         Y_list.append(y_eq)
         X_list.append(X_eq)
         k_list.append(X_eq.shape[1])
-        var_names_list.append(["_cons"] + exog + endog)
+        var_names_list.append([INTERCEPT] + exog + endog)
+
+    if constraints:
+        if isinstance(constraints, str):
+            constraints = [constraints]
+        names = [f"{eq}:{v}" for eq, vs in zip(eq_names, var_names_list) for v in vs]
+        R_c, q_c = _constraint_matrix(list(constraints), names, "three_sls")
+        return _sureg_constrained(
+            equations,
+            eq_names,
+            X_list,
+            Y_list,
+            k_list,
+            var_names_list,
+            R_c,
+            q_c,
+            list(constraints),
+            method,
+            1,
+            0.0,
+            alpha,
+            dfk,
+            small,
+            n,
+            Z_list=[project(X) for X in X_list],
+        )
 
     # Stage 2: Estimate Sigma from 2SLS residuals
     E = np.column_stack(resid_2sls)
-    Sigma = E.T @ E / n
+    Sigma = _resid_cov(E, k_list, dfk)
     Sigma_inv = np.linalg.inv(Sigma)
 
     # Stage 3: GLS with instruments
     k_total = sum(k_list)
-    X_hat_list = [Pz @ X for X in X_list]
+    X_hat_list = [project(X) for X in X_list]
+    if method == "2sls":
+        blocks = [
+            Sigma[m, m] * np.linalg.inv(X_hat_list[m].T @ X_hat_list[m])
+            for m in range(M)
+        ]
+        var_cov_2 = np.zeros((k_total, k_total))
+        off = np.concatenate([[0], np.cumsum(k_list)])
+        for m in range(M):
+            var_cov_2[off[m] : off[m + 1], off[m] : off[m + 1]] = blocks[m]
+        b_2 = np.concatenate(beta_2sls)
+        _two = SURResult(
+            equations=_equation_results(
+                equations,
+                eq_names,
+                X_list,
+                Y_list,
+                k_list,
+                var_names_list,
+                b_2,
+                np.sqrt(np.diag(var_cov_2)),
+            ),
+            sigma=pd.DataFrame(Sigma, index=eq_names, columns=eq_names),
+            params_all=b_2,
+            se_all=np.sqrt(np.diag(var_cov_2)),
+            n_obs=n,
+            n_equations=M,
+            method="2SLS",
+            breusch_pagan=None,
+            var_cov=var_cov_2,
+            small=small,
+            dfk=dfk,
+            df_resid=M * n - k_total,
+        )
+        _two.alpha = alpha  # type: ignore[attr-defined]
+        return _two
 
     XtSX = np.zeros((k_total, k_total))
     XtSY = np.zeros(k_total)
@@ -486,6 +1035,7 @@ def three_sls(
         se_all = np.sqrt(np.abs(np.diag(var_cov)))
     except np.linalg.LinAlgError:
         beta_all = np.concatenate(beta_2sls)
+        var_cov = None
         se_all = np.full(k_total, np.nan)
 
     # Build equation results
@@ -507,7 +1057,7 @@ def three_sls(
         }
         offset += k_list[m]
 
-    return SURResult(
+    _out = SURResult(
         equations=eq_results,
         sigma=pd.DataFrame(Sigma, index=eq_names, columns=eq_names),
         params_all=beta_all,
@@ -516,4 +1066,10 @@ def three_sls(
         n_equations=M,
         method="3SLS",
         breusch_pagan=None,
+        var_cov=var_cov,
+        small=small,
+        dfk=dfk,
+        df_resid=M * n - k_total,
     )
+    _out.alpha = alpha  # type: ignore[attr-defined]
+    return _out

@@ -50,7 +50,7 @@ Publication-quality export
 ['results.xlsx']
 """
 
-__version__ = "1.46.7"
+__version__ = "1.61.0"
 __author__ = "Biaoyue Wang and Scott Rozelle"
 __email__ = "brycew6m@stanford.edu"
 
@@ -109,12 +109,14 @@ from .diagnostics import (
     confounder_tip,
     diagnose,
     diagnose_result,
+    dwtest,
     effective_f_test,
     estat,
     evalue,
     evalue_from_result,
     evalue_rd,
     evidence_factors,
+    gqtest,
     hausman,
     hausman_test,
     het_test,
@@ -123,6 +125,7 @@ from .diagnostics import (
     logit_gof,
     logit_influence,
     mccrary_test,
+    mhbounds,
     noether_test,
     oster_bounds,
     rddensity,
@@ -191,6 +194,7 @@ from .did import (
     did_imputation,
     did_misclassified,
     did_multiplegt,
+    did_multiplegt_stat,
     did_plot,
     did_protocol,
     did_report,
@@ -276,6 +280,7 @@ from .exceptions import (
     IdentificationFailure,
     MethodIncompatibility,
     NumericalInstability,
+    PreflightFailed,
     StatsPAIError,
     StatsPAIWarning,
 )
@@ -304,9 +309,11 @@ from .inference import (
     cor_test,
     cr2_se,
     cr3_jackknife_vcov,
+    cronbach_alpha,
     difference_in_means,
     esize,
     fisher_exact,
+    fisher_test,
     front_door,
     g_computation,
     ibragimov_mueller,
@@ -321,6 +328,7 @@ from .inference import (
     median_test,
     meta_analysis,
     meta_regression,
+    moulton,
     multiway_cluster_vcov,
     oneway,
     pate,
@@ -452,36 +460,57 @@ from .panel import (
     PanelCompareResults,
     PanelRegression,
     PanelResults,
+    PCDTestResult,
     SlopeSpec,
     absorb_ols,
     balance_panel,
+    cips,
+    cortab,
     demean,
     hdfe_ols,
     panel,
     panel_compare,
+    pcdtest,
+    pggls,
+    xtmg,
+    xtrc,
 )
 from .postestimation import (
+    anova,
     avg_comparisons,
     avg_predictions,
     avg_slopes,
+    cfregress,
     comparisons,
     contrast,
     event_study_table,
+    fitstat,
+    fracpoly,
+    hetprobit,
+    hetregress,
     hypotheses,
+    levpredict,
     lincom,
     margins,
     margins_at,
     margins_at_plot,
     margins_table,
     marginsplot,
+    mkspline,
+    mle,
     nlcom,
+    nnest,
     postestimation_contract,
     postestimation_report,
     predictions,
     pwcompare,
+    rreg,
     slopes,
     standardize_coefs,
     test,
+    tnbreg,
+    tpoisson,
+    xttest0,
 )
 
 # Eager: ``principal_strat`` collides (function + subpackage of same name).
@@ -891,6 +920,13 @@ from .iv.kernel_iv import KernelIVResult, kernel_iv
 
 # Zero-first-stage exclusion test (van Kippersluis-Rietveld 2018).
 from .iv.zero_first_stage import ZeroFirstStageResult, zero_first_stage
+from .ledger import (
+    ledger_plan,
+    ledger_record,
+    ledger_seal,
+    ledger_summary,
+    ledger_verify,
+)
 from .matrix_completion import MCPanel, mc_panel
 
 # Bayesian econometrics by MCMC (NumPy samplers; no PyMC)
@@ -1024,6 +1060,11 @@ from .panel.panel_binary import panel_logit, panel_probit
 
 # Panel FGLS
 from .panel.panel_fgls import panel_fgls
+from .panel.portfolio_sort import (  # noqa: E402
+    PortfolioSortResult,
+    assign_portfolios,
+    portfolio_sort,
+)
 
 # Panel Unit Root Tests
 from .panel.unit_root import PanelUnitRootResult, panel_unitroot
@@ -1064,6 +1105,16 @@ from .power import (
     power_ttest,
     power_two_proportions,
     retrodesign,
+)
+from .protocol import (
+    AnalysisProtocol,
+    ProtocolRun,
+    ProtocolVerification,
+    analysis_protocol,
+    approve_step,
+    load_protocol,
+    run_protocol,
+    verify_protocol,
 )
 
 # Distributional Treatment Effects
@@ -1123,6 +1174,9 @@ from .registry import (
     support_tier,
 )
 
+# Count Data
+from .regression._dispersion_test import dispersiontest
+
 # Advanced IV
 from .regression.advanced_iv import jive, lasso_iv, liml
 from .regression.boxcox import BoxCoxResult, boxcox
@@ -1167,8 +1221,6 @@ from .regression.tobit import tobit
 # === NEW v0.6 Round 3 ===
 # Truncated Regression
 from .regression.truncreg import truncreg
-
-# Count Data
 from .regression.zeroinflated import hurdle, zinb, zip_model
 from .result_card import ResultCard, result_card
 
@@ -1187,12 +1239,16 @@ from .rlasso import (  # noqa: E402
 )
 from .robustness.itcv import itcv
 from .selection import (
+    CVErrorResult,
     GlmnetResult,
+    PLSResult,
     SelectionResult,
     ShrinkageResult,
     best_subset,
+    cv_error,
     glmnet,
     lasso_select,
+    pls,
     shrinkage,
     stepwise,
 )
@@ -1218,6 +1274,7 @@ from .smart import (
     design_intake,
     detect_design,
     examples,
+    guard,
     list_replications,
     methods_appendix,
     preflight,
@@ -1235,6 +1292,7 @@ from .smart import (
 # (lazy) nonparametric: see _LAZY_SUBMODULES / _LAZY_ATTRS
 # Time Series (for causal inference)
 from .timeseries import (
+    ACDResult,
     ARDLResult,
     ARIMAResult,
     BaggedForecastResult,
@@ -1254,20 +1312,34 @@ from .timeseries import (
     LongRunVariance,
     MarkovSwitchingLRTest,
     MarkovSwitchingResult,
+    MIDASResult,
+    NonlinearityTestResult,
+    PanelVARResult,
+    PhillipsOuliarisResult,
     ReconcileResult,
+    RunsTestResult,
     SimpleForecastResult,
     SpectrumResult,
     StateSpaceResult,
     StructuralBreakResult,
     SVARResult,
     TSCVResult,
+    TSSmoothResult,
+    TVARResult,
     TVPVARResult,
     UnitRootResult,
     VARResult,
     VECResult,
     ZivotAndrewsResult,
+    acd,
+    ar_yw,
     ardl,
+    arfima,
     arima,
+    arma_acf,
+    arma_roots,
+    arma_to_ar,
+    arma_to_ma,
     bagged_forecast,
     bds,
     beveridge_nelson,
@@ -1275,31 +1347,42 @@ from .timeseries import (
     boxcox_lambda,
     bvar,
     chow_test,
+    clark_west,
     classical_decompose,
     corrgram,
+    cross_spectrum,
     cumulative_periodogram_test,
     cusum_test,
     dm_test,
     engle_granger,
+    fluctuation_test,
     forecast_accuracy,
     fourier_terms,
     garch,
+    gph,
     granger_causality,
+    gw_test,
     hierarchy,
     irf,
     its,
     johansen,
     johansen_lrtest,
     kalman_filter,
+    keenan_test,
     ljungbox,
     local_projections,
     lrvar,
+    midas,
+    midas_lags,
     mswitch,
     mswitch_lrtest,
     ndiffs,
     nsdiffs,
+    panel_var,
     periodogram,
+    phillips_ouliaris,
     reconcile,
+    runtest,
     seasonal_dummies,
     simple_forecast,
     statespace,
@@ -1307,9 +1390,13 @@ from .timeseries import (
     structural_break,
     svar,
     ts_features,
+    tsay_test,
     tscv,
     tsfilter,
+    tssmooth,
+    tvar,
     tvp_var,
+    ucm,
     unitroot,
     var,
     varsoc,
@@ -1358,9 +1445,11 @@ from .utils import (
     dgp_rdit,
     dgp_synth,
     diff,
+    ecdf,
     egen,
     get_label,
     get_labels,
+    ipolate,
     label_values,
     label_var,
     label_vars,
@@ -1482,6 +1571,7 @@ __all__ = [
     "ConvergenceFailure",
     "NumericalInstability",
     "MethodIncompatibility",
+    "PreflightFailed",
     "StatsPAIWarning",
     "ConvergenceWarning",
     "AssumptionWarning",
@@ -1517,6 +1607,7 @@ __all__ = [
     "DiDStep",
     "DIDAnalysis",
     "did_multiplegt",
+    "did_multiplegt_stat",
     "did_imputation",
     "bjs",
     "borusyak_jaravel_spiess",
@@ -1807,7 +1898,9 @@ __all__ = [
     "get_labels",
     "describe",
     "pwcorr",
+    "ecdf",
     "winsor",
+    "ipolate",
     "xtset",
     "lag",
     "lead",
@@ -1860,6 +1953,13 @@ __all__ = [
     "margins_at",
     "margins_at_plot",
     "contrast",
+    "anova",
+    "cfregress",
+    "fracpoly",
+    "mkspline",
+    "levpredict",
+    "nnest",
+    "xttest0",
     "pwcompare",
     "test",
     "lincom",
@@ -1902,6 +2002,13 @@ __all__ = [
     "xtsum",
     "xtserial",
     "xtoverid",
+    "xtrc",
+    "xtmg",
+    "pggls",
+    "pcdtest",
+    "cortab",
+    "PCDTestResult",
+    "cips",
     "anderson_rubin_test",
     "effective_f_test",
     "tF_critical_value",
@@ -1916,6 +2023,8 @@ __all__ = [
     "confounder_tip",
     "diagnose_result",
     "estat",
+    "gqtest",
+    "dwtest",
     "kitagawa_test",
     "KitagawaResult",
     # Inference
@@ -1940,9 +2049,13 @@ __all__ = [
     "robvar",
     "oneway",
     "loneway",
+    "cronbach_alpha",
+    "moulton",
     "ClassicTestResult",
     "sktest",
     "swilk",
+    "jarque_bera",
+    "JarqueBeraResult",
     "ci",
     "bitest",
     "BiTestResult",
@@ -1959,6 +2072,7 @@ __all__ = [
     "pate",
     "PATEEstimator",
     "fisher_exact",
+    "fisher_test",
     "FisherResult",
     "RITestResult",
     "jackknife_se",
@@ -2173,6 +2287,9 @@ __all__ = [
     "abnormal_returns",
     "AbnormalReturnsResult",
     "fama_macbeth",
+    "assign_portfolios",
+    "portfolio_sort",
+    "PortfolioSortResult",
     "itcv",
     "RidgeResult",
     # Bayesian econometrics by MCMC
@@ -2283,6 +2400,23 @@ __all__ = [
     "parity_status",
     "parity_summary",
     "validation_scope",
+    "ledger_plan",
+    "ledger_seal",
+    "ledger_verify",
+    "ledger_summary",
+    "ledger_record",
+    "AnalysisProtocol",
+    "ProtocolRun",
+    "ProtocolVerification",
+    "analysis_protocol",
+    "approve_step",
+    "load_protocol",
+    "run_protocol",
+    "verify_protocol",
+    "match_analyses",
+    "AnalysisMatches",
+    "replay_correction",
+    "ReplayCorrection",
     "ValidationScope",
     "result_card",
     "ResultCard",
@@ -2311,6 +2445,7 @@ __all__ = [
     "zip_model",
     "zinb",
     "hurdle",
+    "dispersiontest",
     # Advanced IV
     "liml",
     "jive",
@@ -2344,6 +2479,8 @@ __all__ = [
     "rmst",
     "RMSTResult",
     "stteffects",
+    "snaft",
+    "SNAFTResult",
     # Nonparametric
     "lpoly",
     "LPolyResult",
@@ -2351,6 +2488,8 @@ __all__ = [
     "CTreeResult",
     "kdensity",
     "KDensityResult",
+    "histogram",
+    "HistogramResult",
     "lprobust_at_point",
     "LProbustPoint",
     "lpbwselect_mse_dpi",
@@ -2358,6 +2497,12 @@ __all__ = [
     "lpbwselect_imse_dpi",
     "lpbwselect_imse_rot",
     "lpbwselect_ce_rot",
+    "lprobust",
+    "LProbustResult",
+    "mte",
+    "MTEResult",
+    "ivmte_bounds",
+    "IVMTEBounds",
     # Time Series
     "var",
     "VARResult",
@@ -2370,6 +2515,18 @@ __all__ = [
     "cusum_test",
     "chow_test",
     "dm_test",
+    "clark_west",
+    "runtest",
+    "acd",
+    "ACDResult",
+    "keenan_test",
+    "tsay_test",
+    "NonlinearityTestResult",
+    "phillips_ouliaris",
+    "PhillipsOuliarisResult",
+    "RunsTestResult",
+    "tssmooth",
+    "TSSmoothResult",
     "bds",
     "rolling",
     # Experimental Design
@@ -2423,6 +2580,24 @@ __all__ = [
     "DataSplitResult",
     "sequential_design",
     "SequentialDesignResult",
+    # Financial risk: VaR / ES, return distributions, extreme value theory
+    "value_at_risk",
+    "rolling_var",
+    "var_backtest",
+    "RollingVaRResult",
+    "VaRBacktestResult",
+    "sample_quantile",
+    "fit_distribution",
+    "hill",
+    "gpd_fit",
+    "gev_fit",
+    "extremal_index",
+    "RiskMeasureResult",
+    "DistributionFitResult",
+    "HillResult",
+    "GPDFitResult",
+    "GEVFitResult",
+    "ExtremalIndexResult",
     # Missing Data
     "mice",
     "MICEResult",
@@ -2491,6 +2666,18 @@ __all__ = [
     "PCAResult",
     "factor",
     "FactorResult",
+    "kmeans",
+    "KMeansResult",
+    "hclust",
+    "HClustResult",
+    "discrim",
+    "DiscrimResult",
+    "lowess",
+    "LowessResult",
+    "pls",
+    "PLSResult",
+    "cv_error",
+    "CVErrorResult",
     # Econometrica 94(5) round (2026-10-28)
     "recentered_iv",
     "spatial_treatment",
@@ -2598,9 +2785,12 @@ __all__ = [
     "detect_design",
     "examples",
     "preflight",
+    "guard",
     "session",
     "reset_spec_counter",
     "silence",
+    "set_frame_output",
+    "get_frame_output",
     "sensitivity_dashboard",
     "SensitivityDashboard",
     "pub_ready",
@@ -2613,6 +2803,13 @@ __all__ = [
     "recommend_benchmark",
     # === v0.6 Round 3 ===
     "truncreg",
+    "tpoisson",
+    "tnbreg",
+    "hetregress",
+    "hetprobit",
+    "rreg",
+    "mle",
+    "fitstat",
     "sureg",
     "SURResult",
     "three_sls",
@@ -2627,6 +2824,10 @@ __all__ = [
     "menbreg",
     "megamma",
     "meologit",
+    "meprobit",
+    "mecloglog",
+    "meoprobit",
+    "xtpoisson",
     "MEGLMResult",
     "icc",
     "lrtest",
@@ -2692,6 +2893,14 @@ __all__ = [
     "getis_ord_g",
     "getis_ord_local",
     "join_counts",
+    "spatial_gini",
+    "centrography",
+    "quadrat_test",
+    "ripley",
+    "SpatialGiniResult",
+    "CentrographyResult",
+    "QuadratResult",
+    "RipleyResult",
     "lisa_cluster_map",
     "lm_tests",
     "impacts",
@@ -2788,6 +2997,10 @@ __all__ = [
     "FCIResult",
     # Time series
     "arima",
+    "arma_acf",
+    "arma_roots",
+    "arma_to_ar",
+    "arma_to_ma",
     "ARIMAResult",
     "bvar",
     "dlm",
@@ -2800,6 +3013,11 @@ __all__ = [
     "LongRunVariance",
     "periodogram",
     "SpectrumResult",
+    "ar_yw",
+    "arfima",
+    "cross_spectrum",
+    "gph",
+    "ucm",
     "cumulative_periodogram_test",
     "CumulativePeriodogramResult",
     "tsfilter",
@@ -2814,10 +3032,49 @@ __all__ = [
     "StateSpaceResult",
     "tvp_var",
     "TVPVARResult",
+    "gw_test",
+    "fluctuation_test",
+    "midas",
+    "midas_lags",
+    "MIDASResult",
+    "panel_var",
+    "PanelVARResult",
+    "tvar",
+    "TVARResult",
     "mswitch",
     "MarkovSwitchingResult",
     "tvp_var_sv",
     "TVPVARSVResult",
+    "arma_spectrum",
+    "eacf",
+    "EACFResult",
+    "boxcox_ar",
+    "BoxCoxARResult",
+    "HuberLocationResult",
+    "PSBlocksResult",
+    "PSSelectResult",
+    "bayes_custom",
+    "conjugate_mvreg",
+    "ConjugateMVRegResult",
+    "dirichlet_multinomial",
+    "DirichletMultinomialResult",
+    "dirichlet_mle",
+    "DirichletMLEResult",
+    "check_zeroinflation",
+    "corr2data",
+    "huber_location",
+    "march_test",
+    "match_distance",
+    "mq",
+    "pcorr",
+    "power_onecorrelation",
+    "ps_blocks",
+    "ps_select",
+    "random_sample",
+    "read_gal",
+    "read_gwt",
+    "spatial_correlogram",
+    "var_autocov",
     "mswitch_lrtest",
     "MarkovSwitchingLRTest",
     "BVARResult",
@@ -2839,6 +3096,14 @@ __all__ = [
     "iv_diag",
     "iv_compare",
     "IVDiagResult",
+    "c_statistic",
+    "CStatisticResult",
+    "iv_redundancy",
+    "IVRedundancyResult",
+    "pagan_hall",
+    "PaganHallResult",
+    "cumby_huizinga",
+    "CumbyHuizingaResult",
     # Recommendations metadata
     "available_methods",
     # === Article-facing aliases (blog API sugar) ===
@@ -2903,6 +3168,8 @@ __all__ = [
     "ICEResult",
     "gformula_mc",
     "MCGFormulaResult",
+    "gformula_survival",
+    "GFormulaSurvivalResult",
     # v0.9.17 additions (epi primitives)
     "epi",
     "odds_ratio",
@@ -3343,6 +3610,7 @@ __all__ = [
     "WeightedRankResult",
     "WeightedRankPowerResult",
     "rosenbaum_stratified",
+    "mhbounds",
     "noether_test",
     "evidence_factors",
     "truncated_product",
@@ -3354,6 +3622,415 @@ __all__ = [
     "TwoCriteriaMatchResult",
     "balance_vs_randomization",
     "BalanceRandomizationResult",
+    # ---- Book-report batch 7 (2026-12): specs in statspai/_specs ----
+    "datagrid",
+    "inferences",
+    "profile_ci",
+    "listcoef",
+    "ListCoefResult",
+    "mchange",
+    "MChangeResult",
+    "countfit",
+    "CountFitResult",
+    "mlogtest",
+    "MlogTestResult",
+    "ordinal_model",
+    "slogit",
+    "rologit",
+    "hevlogit",
+    "score_test",
+    "ScoreTestResult",
+    "mvprobit",
+    "ordinal_gof",
+    "OrdinalGofResult",
+    "power_logistic",
+    "count_reg",
+    "gnbreg",
+    "gpoisson",
+    "cpoisson",
+    "CountRegResults",
+    "qcount",
+    "QCountResults",
+    "bivariate_count",
+    "bipoisson",
+    "BivariateCountResults",
+    "custom_family",
+    "custom_link",
+    "eregress",
+    "eprobit",
+    "eoprobit",
+    "eintreg",
+    "ERMResult",
+    "xtheckman",
+    "gsem",
+    "LatentResult",
+    "mtreatreg",
+    "nlsur",
+    "NLSURResult",
+    "gengam",
+    "pglm",
+    "MeanModelResult",
+    "rcal",
+    "qvf",
+    "cme",
+    "stintreg",
+    "StintregResult",
+    "mestreg",
+    "MEStregResult",
+    "discrete_hazard",
+    "DiscreteHazardResult",
+    "panel_lm_test",
+    "PanelLMTestResult",
+    "keane_runkle",
+    "panel_system",
+    "PanelSystemResult",
+    "xttobit_fe",
+    "gmm_system",
+    "GMMSystemResult",
+    "cointreg",
+    "CointRegResult",
+    "npv",
+    "irr",
+    "mirr",
+    "xnpv",
+    "xirr",
+    "pv",
+    "fv",
+    "pmt",
+    "nper",
+    "interest_rate",
+    "ipmt",
+    "ppmt",
+    "ltsreg",
+    "dare",
+    "kalman_steady_state",
+    "RiccatiResult",
+    "KalmanSteadyState",
+    "eb_rates",
+    "eb_moran",
+    "EBRatesResult",
+    "moran_local_residuals",
+    "aple",
+    "spautolm",
+    "spatial_hettest",
+    "SpatialHetTestResult",
+    "rwtest",
+    "RWTestResult",
+    "dea",
+    "DEAResult",
+    "dea_optimal",
+    "DEAOptimalResult",
+    "dea_boot",
+    "DEABootResult",
+    "cnls",
+    "stoned",
+    "CNLSResult",
+    "StonedResult",
+    "tar",
+    "tar_simulate",
+    "TARResult",
+    "tar_test",
+    "TARTestResult",
+    "prnd_test",
+    "PortmanteauTestResult",
+    "star",
+    "STARResult",
+    "star_test",
+    "STARTestResult",
+    "stvar",
+    "STVARResult",
+    "tvecm",
+    "TVECMResult",
+    "tvecm_test",
+    "TVECMTestResult",
+    "nnar",
+    "NNARResult",
+    "rcar",
+    "charma",
+    "RandomCoefficientResult",
+    "price_change_model",
+    "PriceChangeResult",
+    "glarma",
+    "GLARMAResult",
+    "acm",
+    "ACMResult",
+    "multinomial_acm",
+    "MultinomialACMResult",
+    "arimax",
+    "ARIMAXResult",
+    "arima_outliers",
+    "ARIMAOutlierResult",
+    "arma_subsets",
+    "ARMASubsetsResult",
+    "arima_bootstrap",
+    "ARIMABootstrapResult",
+    "hegy_test",
+    "HEGYResult",
+    "schmidt_phillips_test",
+    "SchmidtPhillipsResult",
+    "lagged_regression",
+    "LaggedRegressionResult",
+    "extract_signal",
+    "SignalExtractionResult",
+    "hmm",
+    "HMMResult",
+    "rescaled_range_test",
+    "RescaledRangeResult",
+    "smoothed_gph",
+    "SmoothedGPHResult",
+    "arfima_simulate",
+    "varma",
+    "VARMAResult",
+    "eccm",
+    "ECCMResult",
+    "kronecker_index",
+    "KroneckerResult",
+    "scm_order",
+    "SCMResult",
+    "varma_impute",
+    "VARMAImputeResult",
+    "reg_var_errors",
+    "RegVARErrorsResult",
+    "asymptotic_pca",
+    "AsymptoticPCAResult",
+    "constrained_factor",
+    "ConstrainedFactorResult",
+    "mfvar",
+    "MFVARResult",
+    "gvar",
+    "GVARResult",
+    "svec",
+    "SVECResult",
+    "coint_level_shift",
+    "LevelShiftCointegrationResult",
+    "mgarch",
+    "MGARCHResult",
+    "mgarch_diag",
+    "common_volatility",
+    "CommonVolatilityResult",
+    "portfolio_optimize",
+    "portfolio_frontier",
+    "PortfolioResult",
+    "PortfolioFrontierResult",
+    "portfolio_risk",
+    "PortfolioRiskResult",
+    "performance_measures",
+    "PerformanceResult",
+    "black_litterman",
+    "entropy_pooling",
+    "copula_opinion_pooling",
+    "BlackLittermanResult",
+    "EntropyPoolingResult",
+    "OpinionPoolingResult",
+    "copula",
+    "CopulaModel",
+    "copula_fit",
+    "pseudo_observations",
+    "CopulaFitResult",
+    "tail_dependence",
+    "robust_cov",
+    "RobustCovResult",
+    "skew_t",
+    "skew_t_fit",
+    "SkewTModel",
+    "SkewTFitResult",
+    "decluster",
+    "DeclusterResult",
+    "pp_fit",
+    "PointProcessResult",
+    "lmoments",
+    "LMomentsResult",
+    "compare_distributions",
+    "DistributionComparison",
+    "npregress",
+    "NPRegressResult",
+    "npdensity",
+    "NPDensityResult",
+    "npcdensity",
+    "NPConditionalDensityResult",
+    "orthpoly",
+    "orthog",
+    "smooth_spline",
+    "SmoothSplineResult",
+    "loess",
+    "LoessResult",
+    "KernelTestResult",
+    "npdeneq_test",
+    "npdens_test",
+    "npindep_test",
+    "npsym_test",
+    "silverman_test",
+    "npspec_test",
+    "npsig_test",
+    "nphet_test",
+    "semipar",
+    "SemiparResult",
+    "single_index",
+    "SingleIndexResult",
+    "npadditive",
+    "NPAdditiveResult",
+    "smooth_coef",
+    "SmoothCoefResult",
+    "npiv_cf",
+    "NPTriangularResult",
+    "nppanel",
+    "NPPanelResult",
+    "npshape",
+    "NPShapeResult",
+    "isotonic",
+    "IsotonicResult",
+    "bf_ttest",
+    "bf_correlation",
+    "bf_contingency",
+    "BayesFactorTestResult",
+    "bf_anova",
+    "bf_regression",
+    "smc_filter",
+    "SMCFilterResult",
+    "bayes_changepoint",
+    "BayesChangepointResult",
+    "bayes_conjugate",
+    "BayesConjugateResult",
+    "bayes_quadrature",
+    "BayesQuadratureResult",
+    "importance_sampling",
+    "ImportanceSamplingResult",
+    "bayes_nl",
+    "BayesNLResult",
+    "bayes_cox",
+    "BayesCoxResult",
+    "bayes_ordered_treatment",
+    "BayesOrderedTreatmentResult",
+    "BayesTimeSeriesResult",
+    "bayes_garch",
+    "bayes_frontier",
+    "BayesFrontierResult",
+    "bayes_vecm",
+    "BayesVECMResult",
+    "bayes_tar",
+    "bayes_mswitch",
+    "bayes_ucm",
+    "bayes_dfm",
+    "bayes_clogit",
+    "BayesChoiceResult",
+    "bayes_mvn_mixture",
+    "BayesMVNMixtureResult",
+    "bayes_mixlogit",
+    "BayesMixlogitResult",
+    "bayes_nhlogit",
+    "bayes_scale_usage",
+    "BayesScaleUsageResult",
+    "inla",
+    "INLAResult",
+    "bayes_gam",
+    "BayesGAMResult",
+    "bayes_apc",
+    "BayesAPCResult",
+    "bayes_recurrent",
+    "BayesRecurrentResult",
+    "bayes_mvn",
+    "BayesMVNResult",
+    "bayes_heckman",
+    "BayesHeckmanResult",
+    "bayes_ivqr",
+    "BayesIVQRResult",
+    "betel",
+    "BETELResult",
+    "bayes_measurement_error",
+    "BayesMeasurementErrorResult",
+    "bayes_method_comparison",
+    "BayesMethodComparisonResult",
+    "bayes_sdid",
+    "BayesSDIDResult",
+    "bayes_impute_po",
+    "BayesPOResult",
+    "bayes_principal_strat",
+    "BayesStrataResult",
+    "twostep_weakiv",
+    "TwoStepWeakIVResult",
+    "local_iv",
+    "LocalIVResult",
+    "tebalance",
+    "TebalanceResult",
+    "matched_set_balance",
+    "MatchedSetBalanceResult",
+    "gpscore",
+    "GPScoreResult",
+    "rosenbaum_mstat",
+    "MStatSensitivityResult",
+    "crosscut_test",
+    "CrosscutResult",
+    "coherent_signed_rank",
+    "CoherentTestResult",
+    "planned_scheffe",
+    "fine_balance_distance",
+    "informed_sensitivity",
+    "InformedSensitivityResult",
+    "declare_design",
+    "redesign",
+    "ResearchDesign",
+    "diagnose_design",
+    "DesignDiagnosis",
+    "mediate_linear",
+    "mediate_ipw",
+    "mediate_mr",
+    "mediate_shift",
+    "dml_sequence",
+    "cv_folds",
+    "CVFolds",
+    "sl_screener",
+    "sl_importance",
+    "LearnerScreener",
+    "optimal_rule",
+    "OptimalRuleResult",
+    "conditional_density",
+    "ConditionalDensity",
+    "tmle_shift",
+    "survival_tmle",
+    "hsic_test",
+    "kci_test",
+    "IndependenceTestResult",
+    "anm",
+    "resit",
+    "ANMResult",
+    "RESITResult",
+    "notears_mlp",
+    "golem",
+    "fit_scm",
+    "FittedSCM",
+    "snet",
+    "causal_bert",
+    "deci",
+    "DECIResult",
+    "lasso_linear",
+    "LassoLinearResult",
+    "gamma_lasso",
+    "GammaLassoResult",
+    "GlmnetMultinomialResult",
+    "dmr",
+    "DMRResult",
+    "causal_tree",
+    "CausalTreeResult",
+    "tree",
+    "TreeResult",
+    "random_forest",
+    "RandomForestResult",
+    "boosting",
+    "BoostingResult",
+    "knn",
+    "KNNResult",
+    "svm",
+    "SVMResult",
+    "neural_net",
+    "NeuralNetResult",
+    "local_gp",
+    "LocalGPResult",
+    "topic_model",
+    "TopicModelResult",
+    "association_rules",
+    "AssociationRulesResult",
+    "pca_impute",
+    "PCAImputeResult",
 ]
 
 
@@ -3463,6 +4140,7 @@ _LAZY_SUBMODULES: dict = {
     "mendelian": "mendelian",
     "experimental": "experimental",
     "doe": "doe",
+    "risk": "risk",
     "imputation": "imputation",
     "survey": "survey",
     "survival": "survival",
@@ -3493,6 +4171,336 @@ def _register_lazy(modname, *names):
 
 _LAZY_ATTRS: dict = {}
 
+# Book-report batch 7 (2026-12), one line per module.
+_register_lazy("postestimation.datagrid", "datagrid")
+_register_lazy("postestimation.inferences", "inferences")
+_register_lazy("postestimation.profile_ci", "profile_ci")
+_register_lazy("postestimation.listcoef", "listcoef", "ListCoefResult")
+_register_lazy("postestimation.mchange", "mchange", "MChangeResult")
+_register_lazy("postestimation.countfit", "countfit", "CountFitResult")
+_register_lazy("regression.mlogtest", "mlogtest", "MlogTestResult")
+_register_lazy("regression.ordinal_model", "ordinal_model")
+_register_lazy("regression.slogit", "slogit")
+_register_lazy("regression.rologit", "rologit")
+_register_lazy("regression.hevlogit", "hevlogit")
+_register_lazy("regression.score_test", "score_test", "ScoreTestResult")
+_register_lazy("regression.mvprobit", "mvprobit")
+_register_lazy("regression.ordinal_gof", "ordinal_gof", "OrdinalGofResult")
+_register_lazy("power.logistic", "power_logistic")
+_register_lazy(
+    "regression.count_reg",
+    "count_reg",
+    "gnbreg",
+    "gpoisson",
+    "cpoisson",
+    "CountRegResults",
+)
+_register_lazy("regression.qcount", "qcount", "QCountResults")
+_register_lazy(
+    "regression.bicount", "bivariate_count", "bipoisson", "BivariateCountResults"
+)
+_register_lazy("regression.glm_custom", "custom_family", "custom_link")
+_register_lazy("regression.erm", "eregress", "eprobit", "eoprobit", "eintreg")
+_register_lazy("regression._erm_result", "ERMResult")
+_register_lazy("regression.xtheckman", "xtheckman")
+_register_lazy("regression.gsem", "gsem")
+_register_lazy("regression._latent_result", "LatentResult")
+_register_lazy("regression.mtreatreg", "mtreatreg")
+_register_lazy("regression.nlsur", "nlsur", "NLSURResult")
+_register_lazy("regression.gengam", "gengam")
+_register_lazy("regression.pglm", "pglm")
+_register_lazy("regression._mean_result", "MeanModelResult")
+_register_lazy("measurement_error.rcal", "rcal")
+_register_lazy("measurement_error.qvf", "qvf")
+_register_lazy("measurement_error.cme", "cme")
+_register_lazy("survival._stintreg", "stintreg", "StintregResult")
+_register_lazy("survival._mestreg", "mestreg", "MEStregResult")
+_register_lazy("survival._discrete_hazard", "discrete_hazard", "DiscreteHazardResult")
+_register_lazy("panel.panel_lm", "panel_lm_test", "PanelLMTestResult")
+_register_lazy("panel.keane_runkle", "keane_runkle")
+_register_lazy("panel.panel_system", "panel_system", "PanelSystemResult")
+_register_lazy("panel.xttobit_fe", "xttobit_fe")
+_register_lazy("gmm.system_gmm", "gmm_system", "GMMSystemResult")
+_register_lazy("timeseries.cointreg", "cointreg", "CointRegResult")
+_register_lazy(
+    "utils.time_value",
+    "npv",
+    "irr",
+    "mirr",
+    "xnpv",
+    "xirr",
+    "pv",
+    "fv",
+    "pmt",
+    "nper",
+    "interest_rate",
+    "ipmt",
+    "ppmt",
+)
+_register_lazy("regression.lts", "ltsreg")
+_register_lazy(
+    "timeseries.riccati",
+    "dare",
+    "kalman_steady_state",
+    "RiccatiResult",
+    "KalmanSteadyState",
+)
+_register_lazy("spatial.esda.rates", "eb_rates", "eb_moran", "EBRatesResult")
+_register_lazy("spatial.esda.residual_moran", "moran_local_residuals")
+_register_lazy("spatial.models.diagnostics", "aple")
+_register_lazy("spatial.models.spautolm", "spautolm")
+_register_lazy("spatial.models.hettest", "spatial_hettest", "SpatialHetTestResult")
+_register_lazy("spatial.panel.rwtest", "rwtest", "RWTestResult")
+_register_lazy("frontier.dea", "dea", "DEAResult")
+_register_lazy("frontier.dea_optimal", "dea_optimal", "DEAOptimalResult")
+_register_lazy("frontier.dea_boot", "dea_boot", "DEABootResult")
+_register_lazy("frontier.stoned", "cnls", "stoned", "CNLSResult", "StonedResult")
+_register_lazy("timeseries.threshold_ar", "tar", "tar_simulate", "TARResult")
+_register_lazy("timeseries.threshold_ar_tests", "tar_test", "TARTestResult")
+_register_lazy("timeseries.nonlinear_tests", "prnd_test", "PortmanteauTestResult")
+_register_lazy("timeseries.smooth_transition", "star", "STARResult")
+_register_lazy("timeseries.smooth_transition_tests", "star_test", "STARTestResult")
+_register_lazy("timeseries.smooth_transition_var", "stvar", "STVARResult")
+_register_lazy("timeseries.threshold_vecm", "tvecm", "TVECMResult")
+_register_lazy("timeseries.threshold_vecm_test", "tvecm_test", "TVECMTestResult")
+_register_lazy("timeseries.neural_ar", "nnar", "NNARResult")
+_register_lazy(
+    "timeseries.random_coefficient", "rcar", "charma", "RandomCoefficientResult"
+)
+_register_lazy("timeseries.price_change", "price_change_model", "PriceChangeResult")
+_register_lazy("timeseries.glarma_model", "glarma", "GLARMAResult")
+_register_lazy("timeseries.acm_model", "acm", "ACMResult")
+_register_lazy("timeseries.acm_multinomial", "multinomial_acm", "MultinomialACMResult")
+_register_lazy("timeseries.arimax", "arimax", "ARIMAXResult")
+_register_lazy("timeseries.arima_outliers", "arima_outliers", "ARIMAOutlierResult")
+_register_lazy("timeseries.arma_subsets", "arma_subsets", "ARMASubsetsResult")
+_register_lazy("timeseries.arima_bootstrap", "arima_bootstrap", "ARIMABootstrapResult")
+_register_lazy("timeseries.hegy", "hegy_test", "HEGYResult")
+_register_lazy(
+    "timeseries.schmidt_phillips", "schmidt_phillips_test", "SchmidtPhillipsResult"
+)
+_register_lazy(
+    "timeseries.spectral_filter",
+    "lagged_regression",
+    "LaggedRegressionResult",
+    "extract_signal",
+    "SignalExtractionResult",
+)
+_register_lazy("timeseries.hmm", "hmm", "HMMResult")
+_register_lazy(
+    "timeseries.long_memory",
+    "rescaled_range_test",
+    "RescaledRangeResult",
+    "smoothed_gph",
+    "SmoothedGPHResult",
+    "arfima_simulate",
+)
+_register_lazy("timeseries.varma", "varma", "VARMAResult")
+_register_lazy(
+    "timeseries.varma_order",
+    "eccm",
+    "ECCMResult",
+    "kronecker_index",
+    "KroneckerResult",
+    "scm_order",
+    "SCMResult",
+)
+_register_lazy(
+    "timeseries.varma_impute",
+    "varma_impute",
+    "VARMAImputeResult",
+    "reg_var_errors",
+    "RegVARErrorsResult",
+)
+_register_lazy(
+    "timeseries.factor_models",
+    "asymptotic_pca",
+    "AsymptoticPCAResult",
+    "constrained_factor",
+    "ConstrainedFactorResult",
+)
+_register_lazy("timeseries.mfvar", "mfvar", "MFVARResult")
+_register_lazy("timeseries.gvar", "gvar", "GVARResult")
+_register_lazy("timeseries.svec", "svec", "SVECResult")
+_register_lazy(
+    "timeseries.coint_level_shift", "coint_level_shift", "LevelShiftCointegrationResult"
+)
+_register_lazy("timeseries.multivariate_garch", "mgarch", "MGARCHResult")
+_register_lazy(
+    "timeseries._mgarch_tools",
+    "mgarch_diag",
+    "common_volatility",
+    "CommonVolatilityResult",
+)
+_register_lazy(
+    "portfolio.optimize",
+    "portfolio_optimize",
+    "portfolio_frontier",
+    "PortfolioResult",
+    "PortfolioFrontierResult",
+)
+_register_lazy("portfolio.risk", "portfolio_risk", "PortfolioRiskResult")
+_register_lazy("portfolio.performance", "performance_measures", "PerformanceResult")
+_register_lazy(
+    "portfolio.views",
+    "black_litterman",
+    "entropy_pooling",
+    "copula_opinion_pooling",
+    "BlackLittermanResult",
+    "EntropyPoolingResult",
+    "OpinionPoolingResult",
+)
+_register_lazy("copulas.model", "copula", "CopulaModel")
+_register_lazy("copulas.fit", "copula_fit", "pseudo_observations", "CopulaFitResult")
+_register_lazy("copulas.tail", "tail_dependence")
+_register_lazy("multivariate.robust_cov", "robust_cov", "RobustCovResult")
+_register_lazy(
+    "multivariate.skew_t", "skew_t", "skew_t_fit", "SkewTModel", "SkewTFitResult"
+)
+_register_lazy("risk.clusters", "decluster", "DeclusterResult")
+_register_lazy("risk.point_process", "pp_fit", "PointProcessResult")
+_register_lazy("risk.lmoments", "lmoments", "LMomentsResult")
+_register_lazy("risk.compare", "compare_distributions", "DistributionComparison")
+_register_lazy("nonparametric.npregress", "npregress", "NPRegressResult")
+_register_lazy("nonparametric.npdensity", "npdensity", "NPDensityResult")
+_register_lazy("nonparametric.npcdensity", "npcdensity", "NPConditionalDensityResult")
+_register_lazy("regression.orthog", "orthpoly", "orthog")
+_register_lazy("nonparametric.smooth_spline", "smooth_spline", "SmoothSplineResult")
+_register_lazy("nonparametric.loess", "loess", "LoessResult")
+_register_lazy("nonparametric._np_semi_common", "KernelTestResult")
+_register_lazy(
+    "nonparametric.tests_density",
+    "npdeneq_test",
+    "npdens_test",
+    "npindep_test",
+    "npsym_test",
+)
+_register_lazy("nonparametric.tests_modality", "silverman_test")
+_register_lazy(
+    "nonparametric.tests_regression", "npspec_test", "npsig_test", "nphet_test"
+)
+_register_lazy("nonparametric.semipar", "semipar", "SemiparResult")
+_register_lazy("nonparametric.single_index", "single_index", "SingleIndexResult")
+_register_lazy("nonparametric.additive", "npadditive", "NPAdditiveResult")
+_register_lazy("nonparametric.varying_coef", "smooth_coef", "SmoothCoefResult")
+_register_lazy("iv.npiv_cf", "npiv_cf", "NPTriangularResult")
+_register_lazy("nonparametric.np_panel", "nppanel", "NPPanelResult")
+_register_lazy(
+    "nonparametric.shape", "npshape", "NPShapeResult", "isotonic", "IsotonicResult"
+)
+_register_lazy(
+    "mcmc.bayes_factor_tests",
+    "bf_ttest",
+    "bf_correlation",
+    "bf_contingency",
+    "BayesFactorTestResult",
+)
+_register_lazy("mcmc.bayes_factor_models", "bf_anova", "bf_regression")
+_register_lazy("mcmc.state_space_smc", "smc_filter", "SMCFilterResult")
+_register_lazy("mcmc.change_points", "bayes_changepoint", "BayesChangepointResult")
+_register_lazy("mcmc.conjugate_models", "bayes_conjugate", "BayesConjugateResult")
+_register_lazy("mcmc.deterministic", "bayes_quadrature", "BayesQuadratureResult")
+_register_lazy("mcmc.importance", "importance_sampling", "ImportanceSamplingResult")
+_register_lazy("mcmc.nonlinear", "bayes_nl", "BayesNLResult")
+_register_lazy("mcmc.hazard_models", "bayes_cox", "BayesCoxResult")
+_register_lazy(
+    "mcmc.ordered_treatment", "bayes_ordered_treatment", "BayesOrderedTreatmentResult"
+)
+_register_lazy("mcmc._ts_common", "BayesTimeSeriesResult")
+_register_lazy("timeseries.bayes_volatility", "bayes_garch")
+_register_lazy("frontier.bayes_sfa", "bayes_frontier", "BayesFrontierResult")
+_register_lazy("timeseries.bayes_cointegration", "bayes_vecm", "BayesVECMResult")
+_register_lazy("timeseries.bayes_threshold", "bayes_tar")
+_register_lazy("timeseries.bayes_switching", "bayes_mswitch")
+_register_lazy("timeseries.bayes_components", "bayes_ucm")
+_register_lazy("timeseries.bayes_factor_model", "bayes_dfm")
+_register_lazy("mcmc.choice", "bayes_clogit", "BayesChoiceResult")
+_register_lazy("mcmc.mvn_mix", "bayes_mvn_mixture", "BayesMVNMixtureResult")
+_register_lazy("mcmc.mixlogit_hb", "bayes_mixlogit", "BayesMixlogitResult")
+_register_lazy("mcmc.nonhomothetic", "bayes_nhlogit")
+_register_lazy("mcmc.scale_usage", "bayes_scale_usage", "BayesScaleUsageResult")
+_register_lazy("mcmc.nested_laplace", "inla", "INLAResult")
+_register_lazy("mcmc.smooths", "bayes_gam", "BayesGAMResult")
+_register_lazy("mcmc.age_period_cohort", "bayes_apc", "BayesAPCResult")
+_register_lazy("mcmc.recurrent_events", "bayes_recurrent", "BayesRecurrentResult")
+_register_lazy("mcmc.repeated_measures", "bayes_mvn", "BayesMVNResult")
+_register_lazy("mcmc.sample_selection", "bayes_heckman", "BayesHeckmanResult")
+_register_lazy("mcmc.iv_quantile", "bayes_ivqr", "BayesIVQRResult")
+_register_lazy("mcmc.tilted_likelihood", "betel", "BETELResult")
+_register_lazy(
+    "mcmc.errors_in_covariates",
+    "bayes_measurement_error",
+    "BayesMeasurementErrorResult",
+)
+_register_lazy(
+    "mcmc.method_agreement", "bayes_method_comparison", "BayesMethodComparisonResult"
+)
+_register_lazy("mcmc.synthetic_did", "bayes_sdid", "BayesSDIDResult")
+_register_lazy("mcmc.potential_outcomes", "bayes_impute_po", "BayesPOResult")
+_register_lazy(
+    "principal_strat.bayes_strata", "bayes_principal_strat", "BayesStrataResult"
+)
+_register_lazy("iv.twostep_weakiv", "twostep_weakiv", "TwoStepWeakIVResult")
+_register_lazy("iv.local_iv", "local_iv", "LocalIVResult")
+_register_lazy("matching.tebalance", "tebalance", "TebalanceResult")
+_register_lazy("matching.set_balance", "matched_set_balance", "MatchedSetBalanceResult")
+_register_lazy("dose_response.gpscore", "gpscore", "GPScoreResult")
+_register_lazy(
+    "diagnostics.rosenbaum_mstat", "rosenbaum_mstat", "MStatSensitivityResult"
+)
+_register_lazy("diagnostics.crosscut", "crosscut_test", "CrosscutResult")
+_register_lazy(
+    "diagnostics.rosenbaum_coherent",
+    "coherent_signed_rank",
+    "CoherentTestResult",
+    "planned_scheffe",
+)
+_register_lazy("matching.fine_balance", "fine_balance_distance")
+_register_lazy(
+    "diagnostics.informed_sensitivity",
+    "informed_sensitivity",
+    "InformedSensitivityResult",
+)
+_register_lazy("experimental.declare", "declare_design", "redesign", "ResearchDesign")
+_register_lazy("experimental.diagnose", "diagnose_design", "DesignDiagnosis")
+_register_lazy("mediation.linear_effects", "mediate_linear")
+_register_lazy("mediation.ipw_effects", "mediate_ipw")
+_register_lazy("mediation.robust_effects", "mediate_mr")
+_register_lazy("mediation.shift_effects", "mediate_shift")
+_register_lazy("dml.sequence_dml", "dml_sequence")
+_register_lazy("tmle.cv_schemes", "cv_folds", "CVFolds")
+_register_lazy("tmle._sl_tools", "sl_screener", "sl_importance", "LearnerScreener")
+_register_lazy("tmle.optimal_rule", "optimal_rule", "OptimalRuleResult")
+_register_lazy("tmle.density", "conditional_density", "ConditionalDensity")
+_register_lazy("tmle.shift", "tmle_shift")
+_register_lazy("tmle.survival_curves", "survival_tmle")
+_register_lazy(
+    "causal_discovery.kernel_tests", "hsic_test", "kci_test", "IndependenceTestResult"
+)
+_register_lazy("causal_discovery.anm", "anm", "resit", "ANMResult", "RESITResult")
+_register_lazy("causal_discovery.notears_mlp", "notears_mlp")
+_register_lazy("causal_discovery.golem", "golem")
+_register_lazy("dag.fit_scm", "fit_scm", "FittedSCM")
+_register_lazy("neural_causal.snet", "snet")
+_register_lazy("causal_text.causal_bert", "causal_bert")
+_register_lazy("causal_discovery.deci", "deci", "DECIResult")
+_register_lazy("selection.lasso_linear", "lasso_linear", "LassoLinearResult")
+_register_lazy("selection.gamma_lasso", "gamma_lasso", "GammaLassoResult")
+_register_lazy("selection._glmnet_multinomial", "GlmnetMultinomialResult")
+_register_lazy("selection.dmr", "dmr", "DMRResult")
+_register_lazy("forest.causal_tree", "causal_tree", "CausalTreeResult")
+_register_lazy("ml.cart", "tree", "TreeResult")
+_register_lazy(
+    "ml.ensembles", "random_forest", "RandomForestResult", "boosting", "BoostingResult"
+)
+_register_lazy("ml.neighbours", "knn", "KNNResult")
+_register_lazy("ml.support_vector", "svm", "SVMResult")
+_register_lazy("ml.feedforward", "neural_net", "NeuralNetResult")
+_register_lazy("ml.local_gp", "local_gp", "LocalGPResult")
+_register_lazy("ml.topics", "topic_model", "TopicModelResult")
+_register_lazy("ml.rules", "association_rules", "AssociationRulesResult")
+_register_lazy("multivariate.pca_impute", "pca_impute", "PCAImputeResult")
+
 # Stata / R migration on-ramps (and their coverage matrix). Lazily exposed so a
 # Python user can call ``sp.from_stata(...)`` / ``sp.from_r(...)`` directly,
 # mirroring the MCP translator tools. Bound to the leaf modules (not the
@@ -3501,7 +4509,11 @@ _LAZY_ATTRS: dict = {}
 # ``sp.ets`` compiles its recursions with numba; bound to the leaf module so
 # that ``import statspai`` does not import numba.
 _register_lazy("timeseries._ets", "ets", "ETSResult")
-_register_lazy("timeseries.tvp_var_sv", "tvp_var_sv", "TVPVARSVResult")
+_register_lazy("timeseries._tvp_var_sv", "tvp_var_sv", "TVPVARSVResult")
+_register_lazy("timeseries._arma_utils", "arma_spectrum")
+_register_lazy("timeseries.eacf", "eacf", "EACFResult")
+_register_lazy("timeseries.boxcox_ar", "boxcox_ar", "BoxCoxARResult")
+_register_lazy("inference.huber_location", "huber_location", "HuberLocationResult")
 # Design-based recentred formula instruments (Borusyak-Hull 2023).
 _register_lazy(
     "iv.expected_instrument", "expected_instrument", "ExpectedInstrumentResult"
@@ -3510,6 +4522,9 @@ _register_lazy("agent._translation._stata", "from_stata")
 _register_lazy("agent._translation._stata_run", "stata")
 _register_lazy("agent._translation._r", "from_r")
 _register_lazy("agent._translation._coverage", "translation_coverage")
+# Replays of an analysis: same or not, and the corrected p-value.
+_register_lazy("replay.matching", "match_analyses", "AnalysisMatches")
+_register_lazy("replay.correction", "replay_correction", "ReplayCorrection")
 # ``sp.doctor()``: which StatsPAI / Python / backends (stdlib only, but kept
 # off the cold-import path because it is a diagnostic).
 _register_lazy("_doctor", "doctor")
@@ -3517,6 +4532,7 @@ _register_lazy("regression.cnsreg", "cnsreg")
 _register_lazy("regression.nls", "nls")
 _register_lazy("regression.threshold", "threshold")
 _register_lazy("regression.mprobit", "mprobit")
+_register_lazy("regression._zero_inflation_check", "check_zeroinflation")
 _register_lazy("nonparametric.series", "series")
 _register_lazy("panel.hausman_taylor", "xthtaylor")
 _register_lazy("panel.xtivreg", "xtivreg")
@@ -3532,12 +4548,29 @@ _register_lazy("inference.two_step_bootstrap", "two_step_bootstrap")
 _register_lazy("panel.xtintreg", "xttobit")
 _register_lazy("regression.model_average", "model_average", "ModelAverageResult")
 _register_lazy("inference._jackknife_general", "jackknife", "JackknifeResult")
+_register_lazy("inference.jarque_bera", "jarque_bera", "JarqueBeraResult")
+_register_lazy("nonparametric.histogram", "histogram", "HistogramResult")
+# ivreg2-family specification tests after 2SLS (orthog / redundant /
+# ivhettest / actest).
+_register_lazy("iv.spec_tests", "c_statistic", "CStatisticResult")
+_register_lazy("iv.spec_tests", "iv_redundancy", "IVRedundancyResult")
+_register_lazy("iv.residual_tests", "pagan_hall", "PaganHallResult")
+_register_lazy("iv.residual_tests", "cumby_huizinga", "CumbyHuizingaResult")
 _register_lazy("multivariate.pca", "pca", "PCAResult")
 _register_lazy("multivariate.factor", "factor", "FactorResult")
+_register_lazy("multivariate.cluster", "kmeans", "KMeansResult")
+_register_lazy("multivariate.cluster", "hclust", "HClustResult")
+_register_lazy("multivariate.discriminant", "discrim", "DiscrimResult")
+_register_lazy("nonparametric.lowess", "lowess", "LowessResult")
 # Econometrica 94(5) round (2026-10-28): design-based exposure, measurement
 # error, adverse selection, dynamic discrete choice, semiparametric Bayes.
 _register_lazy("iv.recentered", "recentered_iv")
+_register_lazy("iv.mte", "mte", "MTEResult")
+_register_lazy("nonparametric.lprobust_grid", "lprobust", "LProbustResult")
+_register_lazy("iv.ivmte_lp", "ivmte_bounds", "IVMTEBounds")
 _register_lazy("spatial.treatments", "spatial_treatment", "SpatialTreatmentResult")
+_register_lazy("spatial.weights.io", "read_gal", "read_gwt")
+_register_lazy("spatial.esda.correlogram", "spatial_correlogram")
 _register_lazy("measurement_error.eivreg", "eivreg")
 _register_lazy("measurement_error.simex", "simex")
 _register_lazy("measurement_error.noisy_covariates", "noisy_covariates")
@@ -3566,6 +4599,9 @@ _register_lazy("plots._legend_sync", "refresh_legend")
 # Session spec-search counter (core/_spec_counter.py): public reset.
 _register_lazy("core._spec_counter", "reset_spec_counter")
 _register_lazy("core._silence", "silence")
+# Tables handed back as polars on request (_frame_output.py, GitHub #61).
+_register_lazy("_frame_output", "set_frame_output")
+_register_lazy("_frame_output", "get_frame_output")
 _register_lazy(
     "geolift",
     "geolift",
@@ -3754,6 +4790,14 @@ _register_lazy(
     "line_length_in_polygon",
     "share_within_buffer",
     "distance_to_feature",
+    "spatial_gini",
+    "SpatialGiniResult",
+    "centrography",
+    "quadrat_test",
+    "ripley",
+    "CentrographyResult",
+    "QuadratResult",
+    "RipleyResult",
 )
 _register_lazy(
     "forest.causal_forest",
@@ -3899,6 +4943,8 @@ _register_lazy(
     "ICEResult",
     "gformula_mc",
     "MCGFormulaResult",
+    "gformula_survival",
+    "GFormulaSurvivalResult",
 )
 _register_lazy(
     "target_trial",
@@ -4027,6 +5073,24 @@ _register_lazy(
     "SequentialDesignResult",
 )
 _register_lazy(
+    "risk",
+    "value_at_risk",
+    "sample_quantile",
+    "fit_distribution",
+    "hill",
+    "gpd_fit",
+    "gev_fit",
+    "extremal_index",
+    "RiskMeasureResult",
+    "DistributionFitResult",
+    "HillResult",
+    "GPDFitResult",
+    "GEVFitResult",
+    "ExtremalIndexResult",
+)
+_register_lazy("risk", "rolling_var", "var_backtest")
+_register_lazy("risk", "RollingVaRResult", "VaRBacktestResult")
+_register_lazy(
     "imputation",
     "mice",
     "MICEResult",
@@ -4068,6 +5132,8 @@ _register_lazy(
     "rmst",
     "RMSTResult",
     "stteffects",
+    "snaft",
+    "SNAFTResult",
 )
 _register_lazy(
     "nonparametric",
@@ -4097,6 +5163,10 @@ _register_lazy(
     "menbreg",
     "megamma",
     "meologit",
+    "meprobit",
+    "mecloglog",
+    "meoprobit",
+    "xtpoisson",
     "MEGLMResult",
     "icc",
     "lrtest",
@@ -4167,6 +5237,20 @@ _register_lazy(
     "unified_sensitivity",
     "SensitivityDashboard",
 )
+_register_lazy("power.correlation", "power_onecorrelation")
+_register_lazy("matching.distance", "match_distance")
+_register_lazy(
+    "matching.ps_select", "ps_select", "PSSelectResult", "ps_blocks", "PSBlocksResult"
+)
+_register_lazy("experimental.sampling", "random_sample")
+_register_lazy("mcmc.custom", "bayes_custom")
+_register_lazy("mcmc.conjugate_mvreg", "conjugate_mvreg", "ConjugateMVRegResult")
+_register_lazy("mcmc.dirichlet", "dirichlet_multinomial", "dirichlet_mle")
+_register_lazy("mcmc.dirichlet", "DirichletMultinomialResult", "DirichletMLEResult")
+_register_lazy("utils.pcorr", "pcorr")
+_register_lazy("utils.corr2data", "corr2data")
+_register_lazy("timeseries.mts_tests", "mq", "march_test")
+_register_lazy("timeseries._var_tests", "var_autocov")
 
 
 # Every public function accepts polars / Arrow / interchange-protocol frames:
@@ -4175,6 +5259,40 @@ _register_lazy(
 from . import _frame_input  # noqa: E402
 
 _frame_input.install(globals(), __all__)
+
+
+def _resolve_lazy_attrs():
+    """Bind every pending lazy export at once, with a single rebind pass.
+
+    ``__getattr__`` wraps one name at a time, and each wrap scans every
+    loaded ``statspai.*`` namespace. The full registry touches all ~500
+    lazy names, which made that quadratic: 24 s in a fresh interpreter,
+    paid by the first result card of every isolated MCP call. The final
+    bindings are the same. A name whose module fails to import is left
+    to ``__getattr__``, which raises as before.
+    """
+    import importlib
+
+    ns = globals()
+    pending = []
+    for name, (modpath, attr) in _LAZY_ATTRS.items():
+        if name in ns:
+            continue
+        try:
+            module = importlib.import_module(f".{modpath}", package=__name__)
+        except ImportError:
+            continue  # __getattr__ reports it when the name is used
+        if hasattr(module, attr):
+            ns[name] = getattr(module, attr)
+            pending.append(name)
+    _frame_input.install(ns, pending)
+
+
+def __dir__():
+    """Loaded names plus every lazy export, so ``dir(sp)`` and tab
+    completion list ``sp.cnsreg`` and the other deferred functions before
+    their first use."""
+    return sorted(set(globals()) | set(__all__))
 
 
 def __getattr__(name):
@@ -4324,3 +5442,13 @@ def _missing_name_message(name):
     if close:
         return f"{message}; did you mean {', '.join('sp.' + c for c in close)}?"
     return f"{message}; sp.search_functions({name!r}) lists what is close"
+
+
+# ``STATSPAI_GUARD=warn|strict`` runs sp.preflight before, and sp.audit after,
+# every guarded estimator call (see sp.guard). Read last, so the guard wraps
+# the functions as installed above. Unset: nothing is imported or wrapped.
+if __import__("os").environ.get("STATSPAI_GUARD", "").strip():
+    from .smart.guard import _install_from_env as _guard_from_env
+
+    _guard_from_env()
+    del _guard_from_env

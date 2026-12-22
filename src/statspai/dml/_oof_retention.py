@@ -73,10 +73,26 @@ def validate_oof_request_scope(
         raise TypeError("store_oof must be a bool")
     if external_predictions is None and not store_oof and observation_ids is None:
         return False
+    if model_tag in ("PLR", "PLIV", "IIVM"):
+        # These models keep a plain residual table
+        # (_residual_retention.py), for any score, weights or clusters.
+        if external_predictions is not None:
+            raise NotImplementedError(
+                "external_predictions are implemented only for model='irm' "
+                "with score='ATE'"
+            )
+        if not store_oof:
+            raise ValueError("observation_ids require store_oof=True")
+        return True
     if model_tag != "IRM" or score != "ATE":
-        supported = "model='irm'" if model_tag != "IRM" else "score='ATE'"
-        message = f"OOF scoring is currently implemented only for {supported}"
-        raise NotImplementedError(message)
+        if model_tag != "IRM":
+            raise NotImplementedError(
+                "OOF scoring (store_oof=True) is implemented for model='irm', "
+                f"'plr', 'pliv' and 'iivm', not for model={model_tag.lower()!r}"
+            )
+        raise NotImplementedError(
+            "OOF scoring is currently implemented only for score='ATE'"
+        )
     if normalize_ipw:
         raise NotImplementedError("OOF scoring does not yet support normalize_ipw=True")
     if has_sample_weight:

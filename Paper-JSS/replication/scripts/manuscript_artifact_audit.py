@@ -245,168 +245,107 @@ EXPECTED_WORKED_EXAMPLE_LABELS = {
     "sec:ex-fect",
 }
 
-EXPECTED_COMPACT_SECTION_COVERAGE = {'sections/01-introduction-compact.tex': {'role': 'contribution framing and '
-                                                  'validation-tier boundary',
-                                          'anchors': {'contribution': 'The '
-                                                                      'contribution '
-                                                                      'is a '
-                                                                      'design '
-                                                                      'that '
-                                                                      'makes '
-                                                                      'these '
-                                                                      'failures '
-                                                                      'checkable',
-                                                      'evidence': 'The reach '
-                                                                  'of these '
-                                                                  'checks '
-                                                                  'narrows',
-                                                      'boundary': 'supersede '
-                                                                  'the '
-                                                                  'specialized '
-                                                                  'packages'}},
- 'sections/02-architecture-compact.tex': {'role': 'software architecture and '
-                                                  'registry trust tiers',
-                                          'anchors': {'contribution': 'The '
-                                                                      'architecture '
-                                                                      'has '
-                                                                      'four '
-                                                                      'layers',
-                                                      'evidence': 'The '
-                                                                  'evidence '
-                                                                  'label is '
-                                                                  'not a '
-                                                                  'paper-only '
-                                                                  'artifact',
-                                                      'integration': 'What '
-                                                                     'the '
-                                                                     'designs '
-                                                                     'share',
-                                                      'boundary': 'For a '
-                                                                  'single '
-                                                                  'specialized '
-                                                                  'model that '
-                                                                  'is often',
-                                                      'backend_boundary': 'which '
-                                                                          'is '
-                                                                          'a '
-                                                                          'required '
-                                                                          'dependency '
-                                                                          'where '
-                                                                          'a'}},
- 'sections/03-agent-facing-compact.tex': {'role': 'agent-facing registry '
-                                                  'without behavioural '
+EXPECTED_COMPACT_SECTION_COVERAGE = {'sections/01-introduction-compact.tex': {'role': 'contribution framing and validation-tier '
+                                                  'boundary',
+                                          'anchors': {'contribution': 'shows how we test the '
+                                                                      'connection between a '
+                                                                      "comparison and a user's "
+                                                                      'result',
+                                                      'evidence': 'The scope of each check differs',
+                                                      'boundary': 'not supersede the specialized '
+                                                                  'implementations'}},
+ 'sections/02-architecture-compact.tex': {'role': 'software architecture and registry trust tiers',
+                                          'anchors': {'contribution': 'The registry describes the '
+                                                                      'function, a dispatcher '
+                                                                      'selects the estimator, a '
+                                                                      'result object stores the '
+                                                                      'fit, and the reporting '
+                                                                      'layer formats the output',
+                                                      'evidence': 'The evidence label is available '
+                                                                  'through the same discovery '
+                                                                  'surface',
+                                                      'integration': 'standardizes these tasks '
+                                                                     'while retaining the '
+                                                                     'assumptions and diagnostics '
+                                                                     'specific to each design',
+                                                      'boundary': 'Some classes implement only '
+                                                                  'part of this interface',
+                                                      'backend_boundary': 'This dependency is '
+                                                                          'required on platforms '
+                                                                          'with a wheel'}},
+ 'sections/03-agent-facing-compact.tex': {'role': 'agent-facing registry without behavioural '
                                                   'overclaim',
-                                          'anchors': {'contribution': 'typed '
-                                                                      'schemas '
-                                                                      'and an '
-                                                                      'MCP '
-                                                                      'server',
-                                                      'evidence': 'Every '
-                                                                  'citation '
-                                                                  'the '
-                                                                  'package '
-                                                                  'emits',
-                                                      'boundary': 'evidence '
-                                                                  'for it and '
-                                                                  'what that '
-                                                                  'evidence '
-                                                                  'does not '
-                                                                  'show'}},
- 'sections/04-examples-compact.tex': {'role': 'worked examples and executable '
-                                              'provenance',
-                                      'anchors': {'contribution': 'seven '
-                                                                  'worked '
-                                                                  'examples',
+                                          'anchors': {'contribution': 'an agent can inspect a '
+                                                                      'function before calling it',
+                                                      'evidence': 'retrieves citations from a '
+                                                                  'curated \\code{paper.bib}',
+                                                      'boundary': 'test the interface in '
+                                                                  'Section~\\ref{sec:agentbench}'}},
+ 'sections/04-examples-compact.tex': {'role': 'worked examples and executable provenance',
+                                      'anchors': {'contribution': 'The seven examples in '
+                                                                  'Table~\\ref{tab:worked-example-map}',
                                                   'evidence': 'Table~\\ref{tab:worked-example-map}',
-                                                  'boundary': 'never quotes '
-                                                              'one against '
-                                                              'the other'}},
- 'sections/05-parity-compact.tex': {'role': 'validation evidence and '
-                                            'hard-case disclosures',
-                                    'anchors': {'contribution': 'a suite of '
-                                                                'twelve '
-                                                                'estimators',
-                                                'evidence': 'named external '
-                                                            'reference',
-                                                'boundary': 'Numerical '
-                                                            'agreement does '
-                                                            'not establish '
-                                                            'identification'}},
- 'sections/06-performance.tex': {'role': 'performance evidence and '
-                                         'speed-claim limits',
-                                 'anchors': {'contribution': 'on identical '
-                                                             'inputs and '
-                                                             'tasks',
-                                             'evidence': 'SHA-256 of the file '
-                                                         'it',
-                                             'boundary': 'does not support a '
-                                                         'general'}},
- 'sections/07-agent-eval.tex': {'role': 'mechanical and contractual '
-                                        'agent-interface evidence',
-                                'anchors': {'contribution': 'only '
-                                                            '\\emph{mechanical} '
-                                                            'and '
-                                                            '\\emph{contractual} '
-                                                            'evidence',
-                                            'evidence': 'deterministic trace',
-                                            'boundary': 'does not answer '
-                                                        'whether an LLM '
-                                                        'agent'}},
- 'sections/08-computational-details-compact.tex': {'role': 'installation, CI, '
-                                                           'and '
-                                                           'reproducibility '
+                                                  'boundary': 'We use replicas only to compare '
+                                                              'software on a common input'}},
+ 'sections/05-parity-compact.tex': {'role': 'validation evidence and hard-case disclosures',
+                                    'anchors': {'contribution': 'We selected twelve estimators to '
+                                                                'represent the designs',
+                                                'evidence': 'named external reference',
+                                                'boundary': 'Two implementations can agree exactly '
+                                                            'even when the identifying assumptions '
+                                                            'fail'}},
+ 'sections/06-performance.tex': {'role': 'performance evidence and speed-claim limits',
+                                 'anchors': {'contribution': 'We compare elapsed time for four '
+                                                             'estimators on matched tasks',
+                                             'evidence': 'record its SHA-256 hash',
+                                             'boundary': 'does not isolate interface overhead or '
+                                                         'support a general ranking of languages'}},
+ 'sections/07-agent-eval.tex': {'role': 'mechanical and contractual agent-interface evidence',
+                                'anchors': {'contribution': 'We examine two properties of the '
+                                                            'interface',
+                                            'evidence': 'follows a deterministic session on the '
+                                                        'live server',
+                                            'boundary': 'Whether an LLM agent produces better '
+                                                        'analyses with this interface'}},
+ 'sections/08-computational-details-compact.tex': {'role': 'installation, CI, and reproducibility '
                                                            'contract',
-                                                   'anchors': {'contribution': 'The '
-                                                                               'evidence '
-                                                                               'is '
-                                                                               'rebuilt '
-                                                                               'by '
-                                                                               'one '
-                                                                               'standalone '
-                                                                               'script',
-                                                               'evidence': 'The '
-                                                                           'licence-free '
-                                                                           'path '
-                                                                           'was '
-                                                                           'verified '
-                                                                           'from '
-                                                                           'a '
-                                                                           'clean '
-                                                                           'start',
-                                                               'quick_zip_boundary': 'from '
+                                                   'anchors': {'contribution': 'The standalone '
+                                                                               'script '
+                                                                               '\\path{Paper-JSS/replication/reproduce.py} '
+                                                                               'distinguishes '
+                                                                               'rebuilding the '
+                                                                               'article from '
+                                                                               'rerunning',
+                                                               'evidence': 'We verified tier~1 in '
+                                                                           'an unpacked archive '
+                                                                           'using a fresh '
+                                                                           'environment',
+                                                               'quick_zip_boundary': 'rebuilds the '
+                                                                                     'other eight '
+                                                                                     'inputs from '
                                                                                      'stored '
-                                                                                     'experiment '
                                                                                      'results',
                                                                'reviewer_commands': 'replication/reproduce.py',
-                                                               'boundary': 'The '
-                                                                           'compiled '
-                                                                           'kernel '
-                                                                           'matters '
-                                                                           'in '
-                                                                           'two '
-                                                                           'ways'}},
- 'sections/09-discussion-compact.tex': {'role': 'limitations, unification '
-                                                'costs, and maintenance risk',
-                                        'anchors': {'contribution': 'The '
-                                                                    "article's "
-                                                                    'claim is '
-                                                                    'about '
-                                                                    'what a '
-                                                                    'validation '
-                                                                    'label',
-                                                    'evidence': 'The main '
-                                                                'limitations '
-                                                                'follow',
-                                                    'boundary': 'The '
-                                                                'unification '
-                                                                'itself has '
+                                                               'boundary': 'The examples, '
+                                                                           'listings, and timings '
+                                                                           'use the compiled '
+                                                                           'kernel'}},
+ 'sections/09-discussion-compact.tex': {'role': 'limitations, unification costs, and maintenance '
+                                                'risk',
+                                        'anchors': {'contribution': 'The examples show what a '
+                                                                    'validation label can tell an '
+                                                                    'analyst',
+                                                    'evidence': 'The most detailed evidence covers '
+                                                                'a small part of the registry',
+                                                    'boundary': 'The unification itself has '
                                                                 'costs'}},
- 'sections/appendix.tex': {'role': 'the complete Track A ledger, printed '
-                                   'rather than archived',
-                           'anchors': {'contribution': 'prints every one of '
+ 'sections/appendix.tex': {'role': 'the complete Track A ledger, printed rather than archived',
+                           'anchors': {'contribution': 'reports the largest observed discrepancy '
+                                                       'among the headline statistics in each of '
                                                        'the',
                                        'evidence': 'tables/appendix_b_parity.tex',
-                                       'boundary': 'The per-row results'}}}
+                                       'boundary': 'Individual results appear in '
+                                                   '\\code{tests/r\\_parity/results/parity\\_table\\_3way.md}'}}}
 
 
 def _read(path: Path) -> str:
@@ -507,8 +446,8 @@ def _worked_example_scope(
         set(re.findall(r"ex0[1-8]_[A-Za-z0-9_]+\.py", match_text))
     )
     count_claim_present = (
-        "Seven worked examples" in main_tex
-        and "seven worked examples" in examples_text
+        "Seven executable examples" in " ".join(main_tex.split())
+        and "The seven examples in" in " ".join(examples_text.split())
     )
     ok = (
         scripts_present == sorted(EXPECTED_WORKED_EXAMPLE_SCRIPTS)

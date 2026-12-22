@@ -33,12 +33,16 @@ import pandas as pd
 from scipy import stats as sp_stats
 
 from .._input_validation import check_columns
-from ..dag._ci_tests import discrete_ci_test
 from ..exceptions import MethodIncompatibility
+from ._ci import DISCRETE_TESTS as _DISCRETE_TESTS
+from ._ci import (
+    canonical_ci_test,
+    check_ci_options,
+    discrete_pvalue,
+    encode_discrete,
+    kernel_pvalue,
+)
 from ._data import check_alpha, check_gaussian_columns, numeric_columns
-
-#: Tests that cross-tabulate their columns.
-_DISCRETE_TESTS = ("chi-square", "g-test")
 
 # ======================================================================
 # Public API
@@ -54,6 +58,7 @@ def pc_algorithm(
     forbidden: Optional[List[Tuple[str, str]]] = None,
     required: Optional[List[Tuple[str, str]]] = None,
     collider_conflict: str = "first",
+    ci_options: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Learn causal structure using the PC algorithm.
@@ -70,13 +75,22 @@ def pc_algorithm(
         Lower alpha = sparser graph (fewer edges).
     max_cond_size : int, optional
         Maximum conditioning set size. If None, goes up to d-2.
-    ci_test : {'fisherz', 'chi-square', 'g-test'}, default 'fisherz'
-        Conditional independence test.
+    ci_test : {'fisherz', 'kci', 'chi-square', 'g-test', 'cressie-read'}
+        Conditional independence test, default ``'fisherz'``. The
+        spellings of gCastle and causal-learn are accepted as aliases:
+        ``'chi2'`` / ``'chisq'`` for ``'chi-square'``, ``'g2'`` /
+        ``'gsq'`` for ``'g-test'``; the result reports the canonical name.
 
         - ``'fisherz'``: partial correlation, for numeric columns with
           linear relations.
-        - ``'chi-square'`` / ``'g-test'``: for categorical columns.
-          Pearson's statistic (or the likelihood ratio) is summed over
+        - ``'kci'``: the kernel test of [@zhang2011kernel]
+          (:func:`sp.kci_test`), for numeric columns with relations of any
+          form. One test costs of the order of ``n**3``: seconds in all
+          for a few hundred rows, minutes for a few thousand.
+        - ``'chi-square'`` / ``'g-test'`` / ``'cressie-read'``: for
+          categorical columns. Pearson's statistic (or the likelihood
+          ratio, or the power divergence with exponent 2/3 of
+          [@cressie1984multinomial]) is summed over
           the strata of the conditioning set, with degrees of freedom
           counted from the levels present in each stratum
           (``bnlearn``'s ``"x2-adf"`` / ``"mi-adf"``). An independence
@@ -106,6 +120,9 @@ def pc_algorithm(
         listed in ``orientation_conflicts`` under both, and a graph with
         any is one the sample contradicts itself about. Without clashes
         the two give the same graph.
+    ci_options : dict, optional
+        Options of ``ci_test='kci'``, as in :func:`sp.kci_test`:
+        ``width``, ``method`` ('gamma' or 'spectral'), ``n_null``, ``seed``.
 
     Returns
     -------
@@ -159,6 +176,7 @@ def pc_algorithm(
         forbidden=forbidden,
         required=required,
         collider_conflict=collider_conflict,
+        ci_options=ci_options,
     )
     return est.fit()
 
@@ -230,6 +248,7 @@ class PCAlgorithm:
     alpha : float
     max_cond_size : int, optional
     ci_test : str
+    ci_options : dict, optional
 
     Examples
     --------
@@ -264,6 +283,7 @@ class PCAlgorithm:
         forbidden: Optional[List[Tuple[str, str]]] = None,
         required: Optional[List[Tuple[str, str]]] = None,
         collider_conflict: str = "first",
+        ci_options: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.collider_conflict = str(collider_conflict).lower()
         if self.collider_conflict not in ("first", "last"):
@@ -277,6 +297,7 @@ class PCAlgorithm:
         self.alpha = alpha
         self.max_cond_size = max_cond_size
         self.ci_test = ci_test
+        self.ci_options = ci_options
         # Background knowledge — pairs are stored as plain tuples and
         # resolved to indices once ``var_names`` is known in fit().
         self.forbidden = list(forbidden or [])
@@ -285,6 +306,8 @@ class PCAlgorithm:
     def fit(self) -> Dict[str, Any]:
         """Run the PC algorithm and return learned structure."""
         check_alpha(self.alpha, "pc_algorithm")
+        self.ci_test = canonical_ci_test(self.ci_test, "pc_algorithm")
+        options = check_ci_options(self.ci_options, self.ci_test, "pc_algorithm")
         if self.max_cond_size is not None and int(self.max_cond_size) < 0:
             raise MethodIncompatibility(
                 f"pc_algorithm: max_cond_size={self.max_cond_size!r} must be "
@@ -305,36 +328,16 @@ class PCAlgorithm:
             frame = self.data[numeric_columns(self.data)].dropna()
         var_names = list(frame.columns)
 
-        if self.ci_test not in ("fisherz",) + _DISCRETE_TESTS:
-            raise MethodIncompatibility(
-                f"pc_algorithm: ci_test={self.ci_test!r} is not one of "
-                f"{('fisherz',) + _DISCRETE_TESTS}."
-            )
         if self.ci_test in _DISCRETE_TESTS:
-            wide = [c for c in var_names if frame[c].nunique() > 20]
-            if wide:
-                raise MethodIncompatibility(
-                    f"pc_algorithm: ci_test={self.ci_test!r} cross-tabulates "
-                    f"the columns, and {wide} take more than 20 distinct "
-                    "values.",
-                    recovery_hint=(
-                        "Bin them first (pd.qcut), drop them with "
-                        "variables=[...], or use ci_test='fisherz' on "
-                        "numeric data."
-                    ),
-                    diagnostics={"continuous_columns": wide},
-                )
-            X = np.empty((len(frame), len(var_names)), dtype=np.int64)
-            for k, c in enumerate(var_names):
-                X[:, k] = pd.factorize(frame[c], sort=True)[0]
+            X = encode_discrete(frame, var_names, self.ci_test, "pc_algorithm")
         else:
             labelled = [
                 c for c in var_names if not pd.api.types.is_numeric_dtype(frame[c])
             ]
             if labelled:
                 raise MethodIncompatibility(
-                    "pc_algorithm: ci_test='fisherz' is a partial correlation "
-                    f"and needs numeric columns; {labelled} are not.",
+                    f"pc_algorithm: ci_test={self.ci_test!r} needs numeric "
+                    f"columns; {labelled} are not.",
                     recovery_hint="Use ci_test='chi-square' for categorical data.",
                     diagnostics={"non_numeric_columns": labelled},
                 )
@@ -388,6 +391,9 @@ class PCAlgorithm:
         self._forbidden_idx = forbidden_idx
         self._required_idx_directed = required_idx_directed
         self._required_idx_undirected = required_idx_undirected
+
+        if self.ci_test == "kci":
+            self._kernel_pvalue = kernel_pvalue(X, options)
 
         # Step 1: Learn skeleton
         adj, sep_sets = self._learn_skeleton(X, d, n, max_k)
@@ -782,16 +788,14 @@ class PCAlgorithm:
         """
         if self.ci_test == "fisherz":
             return _fisher_z_test(X, i, j, S, n)
+        if self.ci_test == "kci":
+            return float(self._kernel_pvalue(i, j, list(S)))
         if self.ci_test in _DISCRETE_TESTS:
-            strata = None
-            if S:
-                strata = np.unique(X[:, S], axis=0, return_inverse=True)[1].reshape(-1)
-            stat, dof, _, _ = discrete_ci_test(X[:, i], X[:, j], strata, self.ci_test)
             # Untestable on these data: not rejected.
-            return float(sp_stats.chi2.sf(stat, dof)) if dof else 1.0
+            return discrete_pvalue(X, i, j, S, self.ci_test)
         raise MethodIncompatibility(
             f"pc_algorithm: ci_test={self.ci_test!r} is not one of "
-            f"{('fisherz',) + _DISCRETE_TESTS}."
+            f"{('fisherz', 'kci') + _DISCRETE_TESTS}."
         )
 
     def summary(self) -> str:

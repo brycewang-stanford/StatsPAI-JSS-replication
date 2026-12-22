@@ -7,11 +7,11 @@ this audit does not
 claim that autonomous LLM agents produce better empirical analyses.
 
 Schema quality:
-- Public functions with schemas: 1692
-- Curated/inherited agent metadata cards: 1046
-- Parameters with descriptions: 14983/14983 (100.0%)
-- Parameters with defaults: 5088 (34.0%)
-- Parameters with enums: 1101 (7.3%)
+- Public functions with schemas: 2278
+- Curated/inherited agent metadata cards: 1405
+- Parameters with descriptions: 21389/21389 (100.0%)
+- Parameters with defaults: 7128 (33.3%)
+- Parameters with enums: 1741 (8.1%)
 
 Deterministic MCP trace:
 - Tools listed: 45

@@ -24,15 +24,21 @@ with a missing value in a variable the test uses are left out.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Dict, List, Optional, Tuple
+from typing import Any, ClassVar, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
 from scipy import stats
 
 from .._result_serialize import ResultProtocolMixin
-from ..exceptions import ColumnNotFound, DataInsufficient, MethodIncompatibility
+from ..exceptions import (
+    ColumnNotFound,
+    DataInsufficient,
+    MethodIncompatibility,
+    NumericalInstability,
+)
 
 __all__ = [
     "ClassicTestResult",
@@ -93,6 +99,28 @@ class ClassicTestResult(ResultProtocolMixin):
     table: Optional[pd.DataFrame] = None
 
     _citation_keys: ClassVar[Tuple[str, ...]] = ()
+
+    #: Stata's names for numbers kept under another key in ``estimates``
+    _ESTIMATE_ALIASES: ClassVar[Dict[str, str]] = {"rho": "icc"}
+
+    def __getattr__(self, name: str) -> Any:
+        # Only reached when normal lookup fails: the numbers of ``estimates``
+        # read as attributes (``sp.loneway(...).icc``, ``.rho`` as Stata's
+        # r(rho)).
+        if name.startswith("_"):
+            raise AttributeError(name)
+        estimates = self.__dict__.get("estimates") or {}
+        # A number stored under its own name wins over the alias
+        # (``sp.spearman(...).rho`` is rho, ``sp.loneway(...).rho`` the icc).
+        key = (
+            name if name in estimates else type(self)._ESTIMATE_ALIASES.get(name, name)
+        )
+        if key in estimates:
+            return estimates[key]
+        raise AttributeError(
+            f"{type(self).__name__!r} object has no attribute {name!r}; "
+            f"estimates holds {sorted(estimates)}"
+        )
 
     def summary(self) -> str:
         lines = [self.method, "-" * len(self.method)]
@@ -289,7 +317,11 @@ def ranksum(data: pd.DataFrame, y: str, by: str) -> ClassicTestResult:
 
 # ----------------------------------------------------------------- signrank
 def signrank(
-    data: pd.DataFrame, y: str, other: Optional[str] = None, value: float = 0.0
+    data: pd.DataFrame,
+    y: str,
+    other: Optional[str] = None,
+    value: float = 0.0,
+    correction: bool = False,
 ) -> ClassicTestResult:
     """Wilcoxon matched-pairs signed-rank test.
 
@@ -308,11 +340,30 @@ def signrank(
     other : str, optional
         The paired variable. Without it ``y`` is compared with ``value``.
     value : float, default 0
+    correction : bool, default False
+        Apply a continuity correction: half a unit is taken off
+        ``|T+ - E(T+)|`` before it is divided by the standard deviation,
+        as R's ``wilcox.test(..., exact = FALSE, correct = TRUE)`` does.
+        The default is Stata's ``signrank``, which has no correction.
 
     Returns
     -------
     ClassicTestResult
-        ``statistic`` is z.
+        ``statistic`` is z; ``estimates['correction']`` records whether
+        the continuity correction was applied.
+
+    Notes
+    -----
+    With ``correction=True`` and no zero differences, z and the two-sided
+    p-value are those of R's ``wilcox.test(x, y, paired = TRUE, exact =
+    FALSE)``. R first drops zero differences and ranks the rest, whereas
+    Stata (and this function) ranks the zeros with the other differences
+    and adjusts the mean and variance for them, so with zeros the two
+    differ even with the correction; drop the zero differences beforehand
+    to reproduce R. R's default ``exact = NULL`` computes an exact p-value
+    when there are fewer than 50 differences and no ties or zeros. The
+    Hodges-Lehmann estimate and its interval are in
+    ``sp.rosenbaum_bounds(treated, control, gamma_grid=[1], estimates=True)``.
 
     Examples
     --------
@@ -352,7 +403,10 @@ def signrank(
         raise DataInsufficient(
             "signrank: every difference is zero.", recovery_hint="Check the columns."
         )
-    z = (positive - expected) / np.sqrt(variance)
+    centred = positive - expected
+    if correction:
+        centred -= 0.5 * float(np.sign(centred))
+    z = centred / np.sqrt(variance)
     table = pd.DataFrame(
         {
             "obs": [int(np.sum(d > 0)), int(np.sum(d < 0)), n0, n],
@@ -372,6 +426,7 @@ def signrank(
             "tie_adjustment": tie_adjustment,
             "zero_adjustment": zero_adjustment,
             "adjusted_variance": variance,
+            "correction": bool(correction),
         },
         table=table,
     )
@@ -459,23 +514,94 @@ def _pair(
     return a[keep].to_numpy(), b[keep].to_numpy()
 
 
-def spearman(data: pd.DataFrame, x: str, y: str) -> ClassicTestResult:
+def _centred_power_sums(r: np.ndarray) -> Tuple[float, float, float]:
+    """Second, third and fourth power sums of the centred ranks."""
+    c = r - r.mean()
+    return float(np.sum(c**2)), float(np.sum(c**3)), float(np.sum(c**4))
+
+
+def _spearman_beta_tails(rx: np.ndarray, ry: np.ndarray) -> Tuple[float, float]:
+    """Lower and upper tail of ``T = sum(x_i y_i)`` from a fitted beta.
+
+    A four-parameter beta distribution is fitted to the exact first four
+    moments of ``T`` over the permutations of one of the (mid-)ranks
+    against the other, and the tails are read off it: the approximation of
+    Stata 18's ``spearman`` ([R] spearman, Methods and formulas). The
+    moments of Stuart, Ord and Arnold are symmetric sums over distinct
+    indices; with centred ranks (first power sum zero) each is a polynomial
+    in the power sums, so they cost O(n).
+    """
+    n = rx.size
+    p2, p3, p4 = _centred_power_sums(rx)
+    q2, q3, q4 = _centred_power_sums(ry)
+    n1, n2, n3 = n - 1.0, n - 2.0, n - 3.0
+    var = p2 * q2 / n1
+    # E T^3: terms x_i^3; x_i^2 x_j; x_i x_j x_k
+    m3 = p3 * q3 * (1.0 / n + 3.0 / (n * n1) + 4.0 / (n * n1 * n2))
+    # E T^4: x_i^4; x_i^3 x_j; x_i^2 x_j^2; x_i^2 x_j x_k; x_i x_j x_k x_l
+    s22 = (p2**2 - p4) * (q2**2 - q4) / 4.0
+    s211 = (2 * p4 - p2**2) * (2 * q4 - q2**2) / 4.0
+    s1111 = (p2**2 - 2 * p4) * (q2**2 - 2 * q4) / 64.0
+    m4 = (
+        p4 * q4 * (1.0 / n + 4.0 / (n * n1))
+        + 12.0 * s22 / (n * n1)
+        + 24.0 * s211 / (n * n1 * n2)
+        + 576.0 * s1111 / (n * n1 * n2 * n3)
+    )
+    skew, kurt = m3 / var**1.5, m4 / var**2
+    r = 6.0 * (kurt - skew**2 - 1.0) / (6.0 + 3.0 * skew**2 - 2.0 * kurt)
+    d2 = 1.0 - 24.0 * (r + 1.0) / (
+        (r + 2.0) * (r + 3.0) * kurt - 3.0 * (r - 6.0) * (r + 1.0)
+    )
+    d = float(np.sqrt(max(d2, 0.0)))
+    small, large = r * (1.0 - d) / 2.0, r * (1.0 + d) / 2.0
+    a, b = (small, large) if skew > 0 else (large, small)
+    if not (np.isfinite(a) and np.isfinite(b) and a > 0 and b > 0):
+        raise NumericalInstability(
+            "spearman: no beta distribution matches the first four moments of "
+            "the permutation distribution of these ranks.",
+            recovery_hint="Use pvalue='t', or permutation inference.",
+            diagnostics={"skewness": skew, "kurtosis": kurt, "n": n},
+        )
+    width = float(np.sqrt(var * (a + b + 1.0) / (a * b)))
+    lo, hi = -a * width, b * width
+    t_obs = float(np.sum((rx - rx.mean()) * (ry - ry.mean())))
+    s = min(max((t_obs - lo) / (hi - lo), 0.0), 1.0)
+    return float(stats.beta.cdf(s, a, b)), float(stats.beta.sf(s, a, b))
+
+
+def spearman(
+    data: pd.DataFrame, x: str, y: str, pvalue: str = "t"
+) -> ClassicTestResult:
     """Spearman's rank correlation and the test that it is zero.
 
-    The correlation of the ranks (ties get their mean rank). The p-value
-    refers ``t = rho sqrt((n - 2) / (1 - rho^2))`` to Student's t with
-    ``n - 2`` degrees of freedom, as Stata's ``spearman`` and R's
-    ``cor.test(method = "spearman", exact = FALSE)`` do.
+    The correlation of the ranks (ties get their mean rank). The default
+    p-value refers ``t = rho sqrt((n - 2) / (1 - rho^2))`` to Student's t
+    with ``n - 2`` degrees of freedom, as R's ``cor.test(method =
+    "spearman", exact = FALSE)``, SciPy's ``spearmanr`` and Stata 17 and
+    earlier do. Stata 18's ``spearman`` reports a different one, from a
+    beta distribution fitted to four moments of rho: ``pvalue="beta"``.
+    rho itself is the same in all of them.
 
     Parameters
     ----------
     data : pandas.DataFrame
     x, y : str
+    pvalue : {'t', 'beta'}, default 't'
+        Reference distribution of the p-value. ``'t'``: Student's t (Stata
+        18's ``r(p_tdist)``). ``'beta'``: the default ``r(p)`` of Stata 18.
+        The first four moments of ``sum(rank_x * rank_y)`` over all
+        permutations are computed exactly (ties included) and a
+        four-parameter beta distribution is fitted to them; the two-sided
+        p-value is twice the smaller tail. Needs at least four pairs.
 
     Returns
     -------
     ClassicTestResult
-        ``statistic`` is rho itself; ``estimates['t']`` the t statistic.
+        ``statistic`` is rho itself; ``estimates`` holds ``rho`` (Stata's
+        ``r(rho)``, also readable as ``.rho``) and ``t``, the t statistic;
+        with ``pvalue='beta'`` also ``p_lower`` and ``p_upper`` (Stata's
+        ``r(p_l)`` and ``r(p_u)``) and ``p_tdist``.
 
     Examples
     --------
@@ -484,7 +610,14 @@ def spearman(data: pd.DataFrame, x: str, y: str) -> ClassicTestResult:
     >>> df = pd.DataFrame({"x": [1.0, 2, 3, 4, 5], "y": [2.0, 1, 4, 3, 5]})
     >>> round(sp.spearman(df, "x", "y").statistic, 2)
     0.8
+    >>> round(sp.spearman(df, "x", "y", pvalue="beta").pvalue, 4)
+    0.1077
     """
+    if pvalue not in ("t", "beta"):
+        raise MethodIncompatibility(
+            f"spearman: pvalue must be 't' or 'beta'; got {pvalue!r}.",
+            recovery_hint="pvalue='beta' is the default p-value of Stata 18.",
+        )
     a, b = _pair(data, x, y, "spearman")
     n = a.size
     if np.unique(a).size < 2 or np.unique(b).size < 2:
@@ -492,12 +625,23 @@ def spearman(data: pd.DataFrame, x: str, y: str) -> ClassicTestResult:
             "spearman: one of the variables is constant, so the rank "
             "correlation is undefined.",
         )
-    rho = float(np.corrcoef(stats.rankdata(a), stats.rankdata(b))[0, 1])
+    ra, rb = stats.rankdata(a), stats.rankdata(b)
+    rho = float(np.corrcoef(ra, rb)[0, 1])
     if abs(rho) >= 1:
         t, p = float("inf"), 0.0
     else:
         t = rho * np.sqrt((n - 2) / (1 - rho**2))
         p = float(2 * stats.t.sf(abs(t), n - 2))
+    estimates = {"rho": rho, "t": float(t)}
+    if pvalue == "beta":
+        if n < 4:
+            raise DataInsufficient(
+                "spearman: pvalue='beta' needs at least four complete pairs.",
+                recovery_hint="Use pvalue='t'.",
+            )
+        p_l, p_u = _spearman_beta_tails(ra, rb)
+        estimates.update({"p_lower": p_l, "p_upper": p_u, "p_tdist": p})
+        p = min(1.0, 2.0 * min(p_l, p_u))
     return ClassicTestResult(
         method="Spearman's rank correlation",
         statistic=rho,
@@ -505,7 +649,7 @@ def spearman(data: pd.DataFrame, x: str, y: str) -> ClassicTestResult:
         statistic_name="rho",
         df=n - 2,
         n_obs=n,
-        estimates={"t": float(t)},
+        estimates=estimates,
     )
 
 
@@ -528,8 +672,9 @@ def ktau(data: pd.DataFrame, x: str, y: str) -> ClassicTestResult:
     Returns
     -------
     ClassicTestResult
-        ``statistic`` is tau-b; ``estimates`` holds ``tau_a``, ``score``,
-        ``se_score`` and ``z``.
+        ``statistic`` is tau-b; ``estimates`` holds ``tau_a``, ``tau_b``
+        (Stata's ``r(tau_a)`` and ``r(tau_b)``), ``score``, ``se_score``
+        and ``z``.
 
     Examples
     --------
@@ -573,14 +718,16 @@ def ktau(data: pd.DataFrame, x: str, y: str) -> ClassicTestResult:
     variance += np.sum(t * (t - 1)) * np.sum(u * (u - 1)) / (2.0 * n * (n - 1))
     se = float(np.sqrt(variance))
     z = float(np.sign(score) * (abs(score) - 1) / se) if score != 0 else 0.0
+    tau_b = float(score / denominator)
     return ClassicTestResult(
         method="Kendall's rank correlation",
-        statistic=float(score / denominator),
+        statistic=tau_b,
         pvalue=float(min(1.0, 2 * stats.norm.sf(abs(z)))),
         statistic_name="tau_b",
         n_obs=n,
         estimates={
             "tau_a": float(score / pairs),
+            "tau_b": tau_b,
             "score": score,
             "se_score": se,
             "z": z,
@@ -589,29 +736,75 @@ def ktau(data: pd.DataFrame, x: str, y: str) -> ClassicTestResult:
 
 
 # ----------------------------------------------------------------- ksmirnov
-def ksmirnov(data: pd.DataFrame, y: str, by: str) -> ClassicTestResult:
-    """Two-sample Kolmogorov-Smirnov test of equal distributions.
+def ksmirnov(
+    data: pd.DataFrame,
+    y: str,
+    by: Optional[str] = None,
+    exact: bool = False,
+    cdf: Any = None,
+    cdf_params: Optional[Sequence[float]] = None,
+) -> ClassicTestResult:
+    """Kolmogorov-Smirnov test: two samples, or one against a distribution.
 
     ``D`` is the largest difference between the two empirical distribution
     functions. The one-sided p-values are ``exp(-2 m n / (m + n) D^2)`` and
     the combined one is the limiting Kolmogorov distribution evaluated at
     ``D sqrt(m n / (m + n))``; both are large-sample approximations, as
-    printed by Stata's ``ksmirnov`` (which also offers an exact p-value
-    for small samples, not computed here).
+    printed by Stata's ``ksmirnov``. ``exact=True`` adds the exact
+    p-value of the combined statistic, Stata's ``ksmirnov, exact``.
 
     Parameters
     ----------
     data : pandas.DataFrame
     y : str
-    by : str
-        Grouping column with exactly two values.
+    by : str, optional
+        Grouping column with exactly two values (two-sample test). Give
+        either ``by`` or ``cdf``.
+    exact : bool, default False
+        Also compute the exact two-sided p-value of the combined ``D``. One
+        sample: the exact distribution of ``D`` for ``n`` observations
+        (R ``ks.test(..., exact = TRUE)``; Stata has none). Two samples: the
+        share of the ``C(m + n, m)`` assignments of the pooled values to
+        the two groups whose ``D`` is at least the observed one. It is
+        reported as ``pvalue`` (the large-sample one stays in ``table`` and
+        in ``estimates['p_asymptotic']``). Meant for small samples, where
+        the limiting distribution is a poor guide; it assumes no ties, and
+        with ties it is conservative.
+    cdf : str, callable or scipy.stats distribution, optional
+        One-sample test of ``y`` against this distribution function, as
+        Stata's ``ksmirnov y = normal((y - m) / s)`` and R's ``ks.test(y,
+        "pnorm", m, s)``: ``"normal"`` or ``"uniform"`` (parameters in
+        ``cdf_params``), a frozen distribution (``scipy.stats.t(5)``), or
+        a function returning ``F(x)`` for an array.
+
+        .. versionadded:: 1.48
+    cdf_params : pair of float, optional
+        ``(mean, sd)`` for ``cdf="normal"`` (default ``(0, 1)``), ``(low,
+        high)`` for ``cdf="uniform"`` (default ``(0, 1)``). Parameters
+        estimated from the same data make the p-values conservative (the
+        test does not adjust for it; Stata's ``ksmirnov`` and R's
+        ``ks.test`` do not either).
 
     Returns
     -------
     ClassicTestResult
         ``statistic`` is the combined D. ``table`` has one row per
         direction: the first group's distribution function above the
-        second's (its values tend to be smaller) and below it.
+        second's (its values tend to be smaller) and below it. With
+        ``exact=True`` the table has a ``p_exact`` column (combined row
+        only) and ``estimates['p_exact']`` holds the same number. One
+        sample: the rows are ``y`` (``D+ = max(F_n - F)``, the sample's
+        distribution function above the stated one), ``Cumulative``
+        (``D- = min(F_n(x-) - F)``, negative) and ``combined``; the
+        one-sided p-values are ``exp(-2 n D^2)`` and the combined one the
+        limiting Kolmogorov distribution at ``D sqrt(n)``.
+
+    Notes
+    -----
+    Stata's one-sample ``ksmirnov`` puts ``n 10^7 / (n + 10^7)`` in place
+    of ``n`` in the p-values and sums five terms of the Kolmogorov series,
+    so its p-values can differ from these in the sixth digit (the ``D``
+    statistics agree).
 
     Examples
     --------
@@ -621,7 +814,40 @@ def ksmirnov(data: pd.DataFrame, y: str, by: str) -> ClassicTestResult:
     ...                    "g": [0, 0, 0, 0, 1, 1, 1, 1]})
     >>> sp.ksmirnov(df, "y", by="g").statistic
     1.0
+    >>> # One sample against N(4.5, 2.5): Stata ksmirnov y = normal((y-4.5)/2.5)
+    >>> round(sp.ksmirnov(df, "y", cdf="normal", cdf_params=(4.5, 2.5)).statistic, 4)
+    0.1007
     """
+    if cdf is not None:
+        if by is not None:
+            raise MethodIncompatibility(
+                "ksmirnov: give by= (two samples) or cdf= (one sample), not " "both.",
+                recovery_hint="Drop one of the two arguments.",
+            )
+        from ._ksmirnov_onesample import one_sample
+
+        x = _column(data, y, "ksmirnov").astype(float).dropna().to_numpy()
+        res = one_sample(x, str(y), cdf, cdf_params, exact)
+        return ClassicTestResult(
+            method="One-sample Kolmogorov-Smirnov test",
+            statistic=res["statistic"],
+            pvalue=res["pvalue"],
+            statistic_name="D",
+            n_obs=int(x.size),
+            estimates=res["estimates"],
+            table=res["table"],
+        )
+    if by is None:
+        raise MethodIncompatibility(
+            "ksmirnov: pass by= for the two-sample test or cdf= for the "
+            "one-sample test.",
+            recovery_hint="sp.ksmirnov(df, 'y', cdf='normal', " "cdf_params=(0, 1))",
+        )
+    if cdf_params is not None:
+        raise MethodIncompatibility(
+            "ksmirnov: cdf_params= goes with cdf=.",
+            recovery_hint="Drop cdf_params=.",
+        )
     levels, (a, b) = _groups(data, y, by, "ksmirnov", exactly=2)
     m, n = a.size, b.size
     grid = np.unique(np.concatenate([a, b]))
@@ -642,13 +868,31 @@ def ksmirnov(data: pd.DataFrame, y: str, by: str) -> ClassicTestResult:
         },
         index=[levels[0], levels[1], "combined"],
     )
+    p_asymptotic = float(table.loc["combined", "pvalue"])
+    estimates: dict = {"unique_values": int(grid.size)}
+    pvalue = p_asymptotic
+    if exact:
+        # Depends on the data only through (m, n, D) when there are no ties.
+        pvalue = float(
+            stats.ks_2samp(a, b, alternative="two-sided", method="exact").pvalue
+        )
+        table["p_exact"] = [np.nan, np.nan, pvalue]
+        estimates.update(p_exact=pvalue, p_asymptotic=p_asymptotic)
+        if grid.size < m + n:
+            warnings.warn(
+                f"ksmirnov(exact=True): {m + n - grid.size} tied values; the "
+                "exact p-value assumes a continuous distribution and is "
+                "conservative with ties.",
+                UserWarning,
+                stacklevel=2,
+            )
     return ClassicTestResult(
         method="Two-sample Kolmogorov-Smirnov test",
         statistic=d,
-        pvalue=float(table.loc["combined", "pvalue"]),
+        pvalue=pvalue,
         statistic_name="D",
         n_obs=m + n,
-        estimates={"unique_values": int(grid.size)},
+        estimates=estimates,
         table=table,
     )
 
@@ -827,10 +1071,14 @@ def oneway(
     data : pandas.DataFrame
     y : str
     by : str
-    compare : {None, 'bonferroni', 'sidak', 'scheffe'}
+    compare : {None, 'bonferroni', 'sidak', 'scheffe', 'tukey'}
         Adjustment of the pairwise comparisons. Each difference is the
         mean of the row group less the mean of the column group, tested
-        with the pooled within-group variance.
+        with the pooled within-group variance. ``'tukey'`` refers
+        ``sqrt(2) |t|`` to the studentized range with ``k`` groups and
+        ``N - k`` degrees of freedom (Tukey-Kramer with unequal group
+        sizes; R's ``TukeyHSD(aov(y ~ factor(g)))``, Stata's ``pwmean y,
+        over(g) mcompare(tukey)``).
 
     Returns
     -------
@@ -849,10 +1097,10 @@ def oneway(
     >>> sp.oneway(df, "y", by="g").statistic
     27.0
     """
-    if compare not in (None, "bonferroni", "sidak", "scheffe"):
+    if compare not in (None, "bonferroni", "sidak", "scheffe", "tukey"):
         raise MethodIncompatibility(
             f"oneway: unknown compare {compare!r}.",
-            recovery_hint="Use 'bonferroni', 'sidak' or 'scheffe'.",
+            recovery_hint="Use 'bonferroni', 'sidak', 'scheffe' or 'tukey'.",
         )
     levels, parts = _groups(data, y, by, "oneway")
     k = len(parts)
@@ -910,6 +1158,10 @@ def oneway(
                     # 1 - (1 - p)^m cancels to 0 below p ~ 1e-17; the
                     # log1p / expm1 form keeps full precision
                     p = float(-np.expm1(pairs * np.log1p(-p)))
+                elif compare == "tukey":
+                    from ..postestimation._tukey import tukey_pvalues
+
+                    p = tukey_pvalues([t], k, n - k)[0]
                 else:
                     p = float(stats.f.sf(t**2 / (k - 1), k - 1, n - k))
                 diff.iloc[i, j], pval.iloc[i, j] = d, p

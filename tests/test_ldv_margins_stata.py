@@ -215,12 +215,12 @@ def _npdf(a):
 def test_tobit_pr_ame_equals_closed_form(df, fits):
     st = fits["tobit"]._ml_state
     terms = st["terms"]
-    assert terms == ["const", "C(g)[T.2]", "C(g)[T.3]", "x1", "x2"]
-    X = np.column_stack([np.ones(len(df)), df.g2, df.g3, df.x1, df.x2])
+    assert terms == ["Intercept", "x1", "x2", "C(g)[T.2]", "C(g)[T.3]"]
+    X = np.column_stack([np.ones(len(df)), df.x1, df.x2, df.g2, df.g3])
 
     def ame(t):  # d Pr(y > 0) / d x1 = phi(xb / s) b1 / s
         s = np.exp(t[-1])
-        return np.mean(_npdf((X @ t[:-1]) / s)) * t[3] / s
+        return np.mean(_npdf((X @ t[:-1]) / s)) * t[1] / s
 
     est, se = _complex_step_se(ame, st["theta"], st["vcov"])
     row = sp.margins(fits["tobit"], data=df, predict="pr(0,.)", variables=["x1"])
@@ -354,10 +354,22 @@ def test_ivprobit_twostep_is_refused(df):
         sp.margins(r, data=df)
 
 
-@pytest.mark.parametrize("fn", ["avg_slopes", "avg_predictions"])
-def test_marginaleffects_functions_point_to_margins(df, fits, fn):
+def test_marginaleffects_functions_point_to_margins(df, fits):
     with pytest.raises(MethodIncompatibility, match="sp.margins"):
-        getattr(sp, fn)(fits["tobit"], newdata=df)
+        sp.avg_slopes(fits["tobit"], newdata=df)
+
+
+def test_avg_predictions_after_ldv_equal_the_predictive_margin(df, fits):
+    # avg_predictions routes to the LDV engine (2026-12); its default
+    # prediction is margins' default, so the two are the same number.
+    for name in ("tobit", "ologit"):
+        avg = sp.avg_predictions(fits[name], newdata=df)
+        pm = sp.margins_at(fits[name], data=df, at={})
+        np.testing.assert_allclose(
+            np.sort(avg["estimate"].to_numpy()),
+            np.sort(pm["margin"].to_numpy()),
+            rtol=1e-10,
+        )
 
 
 def test_contrast_points_to_margins_at(df, fits):

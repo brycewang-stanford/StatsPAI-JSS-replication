@@ -25,7 +25,7 @@ Hansen, C., Newey, W. and Robins, J. (2018).
 """
 
 import warnings
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union, cast
 
 import numpy as np
 import pandas as pd
@@ -45,6 +45,7 @@ from ..exceptions import (
     DataInsufficient,
     MethodIncompatibility,
 )
+from ._trim_bounds import threshold_of, trim_bounds
 from .basic_tests import _check_alpha
 
 _OUTCOME_MODELS = ("linear", "logit", "probit", "poisson")
@@ -76,7 +77,7 @@ def _cluster_fold_ids(
 @accepts_aliases(_strict=True, controls="covariates")
 @accepts_vce(default="robust", native={"robust": {"se_method": "influence"}})
 @checks_input("aipw", outcome=("y",))
-@_expands_categorical("covariates")
+@_expands_categorical("covariates", "ps_covariates")
 def aipw(
     data: pd.DataFrame,
     y: str,
@@ -91,13 +92,14 @@ def aipw(
     weights: Optional[str] = None,
     cluster: Optional[str] = None,
     propensity: Optional[Union[float, str]] = None,
-    trim: float = 0.01,
+    trim: Union[float, Tuple[float, float]] = 0.01,
     outcome_model: str = "linear",
     design: Optional[Any] = None,
     ps_learner: Optional[Any] = None,
     outcome_learner: Optional[Any] = None,
     *,
     missing: MissingPolicy = "drop",
+    ps_covariates: Optional[List[str]] = None,
 ) -> CausalResult:
     """
     Augmented Inverse Probability Weighting (AIPW) estimator.
@@ -116,7 +118,8 @@ def aipw(
     treat : str
         Binary treatment (0/1).
     covariates : list of str
-        Covariates for both propensity score and outcome models.
+        Covariates of the outcome models, and of the propensity score
+        model unless ``ps_covariates`` is given.
     estimand : str, default 'ATE'
         Target: 'ATE' (average treatment effect) or
         'ATT' (average treatment effect on the treated).
@@ -159,7 +162,16 @@ def aipw(
         This is the robust standard error of Stata's
         ``teffects aipw``. Requires ``cross_fit=False`` and
         ``estimand='ATE'``. The two agree asymptotically when both
-        nuisance models are correctly specified.
+        nuisance models are correctly specified. When the outcome
+        regressions are misspecified they do not: the estimated-nuisance
+        terms no longer vanish, and with a correct propensity model the
+        default ``'influence'`` is typically the larger, i.e. conservative
+        (on a textbook example with a linear outcome model for a
+        non-linear mean, 0.0786 against 0.0733 for ``teffects aipw``). To
+        reproduce ``teffects aipw`` exactly pass ``cross_fit=False,
+        trim=0, se_method='sandwich'``. The default stays
+        ``'influence'`` because it is the one valid under cross-fitting
+        and flexible learners.
     weights : str, optional
         Column of sampling (probability) weights, Stata ``[pw=]``. The
         propensity logit and outcome regressions are weighted fits, the
@@ -189,10 +201,13 @@ def aipw(
         outcome regressions are, and the influence-function standard
         error needs no correction for a first-stage propensity fit. Not
         combinable with ``se_method='sandwich'``.
-    trim : float, default 0.01
+    trim : float or (float, float), default 0.01
         Fitted propensity scores are clipped to ``[trim, 1 - trim]`` before
-        they enter the inverse-probability terms. A known ``propensity`` is
-        used as given and never clipped. Rows are kept, so the
+        they enter the inverse-probability terms; a pair ``(lower, upper)``
+        with ``0 <= lower < upper <= 1`` clips to ``[lower, upper]``
+        instead (``(0, 0.9)`` clips from above only, ``pmin(0.9, e)``).
+        A known ``propensity`` is used as given and never clipped. Rows
+        are kept, so the
         target population does not change, but the estimate is no longer
         the textbook AIPW formula on the rows that were clipped. ``trim=0``
         applies no clipping and gives that formula exactly (what a
@@ -263,6 +278,15 @@ def aipw(
         'predictors': 'drop'}``: ``'response'`` is the outcome,
         ``'predictors'`` every other column the call uses (weights and
         cluster included), and a role left out is ``'drop'``.
+    ps_covariates : list of str, optional
+        Covariates of the propensity score model (the logit or
+        ``ps_learner``) when they differ from the outcome models'
+        ``covariates``: Stata ``teffects aipw (y x1 x2) (d z1 z2)`` is
+        ``covariates=['x1', 'x2'], ps_covariates=['z1', 'z2']``. ``None``
+        (the default) uses ``covariates`` for both. Rows with a missing
+        value in either list are dropped. Every standard error, the
+        stacked ``se_method='sandwich'`` included, uses the two designs.
+        Not combinable with a known ``propensity``.
 
     Returns
     -------
@@ -357,18 +381,30 @@ def aipw(
             f"aipw: outcome_model must be one of {_OUTCOME_MODELS}, got "
             f"{outcome_model!r}"
         )
+    if propensity is not None and ps_covariates is not None:
+        raise MethodIncompatibility(
+            "aipw: ps_covariates= are the covariates of a fitted propensity "
+            "model; with a known propensity= none is fitted.",
+            recovery_hint="Drop ps_covariates=, or drop propensity= to fit "
+            "the propensity logit on ps_covariates.",
+        )
     if propensity is not None and se_method == "sandwich":
         raise MethodIncompatibility(
             "aipw: se_method='sandwich' stacks the score of a fitted "
             "propensity logit; with a known propensity there is none.",
             recovery_hint="Use se_method='influence'.",
         )
-    if not (isinstance(trim, (int, float)) and 0.0 <= float(trim) < 0.5):
-        raise MethodIncompatibility(
-            f"aipw: trim must lie in [0, 0.5), got {trim!r}.",
-            recovery_hint="Use trim=0.01 (the default) or trim=0 for no clipping.",
-        )
-    trim = float(trim)
+    trim_lo, trim_hi = trim_bounds(
+        float(trim) if isinstance(trim, bool) else trim,
+        "aipw",
+        hint="Use trim=0.01 (the default), trim=0 for no clipping, or "
+        "trim=(lower, upper) for asymmetric bounds.",
+    )
+    trim_symmetric = not isinstance(trim, (tuple, list))
+    if trim_symmetric:
+        trim = float(cast(float, trim))
+    clipping = trim_lo > 0.0 or trim_hi < 1.0
+    trim_text = f"[{trim_lo:g}, {trim_hi:g}]"
     _check_alpha(alpha, "aipw")
     if cross_fit and not n_folds >= 2:
         raise MethodIncompatibility(
@@ -393,6 +429,7 @@ def aipw(
         "y": y,
         "treat": treat,
         "covariates": list(covariates),
+        "ps_covariates": None if ps_covariates is None else list(ps_covariates),
         "weights": weights,
         "cluster": cluster,
         "propensity": propensity if isinstance(propensity, str) else None,
@@ -405,7 +442,8 @@ def aipw(
             context="aipw",
             extra_diagnostics={"missing": list(missing_cols.values())},
         )
-    used_cols = list(dict.fromkeys([y, treat] + list(covariates) + extra))
+    ps_list = list(covariates) if ps_covariates is None else list(ps_covariates)
+    used_cols = list(dict.fromkeys([y, treat] + list(covariates) + ps_list + extra))
     df = data[used_cols].dropna()
     Y = df[y].values.astype(float)
     D = _treatment_as_float(df[treat], function="aipw")
@@ -423,6 +461,18 @@ def aipw(
             df, x_cols, "aipw", stacklevel=4
         )
     X = df[x_cols].values.astype(float)
+    if ps_covariates is None:
+        Xp = X
+    else:
+        ps_cols = ps_list
+        if ps_learner is None and ps_cols:
+            from ..core._collinear import drop_collinear_names
+
+            ps_cols, ps_omitted = drop_collinear_names(
+                df, ps_cols, "aipw", stacklevel=4
+            )
+            collinear_omitted += ps_omitted
+        Xp = df[ps_cols].values.astype(float)
     n = len(Y)
 
     require_binary_treatment(D, function="aipw", argument=treat)
@@ -525,6 +575,7 @@ def aipw(
             continue  # an empty fold predicts nothing
         X_tr, Y_tr, D_tr = X[train_mask], Y[train_mask], D[train_mask]
         X_te = X[test_mask]
+        Xp_tr, Xp_te = Xp[train_mask], Xp[test_mask]
         w_tr = None if omega is None else omega[train_mask]
         for arm in (1, 0):
             n_arm_tr = int(np.sum(D_tr == arm))
@@ -550,10 +601,10 @@ def aipw(
         # Propensity score (logistic regression), unless it is known
         if e_known is None:
             if ps_learner is None:
-                e_hat[test_mask] = _fit_propensity(X_tr, D_tr, X_te, w_tr)
+                e_hat[test_mask] = _fit_propensity(Xp_tr, D_tr, Xp_te, w_tr)
             else:
                 e_hat[test_mask] = _learner_predict(
-                    ps_learner, X_tr, D_tr, X_te, w_tr, proba=True
+                    ps_learner, Xp_tr, D_tr, Xp_te, w_tr, proba=True
                 )
 
         # Outcome regressions (OLS on treated and control separately)
@@ -591,21 +642,22 @@ def aipw(
         # Kept unclipped so result.violations() can judge overlap from the
         # fitted scores themselves, as it does for sp.ipw.
         e_raw = e_hat.copy()
-        n_clipped = int(np.sum((e_hat < trim) | (e_hat > 1.0 - trim)))
-        if trim > 0:
-            np.clip(e_hat, trim, 1.0 - trim, out=e_hat)
-        elif np.any((e_hat <= 0.0) | (e_hat >= 1.0)):
+        n_clipped = int(np.sum((e_hat < trim_lo) | (e_hat > trim_hi)))
+        if clipping:
+            np.clip(e_hat, trim_lo, trim_hi, out=e_hat)
+        if np.any((e_hat <= 0.0) | (e_hat >= 1.0)):
             raise MethodIncompatibility(
                 "aipw: a fitted propensity score is exactly 0 or 1, so the "
-                "inverse-probability term is undefined with trim=0.",
-                recovery_hint="Use trim > 0, or restrict the sample to the "
-                "region of overlap with sp.trimming.",
+                f"inverse-probability term is undefined with trim={trim!r}.",
+                recovery_hint="Use trim > 0 (or a pair with lower > 0 and "
+                "upper < 1), or restrict the sample to the region of overlap "
+                "with sp.trimming.",
             )
         if n_clipped:
             warnings.warn(
                 f"aipw: {n_clipped} of {n} fitted propensity scores "
                 f"({100.0 * n_clipped / n:.1f}%) lie outside "
-                f"[{trim:g}, {1.0 - trim:g}] and were clipped to it. The "
+                f"{trim_text} and were clipped to it. The "
                 "estimate differs from the unclipped AIPW formula on those "
                 "rows; pass trim=0 for no clipping, or restrict the sample "
                 "with sp.trimming.",
@@ -645,7 +697,7 @@ def aipw(
             if n_clipped:
                 warnings.warn(
                     f"aipw: {n_clipped} propensity score(s) were clipped to "
-                    f"[{trim:g}, {1.0 - trim:g}]; the stacked sandwich "
+                    f"{trim_text}; the stacked sandwich "
                     "differentiates the "
                     "unclipped logit and is only approximate for those rows.",
                     RuntimeWarning,
@@ -662,6 +714,7 @@ def aipw(
                 phi0 - m0,
                 omega,
                 outcome_model,
+                Xp,
             )
             if design_based:
                 se = _se_of(if_1 - if_0)
@@ -721,16 +774,21 @@ def aipw(
         "cross_fit": bool(cross_fit),
         "se_method": se_method,
         "n_propensity_clipped": n_clipped,
-        "trim": float(trim),
+        "trim": float(cast(float, trim)) if trim_symmetric else (trim_lo, trim_hi),
         # Unclipped fitted propensity and the bound it is judged against,
         # read by result.violations() (the overlap check sp.ipw already
         # gets). A known design probability is not a fitted score.
         "_pscore": None if e_known is not None else e_raw,
-        "trimming_threshold": float(trim),
+        "trimming_threshold": (
+            float(cast(float, trim))
+            if trim_symmetric
+            else threshold_of(trim_lo, trim_hi)
+        ),
         "potential_outcome_means": po_means,
         "potential_outcome_means_se": po_means_se,
         "weights": weights,
         "cluster": cluster,
+        "ps_covariates": None if ps_covariates is None else list(ps_covariates),
         "propensity": (
             "known"
             if e_known is not None
@@ -790,6 +848,9 @@ def aipw(
                 "y": y,
                 "treat": treat,
                 "covariates": list(covariates),
+                "ps_covariates": (
+                    None if ps_covariates is None else list(ps_covariates)
+                ),
                 "estimand": estimand,
                 "n_folds": n_folds,
                 "alpha": alpha,
@@ -821,6 +882,7 @@ def _aipw_stacked_if(
     phi0_c: np.ndarray,
     omega: Optional[np.ndarray] = None,
     outcome_model: str = "linear",
+    Xp: Optional[np.ndarray] = None,
 ) -> tuple:
     """Influence functions of the two AIPW potential-outcome means.
 
@@ -844,10 +906,16 @@ def _aipw_stacked_if(
     function ``d mu / d eta`` (``mu (1 - mu)`` and ``mu``). A probit is
     not canonical: its own score and observed Hessian are used, and
     ``d mu / d eta`` is the normal density at the index.
+
+    ``Xp`` is the propensity design when it differs from the outcome
+    design ``X`` (``ps_covariates=``); the logit score, its information
+    and the derivative of the AIPW moments with respect to ``gamma`` use
+    it.
     """
     n = len(Y)
     om = np.ones(n) if omega is None else omega
     Xc = np.column_stack([np.ones(n), X])
+    Zc = Xc if Xp is None else np.column_stack([np.ones(n), Xp])
     r1, r0 = Y - mu1, Y - mu0
     w = e * (1 - e)
     # Per arm: s is the score multiplier (score = s x), h the weight of
@@ -870,7 +938,7 @@ def _aipw_stacked_if(
     else:
         v1 = v0 = h1 = h0 = np.ones(n)
     if_gamma = np.linalg.solve(
-        (Xc * (om * w)[:, None]).T @ Xc / n, (Xc * (om * (D - e))[:, None]).T
+        (Zc * (om * w)[:, None]).T @ Zc / n, (Zc * (om * (D - e))[:, None]).T
     ).T
     if_b1 = np.linalg.solve(
         (Xc * (om * D * h1)[:, None]).T @ Xc / n, (Xc * (om * D * s1)[:, None]).T
@@ -882,8 +950,8 @@ def _aipw_stacked_if(
     # d/d gamma of D r1 / e is -D r1 (1 - e) / e * x; of (1-D) r0 / (1-e)
     # it is (1-D) r0 e / (1 - e) * x. d/d beta of the AIPW moments is
     # x (1 - D / e) and x (1 - (1-D) / (1-e)).
-    g1 = (Xc * (om * -D * r1 * (1 - e) / e)[:, None]).mean(axis=0)
-    g0 = (Xc * (om * (1 - D) * r0 * e / (1 - e))[:, None]).mean(axis=0)
+    g1 = (Zc * (om * -D * r1 * (1 - e) / e)[:, None]).mean(axis=0)
+    g0 = (Zc * (om * (1 - D) * r0 * e / (1 - e))[:, None]).mean(axis=0)
     b1 = (Xc * (om * v1 * (1 - D / e))[:, None]).mean(axis=0)
     b0 = (Xc * (om * v0 * (1 - (1 - D) / (1 - e)))[:, None]).mean(axis=0)
     if_1 = om * phi1_c + if_gamma @ g1 + if_b1 @ b1

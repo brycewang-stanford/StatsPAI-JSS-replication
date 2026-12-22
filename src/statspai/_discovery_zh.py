@@ -173,6 +173,12 @@ ZH_TERMS: Tuple[Tuple[str, str], ...] = (
     ("\u5b89\u6170\u5242\u68c0\u9a8c", "placebo"),
     # 安慰剂
     ("\u5b89\u6170\u5242", "placebo"),
+    # 同一个分析
+    ("\u540c\u4e00\u4e2a\u5206\u6790", "same analysis match_analyses"),
+    # 重放修正
+    ("\u91cd\u653e\u4fee\u6b63", "replay correction"),
+    # 重跑
+    ("\u91cd\u8dd1", "replay"),
     # 设定曲线
     ("\u8bbe\u5b9a\u66f2\u7ebf", "specification curve spec_curve"),
     # 多重检验
@@ -209,6 +215,16 @@ ZH_TERMS: Tuple[Tuple[str, str], ...] = (
     ("\u4efd\u989d\u79fb\u52a8", "shift share"),
     # 巴蒂克
     ("\u5df4\u8482\u514b", "bartik"),
+    # 资产定价
+    ("\u8d44\u4ea7\u5b9a\u4ef7", "portfolio sort asset pricing"),
+    # 组合分组
+    ("\u7ec4\u5408\u5206\u7ec4", "portfolio sort"),
+    # 投资组合
+    ("\u6295\u8d44\u7ec4\u5408", "portfolio sort"),
+    # 多空组合
+    ("\u591a\u7a7a\u7ec4\u5408", "long short portfolio sort"),
+    # 十分位组合
+    ("\u5341\u5206\u4f4d\u7ec4\u5408", "decile portfolio sort"),
     # 面板数据
     ("\u9762\u677f\u6570\u636e", "panel"),
     # 面板

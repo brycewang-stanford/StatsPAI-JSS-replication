@@ -38,7 +38,7 @@ firpo2007efficient, koenker1978regression, athey2006identification
 from __future__ import annotations
 
 import warnings
-from typing import Any, List, Optional
+from typing import Any, List, Literal, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -47,7 +47,8 @@ from scipy import stats
 from .._aliases import accepts_aliases
 from .._result_serialize import ResultProtocolMixin
 from ..core._covariates import expands_categorical_covariates as _expands_categorical
-from ..exceptions import MethodIncompatibility
+from ..exceptions import AssumptionWarning, DataInsufficient, MethodIncompatibility
+from ._core import check_quantile_type, ecdf_at, quantile_type1
 
 # ══════════════════════════════════════════════════════════════════════
 #  QTEResult
@@ -229,6 +230,15 @@ class QTEResult(ResultProtocolMixin):
             out["ci_upper_uniform"] = self.ci_upper_uniform
         return out
 
+    @property
+    def detail(self) -> pd.DataFrame:
+        """Per-quantile table, the same as :meth:`to_frame` (a fresh copy).
+
+        Named like ``CausalResult.detail`` so code written for the other
+        result classes reads a QTE result the same way.
+        """
+        return self.to_frame()
+
     # ── functional (curve-level) inference ────────────────────────── #
 
     def test_no_effect(
@@ -349,6 +359,46 @@ def _quantile_func(x: np.ndarray, probs: np.ndarray) -> np.ndarray:
     return np.asarray(np.interp(probs, cdf, xs))
 
 
+def _qdid_point(
+    y00: np.ndarray,
+    y01: np.ndarray,
+    y10: np.ndarray,
+    y11: np.ndarray,
+    taus: np.ndarray,
+    qtype: Optional[int],
+    mdid: bool = False,
+) -> np.ndarray:
+    """QDiD (or MDiD) curve under the quantile convention ``qtype``.
+
+    See :func:`qdid` for the conventions.
+    """
+    if mdid:
+        # Treated pre-period sample shifted by the control mean change.
+        cf = y10 + (np.mean(y01) - np.mean(y00))
+        if qtype == 1:
+            return np.asarray(quantile_type1(y11, taus) - quantile_type1(cf, taus))
+        if qtype == 7:
+            return np.asarray(np.quantile(y11, taus) - np.quantile(cf, taus))
+        return np.asarray(_quantile_func(y11, taus) - _quantile_func(cf, taus))
+    if qtype == 1:
+        # qte >= 2.1.0: shift each treated pre-period outcome by the control
+        # change at its own rank, then compare type-1 quantiles.
+        u = ecdf_at(y10, y10)
+        cf = y10 + quantile_type1(y01, u) - quantile_type1(y00, u)
+        return np.asarray(quantile_type1(y11, taus) - quantile_type1(cf, taus))
+    if qtype == 7:
+
+        def q(x: np.ndarray) -> np.ndarray:
+            return np.asarray(np.quantile(x, taus))
+
+    else:
+
+        def q(x: np.ndarray) -> np.ndarray:
+            return _quantile_func(x, taus)
+
+    return np.asarray(q(y11) - q(y10) - (q(y01) - q(y00)))
+
+
 # ══════════════════════════════════════════════════════════════════════
 #  Quantile DID
 # ══════════════════════════════════════════════════════════════════════
@@ -364,6 +414,7 @@ def qdid(
     alpha: float = 0.05,
     seed: int = 42,
     method: str = "qdid",
+    quantile_type: Optional[Literal[7, 1]] = None,
 ) -> Any:
     """Quantile Difference-in-Differences (QDiD) and its alternatives.
 
@@ -379,7 +430,8 @@ def qdid(
         ``method='cic'`` for changes-in-changes.
 
     ``method='cic'`` delegates to :func:`statspai.cic` and returns its
-    ``CausalResult``; ``qte::MDiD`` and ``ddid2`` are not implemented.
+    ``CausalResult``. ``method='mdid'`` is mean DiD applied to the whole
+    distribution, as in ``qte::mdid``. ``ddid2`` is not implemented.
 
     QTE_DID(τ) = F_{11}^{-1}(τ) - F_{10}^{-1}(τ)
                 - [F_{01}^{-1}(τ) - F_{00}^{-1}(τ)]
@@ -401,6 +453,42 @@ def qdid(
         Significance level.
     seed : int
         Random seed.
+    method : {'qdid', 'mdid', 'cic'}, default 'qdid'
+        ``'qdid'`` is quantile DiD. ``'mdid'`` is mean DiD: the untreated
+        post-period distribution of the treated is their pre-period
+        distribution shifted by the control group's mean change, so
+        ``QTT(tau) = Q11(tau) - Q(y10 + mean(y01) - mean(y00), tau)``. It
+        is stronger than parallel trends in means, because it also fixes
+        the shape of that distribution. ``'cic'`` delegates to
+        :func:`statspai.cic`.
+    quantile_type : {None, 7, 1}, default None
+        Which quantile convention, and so which reference, the curve
+        follows. ``method='qdid'`` and ``'mdid'`` only. For ``'mdid'``,
+        ``1`` reproduces ``qte::mdid`` 2.1.0 (type-1 quantiles of the
+        shifted sample); ``None`` and ``7`` use the same shifted sample
+        with the conventions below. The rest of this entry describes
+        ``'qdid'``.
+
+        ``None``
+            Linear interpolation of the empirical CDF through
+            ``(k / n, x_(k))``, the long-standing behaviour. It is close to
+            but not the same as either R convention.
+        ``7``
+            R's default type-7 quantiles in the formula above. Reproduces
+            ``qte::QDiD`` 1.3.1.
+        ``1``
+            ``qte::qdid`` 2.1.0, which changed the construction as well as
+            the convention. Each treated pre-period outcome ``y`` becomes
+            ``y + Q01(F10(y)) - Q00(F10(y))``, with ``F10`` the
+            right-continuous ECDF of the treated pre-period outcomes and
+            ``Q`` the type-1 quantile (the smallest order statistic whose
+            ECDF reaches the level). The QTT is ``Q11(tau)`` minus the
+            ``tau``-quantile of that counterfactual sample. With mass
+            points the three choices part widely (by about 3e3 at the low
+            quantiles of ``lalonde.psid.panel`` earnings).
+
+        The bootstrap replicates use the same convention. The reported
+        ``ate`` (the mean DiD) does not depend on it.
 
     Returns
     -------
@@ -425,12 +513,21 @@ def qdid(
     >>> np.round(res.effects, 2)  # QTE at each quantile
     array([1.96, 1.94, 2.26])
     """
-    if method not in ("qdid", "cic"):
+    if method not in ("qdid", "mdid", "cic"):
         raise ValueError(
-            f"method must be 'qdid' or 'cic', got {method!r}. "
-            "qte::MDiD / ddid2 are not implemented yet."
+            f"method must be 'qdid', 'mdid' or 'cic', got {method!r}. "
+            "qte::ddid2 is not implemented yet."
         )
+    check_quantile_type(quantile_type, "sp.qdid", allow_none=True)
     if method == "cic":
+        if quantile_type is not None:
+            raise MethodIncompatibility(
+                "sp.qdid: quantile_type= applies to method='qdid' or 'mdid' "
+                "only; method='cic' delegates to sp.cic, which has its own "
+                "exact-rank rule.",
+                recovery_hint="Drop quantile_type= or use method='qdid'.",
+                diagnostics={"method": method, "quantile_type": quantile_type},
+            )
         # Delegate rather than keep a second changes-in-changes
         # implementation (CLAUDE.md §12). sp.cic takes the same signature.
         from ..did import cic as _cic
@@ -469,20 +566,9 @@ def qdid(
         if len(arr) < 2:
             raise ValueError(f"Too few observations in {label} cell ({len(arr)}).")
 
-    def _point(
-        y00_: np.ndarray,
-        y01_: np.ndarray,
-        y10_: np.ndarray,
-        y11_: np.ndarray,
-        taus_: np.ndarray,
-    ) -> np.ndarray:
-        q00 = _quantile_func(y00_, taus_)
-        q01 = _quantile_func(y01_, taus_)
-        q10 = _quantile_func(y10_, taus_)
-        q11 = _quantile_func(y11_, taus_)
-        return np.asarray(q11 - q10 - (q01 - q00))
-
-    qte_point = _point(y00, y01, y10, y11, taus)
+    qtype = None if quantile_type is None else int(quantile_type)
+    is_mdid = method == "mdid"
+    qte_point = _qdid_point(y00, y01, y10, y11, taus, qtype, is_mdid)
     ate = float(np.mean(y11) - np.mean(y10) - (np.mean(y01) - np.mean(y00)))
 
     # Bootstrap
@@ -498,7 +584,7 @@ def qdid(
         b01 = yv[rng.choice(idx01, len(idx01), replace=True)]
         b10 = yv[rng.choice(idx10, len(idx10), replace=True)]
         b11 = yv[rng.choice(idx11, len(idx11), replace=True)]
-        boot[b] = _point(b00, b01, b10, b11, taus)
+        boot[b] = _qdid_point(b00, b01, b10, b11, taus, qtype, is_mdid)
 
     se = np.std(boot, axis=0, ddof=1)
     ci_lo = np.percentile(boot, 100 * alpha / 2, axis=0)
@@ -511,10 +597,10 @@ def qdid(
         ci_lower=ci_lo,
         ci_upper=ci_hi,
         ate=ate,
-        method="Quantile DiD (QDiD)",
+        method="Mean DiD (MDiD) QTT" if is_mdid else "Quantile DiD (QDiD)",
         n_obs=len(df),
         alpha=alpha,
-        model_info={"n_boot": n_boot},
+        model_info={"n_boot": n_boot, "quantile_type": qtype, "method": method},
     )
 
 
@@ -553,6 +639,10 @@ def qte(
     alpha: float = 0.05,
     seed: int = 42,
     se: str = "auto",
+    trim: float = 0.001,
+    trim_method: str = "clip",
+    *,
+    parity: Optional[Literal["stata"]] = None,
 ) -> QTEResult:
     """Quantile treatment effect estimation.
 
@@ -595,9 +685,52 @@ def qte(
     se : {'auto', 'analytic', 'bootstrap'}
         Standard-error method for the Firpo estimators. ``'auto'`` uses the
         analytic influence function without covariates and the bootstrap with
-        them (the analytic form treats ``p(X)`` as known, which is
-        conservative when it is estimated). Ignored by the other methods,
-        which are bootstrap-only.
+        them. With ``controls`` the analytic influence function stacks the
+        propensity logit's score with the quantile equations, so the
+        first-stage estimation of ``p(X)`` is accounted for (it lowers the
+        variance). Ignored by the other methods, which are bootstrap-only.
+
+        Stata ``ivqte, variance`` reports larger standard errors: its
+        plug-in formula (``as_var1`` in ``ivqte.ado`` 2.1.15) *adds* the
+        term ``E[p(1-p)(fi1/p + fi0/(1-p))^2]``, with
+        ``fi_d = (tau - P(Y <= q_d | X, D = d)) / f_d(q_d)``, to the
+        known-score variance where the efficient variance subtracts it.
+        In a Monte Carlo of 200 ``ivqte`` runs in Stata 18 (n = 3,000,
+        correctly specified logit) its mean reported SE was 0.129 / 0.117 /
+        0.130 at tau = .25 / .5 / .75 against a sampling SD of its own
+        estimates of 0.079 / 0.062 / 0.079; this estimator's SE tracks the
+        sampling SD.
+
+        .. versionchanged:: 1.50
+           With ``controls`` the analytic SE treated the fitted ``p(X)``
+           as known, which overstated it (0.0699 against 0.0655 at the
+           first quartile of the Cameron-Trivedi MEPS example).
+    trim : float, default 0.001
+        Propensity-score bound for the Firpo estimators with ``controls``:
+        fitted scores outside ``[trim, 1 - trim]`` are handled by
+        ``trim_method``. Must lie in ``[0, 0.5)``. Without controls the
+        score is the constant treated share and is not trimmed.
+    trim_method : {'clip', 'drop'}, default 'clip'
+        ``'clip'`` moves out-of-range scores to the bound and keeps the
+        rows (a clipped control keeps a weight of about one, so on data
+        with poor overlap the estimate stays close to the raw quantile
+        difference). ``'drop'`` removes those rows before the quantiles
+        are computed, keeping the original scores of the other rows: the
+        rule of Stata ``ivqte, trim()``, whose default is the same 0.001.
+        Either way the counts are in ``model_info['n_trimmed_low']`` /
+        ``['n_trimmed_high']`` and a warning reports them. The bootstrap
+        applies the same rule in every replicate.
+    parity : {'stata'}, optional
+        For ``method='firpo_qte'`` with ``controls``: the quantiles of Stata
+        ``ivqte``. It drops rows outside the bound (``trim_method='drop'``
+        whatever is passed) and then shifts the weights of the rows left by
+        ``c = mean(D/p - (1-D)/(1-p))``, down for the treated and up for the
+        controls, so that the two arms have the same total. ``c`` is zero in
+        expectation at the true score, but a step function can move by a
+        whole data point: on the LaLonde-CPS sample with many scores near the
+        bound the shift changes the quantile effects by 1 to 5 percent. Standard
+        errors stay those of this function and account for the shift. The
+        default keeps the unshifted weights of [@firpo2007efficient].
 
     Returns
     -------
@@ -671,9 +804,43 @@ def qte(
         raise ValueError("treatment must be binary (0/1).")
     dv = dv_raw.astype(int)
 
+    if parity not in (None, "stata"):
+        raise MethodIncompatibility(
+            f"sp.qte: parity must be None or 'stata', got {parity!r}."
+        )
+    if parity == "stata":
+        if method != "firpo_qte":
+            raise MethodIncompatibility(
+                f"sp.qte: parity='stata' is the Firpo QTE of ivqte; got "
+                f"method={method!r}.",
+                recovery_hint="Use method='firpo_qte', or drop parity=.",
+                diagnostics={"method": method},
+            )
+        trim_method = "drop"
+
     if method in ("firpo_qte", "firpo_qtt"):
         return _qte_firpo(
-            df, yv, dv, taus, y, controls, method, n_boot, alpha, seed, se
+            df,
+            yv,
+            dv,
+            taus,
+            y,
+            controls,
+            method,
+            n_boot,
+            alpha,
+            seed,
+            se,
+            *_check_trim(trim, trim_method),
+            equalize=parity == "stata",
+        )
+    if trim != 0.001 or trim_method != "clip":
+        raise MethodIncompatibility(
+            f"sp.qte: trim= / trim_method= apply to the Firpo estimators "
+            f"only; method={method!r} does not trim a propensity score.",
+            recovery_hint="Use method='firpo_qte' or 'firpo_qtt', or drop "
+            "trim= / trim_method=.",
+            diagnostics={"method": method},
         )
     if method == "conditional_qr":
         return _qte_qreg(df, yv, dv, taus, y, treatment, controls, n_boot, alpha, seed)
@@ -682,6 +849,27 @@ def qte(
             df, yv, dv, taus, y, treatment, controls, n_boot, alpha, seed
         )
     raise AssertionError(method)  # pragma: no cover - validated above
+
+
+def _check_trim(trim: Any, trim_method: Any) -> Tuple[float, str]:
+    """Validate ``trim`` / ``trim_method`` of the Firpo estimators."""
+    if trim_method not in ("clip", "drop"):
+        raise MethodIncompatibility(
+            f"sp.qte: trim_method must be 'clip' or 'drop', got {trim_method!r}.",
+            recovery_hint="Use trim_method='drop' for the Stata ivqte rule.",
+            diagnostics={"trim_method": trim_method},
+        )
+    try:
+        t = float(trim)
+    except (TypeError, ValueError) as exc:
+        raise MethodIncompatibility(
+            f"sp.qte: trim must be a number in [0, 0.5), got {trim!r}."
+        ) from exc
+    if not (0.0 <= t < 0.5):
+        raise MethodIncompatibility(
+            f"sp.qte: trim must be a number in [0, 0.5), got {trim!r}."
+        )
+    return t, trim_method
 
 
 def _qte_firpo(
@@ -696,18 +884,61 @@ def _qte_firpo(
     alpha: float,
     seed: int,
     se: str,
+    trim: float = 0.001,
+    trim_method: str = "clip",
+    equalize: bool = False,
 ) -> QTEResult:
     """Firpo (2007) efficient unconditional QTE / QTT."""
-    from ._firpo import firpo_influence_se, firpo_quantiles, firpo_weights, logit_pscore
+    from ._firpo import (
+        firpo_influence_se,
+        firpo_quantiles,
+        firpo_weights,
+        logit_pscore,
+        trim_pscore,
+    )
 
     estimand = "qte" if method == "firpo_qte" else "qtt"
     X = df[controls].values.astype(float) if controls else None
-    pscore = logit_pscore(X, dv)
+    n_input = len(yv)
+    # the bootstrap resamples the input rows and re-applies the trim rule
+    y_in, d_in, X_in = yv, dv, X
+    n_low = n_high = 0
+    p_raw = keep = None
+    if X is None:
+        pscore = logit_pscore(None, dv)
+    else:
+        p_raw = logit_pscore(X, dv, trim=None)
+        pscore, keep, n_low, n_high = trim_pscore(p_raw, trim, trim_method)
+        if not keep.all():
+            yv, dv, X = yv[keep], dv[keep], X[keep]
+            if dv.min() == dv.max():
+                raise DataInsufficient(
+                    f"sp.qte({method}): trim_method='drop' with trim={trim} "
+                    f"removed every {'control' if dv.min() == 1 else 'treated'}"
+                    " unit; the propensity model leaves no overlap.",
+                    recovery_hint="Lower trim=, simplify the propensity "
+                    "model, or use trim_method='clip'.",
+                    diagnostics={"n_trimmed_low": n_low, "n_trimmed_high": n_high},
+                )
+        if n_low + n_high:
+            action = "clipped to the bound" if trim_method == "clip" else "dropped"
+            hint = (
+                " trim_method='drop' removes them instead (Stata ivqte's rule)."
+                if trim_method == "clip"
+                else ""
+            )
+            warnings.warn(
+                f"sp.qte({method}): {n_low + n_high} of {n_input} propensity "
+                f"scores lie outside [{trim}, {1 - trim}] ({n_low} below, "
+                f"{n_high} above) and were {action}.{hint}",
+                AssumptionWarning,
+                stacklevel=3,
+            )
 
-    q1, q0 = firpo_quantiles(yv, dv, pscore, taus, estimand)
+    q1, q0 = firpo_quantiles(yv, dv, pscore, taus, estimand, equalize)
     effects = q1 - q0
 
-    w1, w0 = firpo_weights(dv, pscore, estimand)
+    w1, w0 = firpo_weights(dv, pscore, estimand, equalize)
     ate = float(np.sum(w1 * yv) / np.sum(w1) - np.sum(w0 * yv) / np.sum(w0))
 
     if se == "auto":
@@ -722,29 +953,63 @@ def _qte_firpo(
         from ._core import uniform_band
         from ._firpo import firpo_influence_matrix
 
-        se_arr = firpo_influence_se(yv, dv, pscore, taus, q1, q0, estimand)
+        if X is None:
+            # constant share: with self-normalised weights the estimated
+            # p cancels, so the known-score influence function is exact
+            se_arr = firpo_influence_se(yv, dv, pscore, taus, q1, q0, estimand)
+            influence = firpo_influence_matrix(yv, dv, pscore, taus, q1, q0, estimand)
+        else:
+            # fitted logit: stack its score with the quantile equations
+            # (the known-score form ignores the first stage and overstates
+            # the variance)
+            from ._firpo import firpo_influence_logit
+
+            assert p_raw is not None and keep is not None and X_in is not None
+            p_used = p_raw.copy()
+            p_used[keep] = pscore
+            influence = firpo_influence_logit(
+                y_in,
+                d_in,
+                X_in,
+                p_raw,
+                p_used,
+                keep,
+                taus,
+                q1,
+                q0,
+                estimand,
+                equalize,
+            )
+            se_arr = np.std(influence, axis=0, ddof=1) / np.sqrt(len(y_in))
         z = stats.norm.ppf(1 - alpha / 2)
         ci_lo, ci_hi = effects - z * se_arr, effects + z * se_arr
         # Simultaneous band over the whole quantile grid (WP-7). Only the
         # analytic path can supply it: it needs influence functions.
-        influence = firpo_influence_matrix(yv, dv, pscore, taus, q1, q0, estimand)
         if np.isfinite(influence).all() and len(taus) > 1:
             uni_lo, uni_hi, _, uni_crit = uniform_band(
                 effects, influence, alpha=alpha, seed=seed
             )
     else:
         rng = np.random.RandomState(seed)
-        n = len(yv)
+        n = len(y_in)
         boot = np.full((n_boot, len(taus)), np.nan)
         for b in range(n_boot):
             idx = rng.choice(n, n, replace=True)
-            db = dv[idx]
+            db = d_in[idx]
             if db.min() == db.max():
                 continue
-            Xb = X[idx] if X is not None else None
+            yb = y_in[idx]
             try:
-                pb = logit_pscore(Xb, db)
-                qb1, qb0 = firpo_quantiles(yv[idx], db, pb, taus, estimand)
+                if X_in is None:
+                    pb = logit_pscore(None, db)
+                else:
+                    pb, kb, _, _ = trim_pscore(
+                        logit_pscore(X_in[idx], db, trim=None), trim, trim_method
+                    )
+                    yb, db = yb[kb], db[kb]
+                    if db.size == 0 or db.min() == db.max():
+                        continue
+                qb1, qb0 = firpo_quantiles(yb, db, pb, taus, estimand, equalize)
                 boot[b] = qb1 - qb0
             except ValueError:
                 continue
@@ -774,7 +1039,7 @@ def _qte_firpo(
         ci_upper=ci_hi,
         ate=ate,
         method=label,
-        n_obs=len(df),
+        n_obs=len(yv),
         alpha=alpha,
         model_info={
             "controls": controls,
@@ -784,6 +1049,12 @@ def _qte_firpo(
             "pscore_min": float(pscore.min()),
             "pscore_max": float(pscore.max()),
             "influence": influence,
+            "trim": trim if X is not None else None,
+            "trim_method": trim_method if X is not None else None,
+            "n_trimmed_low": n_low,
+            "n_trimmed_high": n_high,
+            "n_obs_input": n_input,
+            "parity": "stata" if equalize else None,
         },
         ci_lower_uniform=uni_lo,
         ci_upper_uniform=uni_hi,

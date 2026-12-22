@@ -9,12 +9,14 @@ import numpy as np
 import pandas as pd
 from patsy import dmatrices
 
+from ._formula_columns import refuse_object_columns, warn_empty_terms
 from ._formula_dtypes import (
     coerce_formula_value_columns,
     float_generated_term_columns,
     formula_factor_codes,
     warn_wrapped_integer_columns,
 )
+from ._formula_splines import ns, poly
 
 _BARE_NAME_RE = re.compile(r"^[A-Za-z_]\w*$")
 
@@ -29,6 +31,10 @@ _FORMULA_FUNCTIONS: Dict[str, Any] = {
     "log1p": np.log1p,
     "exp": np.exp,
     "sqrt": np.sqrt,
+    # R's orthogonal polynomials and natural splines, memorised on the
+    # estimation sample (core/_formula_splines.py)
+    "poly": poly,
+    "ns": ns,
 }
 
 
@@ -194,7 +200,9 @@ def formula_eval_env() -> Any:
     """The namespace in which every StatsPAI formula is evaluated."""
     from patsy import EvalEnvironment
 
-    return EvalEnvironment([_FORMULA_FUNCTIONS])
+    from ._factor_levels import C
+
+    return EvalEnvironment([{**_FORMULA_FUNCTIONS, "C": C}])
 
 
 _PATSY_BUILTINS = frozenset(
@@ -425,8 +433,14 @@ def formula_to_columns(
     become columns of a copy of ``data``, restricted to the rows on which
     the formula could be evaluated. The intercept is not among ``x_names``.
     """
-    y_df, X_df = create_design_matrices(formula, data)
-    frame = data.loc[X_df.index].copy()
+    if data.index.is_unique:
+        y_df, X_df = create_design_matrices(formula, data)
+        frame = data.loc[X_df.index].copy()
+    else:
+        # the rows kept are looked up by label, so repeated labels (stacked
+        # files) would each return every row that shares them
+        y_df, X_df = create_design_matrices(formula, data.reset_index(drop=True))
+        frame = data.iloc[np.asarray(X_df.index, dtype=int)].copy()
     y_name = str(y_df.columns[0])
     frame[y_name] = np.asarray(y_df.iloc[:, 0], dtype=float)
     x_names = [str(c) for c in X_df.columns if c != "Intercept"]
@@ -557,6 +571,50 @@ def _try_simple_numeric_design_matrices(
     return y_df, X_df
 
 
+def bar_block(formula: Any) -> Optional[str]:
+    """Text after the first top-level ``|`` of a formula, else ``None``.
+
+    A bar inside parentheses, brackets or quotes is part of a term
+    (``I(a | b)``, ``Q("a|b")``) and does not count.
+    """
+    if not isinstance(formula, str):
+        return None
+    depth, quote = 0, ""
+    for i, char in enumerate(formula):
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"`":
+            quote = char
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "|" and depth == 0:
+            return formula[i + 1 :].strip()
+    return None
+
+
+def refuse_bar_block(formula: Any, function: str, recovery_hint: str) -> None:
+    """Refuse a ``| ...`` block in an estimator that has no use for one.
+
+    :func:`parse_formula` files the block under ``fixed_effects``. A caller
+    that never reads that entry fits the model without it, so the user gets
+    the estimate of a different specification with nothing to show for it.
+    """
+    block = bar_block(formula)
+    if block is None:
+        return
+    from ..exceptions import MethodIncompatibility
+
+    raise MethodIncompatibility(
+        f"{function}: the formula {formula!r} has fixed effects after the bar "
+        f"({block!r}), which {function} does not absorb.",
+        recovery_hint=recovery_hint,
+        diagnostics={"formula": formula, "bar_block": block},
+    )
+
+
 def parse_formula(formula: str) -> Dict[str, Any]:
     """
     Parse econometric formula into components
@@ -657,7 +715,13 @@ def _coerce_string_extension_dtypes(
     With ``formula`` (a formula string or a patsy ``DesignInfo``), the
     integer columns that a generated term such as ``I(x**3)`` reads are cast
     to ``float64`` as well (:func:`float_generated_term_columns`).
+
+    pandas nullable numeric / boolean columns (``Int64``, ``boolean``) fail
+    in the same sniffer and are cast to numpy types
+    (:func:`~statspai.core._formula_columns.numpy_nullable_columns`).
     """
+    from ._formula_columns import numpy_nullable_columns
+
     offenders = {}
     for col in data.columns:
         dtype = data[col].dtype
@@ -668,8 +732,12 @@ def _coerce_string_extension_dtypes(
             offenders[col] = data[col].astype(object)
     if offenders:
         data = data.assign(**offenders)
+    data = numpy_nullable_columns(data, formula)
     data = _widen_narrow_integers(data)
     if formula is not None:
+        from ._formula_dtypes import refuse_datetime_formula_columns
+
+        refuse_datetime_formula_columns(data, formula)
         # integer arithmetic inside I(...) wraps around even in int64
         data = float_generated_term_columns(data, formula)
     return data
@@ -754,7 +822,11 @@ def _alias_keyword_columns(
 
     if not isinstance(data, pd.DataFrame):
         return formula, data, {}
-    names = [c for c in data.columns if isinstance(c, str) and keyword.iskeyword(c)]
+    names = [
+        c
+        for c in data.columns
+        if isinstance(c, str) and (keyword.iskeyword(c) or _reads_as_number(c))
+    ]
     if not names:
         return formula, data, {}
     pattern = re.compile(
@@ -774,6 +846,23 @@ def _alias_keyword_columns(
         return formula, data, {}
     renamed = data.rename(columns={name: key for key, name in used.items()})
     return rewritten, renamed, used
+
+
+def _reads_as_number(name: str) -> bool:
+    """An identifier patsy's tokenizer turns into a number (``inf``, ``nan``).
+
+    patsy treats any token ``float()`` accepts as a numeric literal, so a
+    column called ``inf`` (inflation in Wooldridge's ``fair`` data) fails
+    inside an interaction: "numbers besides '0' and '1' are only allowed
+    with **".
+    """
+    if not name.isidentifier():
+        return False
+    try:
+        float(name)
+    except ValueError:
+        return False
+    return True
 
 
 def _unalias(text: str, aliases: Dict[str, str]) -> str:
@@ -875,6 +964,7 @@ def create_design_matrices(
     Tuple[pd.DataFrame, pd.DataFrame]
         (y, X) matrices
     """
+    from ._formula_depth import shallow_formula
     from ._stata_formula import resolve_formula_ts_terms, stata_factor_syntax
 
     # Stata syntax first: L.x reads the declared panel, and grouped factor
@@ -883,6 +973,31 @@ def create_design_matrices(
     formula = stata_factor_syntax(formula, columns=list(data.columns))
     formula = expand_dot(formula, data)
     formula = r_formula_idioms(formula)
+    # Before patsy sees it: on integer or boolean columns patsy evaluates
+    # ``d | g`` as a bitwise OR and fits that one column without complaint.
+    if bar_block(formula) is not None:
+        from ..exceptions import MethodIncompatibility
+
+        parsed = parse_formula(formula)
+        blocks = {
+            "fixed effects": [v.strip() for v in parsed["fixed_effects"] if v.strip()],
+            "endogenous regressors": parsed["endogenous"],
+        }
+        blocks = {k: v for k, v in blocks.items() if v}
+        raise MethodIncompatibility(
+            f"The formula {formula!r} has "
+            + (
+                " and ".join(f"{k} {v}" for k, v in blocks.items())
+                or "a '|' at the top level"
+            )
+            + ", which this estimator's design matrix cannot hold.",
+            recovery_hint=(
+                "Absorb fixed effects with sp.feols('y ~ x | fe') or "
+                "sp.hdfe_ols, and fit IV blocks with sp.iv / sp.ivreg. For a "
+                "logical OR of two columns write I(a | b)."
+            ),
+            diagnostics={"formula": formula, **blocks},
+        )
     warn_wrapped_integer_columns(data, formula)
     # Decimal / Python-int object columns are numbers, not 200-level
     # factors; int64 beyond 2**53 is flagged before float64 rounds it
@@ -899,17 +1014,28 @@ def create_design_matrices(
         _refuse_infinite_design(fast[0], fast[1], formula)
         return fast
 
+    refuse_object_columns(data, formula)
     data = _coerce_string_extension_dtypes(data, formula)
     data = _complete_cases_for_factors(formula, data)
 
     safe_formula, safe_data, aliases = _alias_keyword_columns(formula, data)
+    safe_formula = shallow_formula(safe_formula)
+    from ._factor_levels import categorical_labels, fast_factor_levels
+
+    safe_data = categorical_labels(safe_data, formula_factor_codes(safe_formula))
     try:
-        y, X = dmatrices(
-            safe_formula,
-            safe_data,
-            eval_env=formula_eval_env(),
-            return_type=return_type,
-        )
+        with fast_factor_levels():
+            y, X = dmatrices(
+                safe_formula,
+                safe_data,
+                eval_env=formula_eval_env(),
+                return_type=return_type,
+            )
+        # patsy puts categorical-only terms first; R, Stata and sp.feols
+        # keep the written order (only the columns move, the coding stays)
+        from ._formula_order import formula_ordered
+
+        X = formula_ordered(X, safe_formula)
         if aliases and return_type == "dataframe":
             for frame in (y, X):
                 frame.columns = [_unalias(str(c), aliases) for c in frame.columns]
@@ -988,6 +1114,7 @@ def create_design_matrices(
         _refuse_infinite_design(y, X, formula)
         return y, X
     _refuse_infinite_design(y, X, formula)
+    warn_empty_terms(X, formula)
     return y, X
 
 

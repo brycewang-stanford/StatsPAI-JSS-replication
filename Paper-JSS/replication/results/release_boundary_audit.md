@@ -9,13 +9,13 @@ It also keeps the future JSS package boundary separate from the
 active JOSS review without requiring edits to `paper.md`.
 
 Source snapshot:
-- Package metadata version: 1.46.7
-- Source `__version__`: 1.46.7
-- Schema-bundle version: 1.46.7
+- Package metadata version: 1.61.0
+- Source `__version__`: 1.61.0
+- Schema-bundle version: 1.61.0
 - Version-consistent: True
 - Ready for final publication release: False
-- Final-publication gate blocker paths: 3
-- Generated dirty paths: 32
+- Final-publication gate blocker paths: 5
+- Generated dirty paths: 30
 - Unreleased CHANGELOG nonempty: False
 - Structured release gate checks: 6
 - JSS submission archive status: Audited source-snapshot submission archive; the failing final-publication release gate is a tag/changelog synchronization gate, not a JSS upload reproducibility failure.

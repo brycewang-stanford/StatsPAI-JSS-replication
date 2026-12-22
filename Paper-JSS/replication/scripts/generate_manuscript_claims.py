@@ -84,7 +84,7 @@ def _claims() -> dict[str, int | str]:
         "ParityEstimatorTotal": strata["estimator"]["total"],
         "ParityEstimatorCrossLanguage": strata["estimator"]["cross_language"],
         "ParityEstimatorCrossLanguagePct": (
-            f"{100 * strata['estimator']['cross_language_fraction']:.1f}\\%"
+            f"{100 * strata['estimator']['cross_language'] / strata['estimator']['total']:.1f}\\%"
         ),
         "ParityInfraTotal": strata["infrastructure"]["total"],
         "ParityClassTotal": strata["classes"]["total"],
@@ -97,7 +97,81 @@ def _claims() -> dict[str, int | str]:
         **_agent_card_strata_claims(),
         **_scoped_limitation_claims(),
         **_suite_schema_claims(),
+        **_estimator_ledger_claims(parity),
     }
+
+
+#: Ceiling-ledger kinds (scripts/parity_ceiling/*.json) quoted in Section 5,
+#: mapped to the macro suffix. The set is closed by
+#: tests/test_parity_ceiling_ledger.py; a kind missing here fails loudly below.
+_CEILING_KIND_MACROS = {
+    "no_reference": "NoReference",
+    "not_numeric": "NotNumeric",
+    "stochastic": "Stochastic",
+    "different_estimand": "DifferentEstimand",
+    "python_reference_only": "PythonOnly",
+    "reference_unavailable": "Unavailable",
+    "blocked": "Blocked",
+}
+
+
+def _estimator_ledger_claims(parity: dict) -> dict[str, int]:
+    """Every estimator entry is either compared or carries a recorded reason.
+
+    Section 5 quotes how the estimator entries without a cross-language
+    grade split by recorded reason, and how many of the compared ones are a
+    seed-replicated equivalence (T3) or use a composed reference. The
+    reasons live in ``scripts/parity_ceiling/``; ``sp.parity_summary``
+    counts them. The identity asserted below is the ledger's contract: the
+    reasons account for exactly the estimator entries without a grade.
+    """
+    import inspect  # noqa: PLC0415
+
+    sys.path.insert(0, str(REPO_ROOT / "src"))
+    import statspai as sp  # noqa: PLC0415
+    from statspai import registry as _registry  # noqa: PLC0415
+    from statspai.parity import (  # noqa: PLC0415
+        CROSS_LANGUAGE_STATUSES,
+        INFRASTRUCTURE_CATEGORIES,
+        NON_NUMERIC_CALLABLES,
+    )
+
+    strata = parity["denominators"]["estimator"]
+    no_cross = strata["total"] - strata["cross_language"]
+    kinds = parity["no_cross_language_by_kind"]
+    unknown = set(kinds) - set(_CEILING_KIND_MACROS)
+    assert not unknown, f"ceiling kinds without a macro: {sorted(unknown)}"
+    assert sum(kinds.values()) == no_cross, (
+        f"ceiling ledger lists {sum(kinds.values())} reasons for "
+        f"{no_cross} estimator entries without a cross-language grade"
+    )
+
+    def _is_estimator(name: str) -> bool:
+        spec = _registry._REGISTRY.get(name)
+        if inspect.isclass(getattr(sp, name, None)):
+            return False
+        if spec is not None and spec.category in INFRASTRUCTURE_CATEGORIES:
+            return False
+        return name not in NON_NUMERIC_CALLABLES
+
+    cross_rows = [
+        r
+        for r in sp.parity_matrix(fmt="records")
+        if r.get("status") in CROSS_LANGUAGE_STATUSES and _is_estimator(r.get("function", ""))
+    ]
+    out = {
+        "ParityEstimatorNoCross": no_cross,
+        "ParityEstimatorSeedEquivalence": sum(
+            r.get("evidence_grade") == "T3" for r in cross_rows
+        ),
+        "ParityEstimatorDisclosed": sum(r.get("evidence_grade") == "T4" for r in cross_rows),
+        "ParityEstimatorComposed": sum(
+            r.get("reference_kind") == "composed" for r in cross_rows
+        ),
+    }
+    for kind, suffix in _CEILING_KIND_MACROS.items():
+        out[f"ParityCeiling{suffix}"] = kinds.get(kind, 0)
+    return out
 
 
 #: Entry points of the twelve-estimator suite (Table 5 of the manuscript).

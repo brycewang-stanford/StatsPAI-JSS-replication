@@ -10,16 +10,16 @@
   "makefile": {
     "pandoc_markdown_optional": true,
     "required_targets_missing": [],
-    "target_count": 70
+    "target_count": 72
   },
   "r_environment_present": true,
-  "r_expected_reproduced_modules": 91,
+  "r_expected_reproduced_modules": 92,
   "r_repro_report_non_reproduced_rows": 0,
   "r_repro_report_present": true,
-  "r_repro_report_rows": 91,
-  "r_reproduced_modules": 91,
+  "r_repro_report_rows": 92,
+  "r_reproduced_modules": 92,
   "random_seeding": {
-    "checked_file_count": 45,
+    "checked_file_count": 46,
     "seeded_stochastic_file_count": 17,
     "stochastic_file_count": 17,
     "stochastic_files": [
@@ -96,7 +96,7 @@
     "stata_missing_runtime_skip_documented": true
   },
   "stata_environment_present": true,
-  "stata_expected_reproduced_modules": 87,
+  "stata_expected_reproduced_modules": 88,
   "stata_live_rerun_contract": {
     "stata_verify_missing_runtime_returns_skip": true,
     "stata_verify_script_present": true,
@@ -104,8 +104,8 @@
   },
   "stata_repro_report_non_reproduced_rows": 0,
   "stata_repro_report_present": true,
-  "stata_repro_report_rows": 87,
-  "stata_reproduced_modules": 87,
+  "stata_repro_report_rows": 88,
+  "stata_reproduced_modules": 88,
   "status": "PASS",
   "tier1_transcript_complete": true,
   "tier1_transcript_no_r_stata": true,

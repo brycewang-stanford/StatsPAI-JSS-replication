@@ -16,6 +16,14 @@ _LAZY = {
     "rmst": ".restricted_mean",
     "RMSTResult": ".restricted_mean",
     "stteffects": ".teffects",
+    "snaft": "._snaft",
+    "SNAFTResult": "._snaft",
+    "stintreg": "._stintreg",
+    "StintregResult": "._stintreg",
+    "mestreg": "._mestreg",
+    "MEStregResult": "._mestreg_result",
+    "discrete_hazard": "._discrete_hazard",
+    "DiscreteHazardResult": "._discrete_hazard_result",
 }
 
 
@@ -50,4 +58,12 @@ __all__ = [
     "rmst",
     "RMSTResult",
     "stteffects",
+    "snaft",
+    "SNAFTResult",
+    "stintreg",
+    "StintregResult",
+    "mestreg",
+    "MEStregResult",
+    "discrete_hazard",
+    "DiscreteHazardResult",
 ]

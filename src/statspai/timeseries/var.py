@@ -103,6 +103,15 @@ class VARResult(ResultProtocolMixin):
         self._X: Optional[np.ndarray] = None
         self._Y: Optional[np.ndarray] = None
         self._levels: Optional[np.ndarray] = None
+        #: labels of the rows of ``_levels`` in the index of the data
+        self._index: Optional[pd.Index] = None
+        #: the exogenous variables without their lags, and the lag count
+        self._exog_base: List[str] = []
+        self._exog_lags: int = 0
+        #: constraints of ``sp.var(..., constraints=)`` as given, and the
+        #: constrained coefficient covariance
+        self._constraints: Optional[List[str]] = None
+        self._vcov_full: Optional[np.ndarray] = None
         #: final prediction error, |Sigma_ml| ((T + m) / (T - m))^K
         self.fpe: float = float("nan")
 
@@ -132,6 +141,26 @@ class VARResult(ResultProtocolMixin):
     def std_errors(self) -> pd.Series:
         """Standard errors matching :attr:`params`."""
         return self._stacked("se")
+
+    @property
+    def vcov(self) -> Optional[pd.DataFrame]:
+        """Covariance matrix of :attr:`params`, ``Sigma_u (x) (X'X)^{-1}``
+        with the same divisor as the standard errors (``se_df``), so its
+        diagonal is ``std_errors ** 2``. Read by ``sp.lincom`` /
+        ``sp.nlcom`` / ``sp.test``, including restrictions across equations.
+        """
+        names = list(self.params.index)
+        if self._vcov_full is not None:
+            return pd.DataFrame(self._vcov_full, index=names, columns=names)
+        if self._XtX_inv is None or self._coef_sigma_u is None:
+            return None
+        V = np.kron(
+            np.asarray(self._coef_sigma_u, dtype=float),
+            np.asarray(self._XtX_inv, dtype=float),
+        )
+        if V.shape != (len(names), len(names)):
+            return None
+        return pd.DataFrame(V, index=names, columns=names)
 
     @property
     def tvalues(self) -> pd.Series:
@@ -261,6 +290,9 @@ class VARResult(ResultProtocolMixin):
             from scipy import stats
 
             from . import irf_bands
+            from ._var_constrained import refuse_constrained
+
+            refuse_constrained(self, "fevd(ci=...)")
 
             if not 0.0 < alpha < 1.0:
                 raise MethodIncompatibility("fevd: alpha must be in (0, 1).")
@@ -338,30 +370,169 @@ class VARResult(ResultProtocolMixin):
     def granger_table(self) -> pd.DataFrame:
         """Granger-causality Wald tests for every equation (Stata
         ``vargranger``)."""
+        from ._var_constrained import refuse_constrained
         from .var_diagnostics import granger_table
 
+        refuse_constrained(self, "granger_table()")
         return granger_table(self)
 
     def lag_exclusion(self) -> pd.DataFrame:
         """Wald tests that a whole lag can be dropped (Stata ``varwle``)."""
+        from ._var_constrained import refuse_constrained
         from .var_diagnostics import lag_exclusion
 
+        refuse_constrained(self, "lag_exclusion()")
         return lag_exclusion(self)
 
     def lm_test(self, lags: int = 2) -> pd.DataFrame:
         """LM test for residual autocorrelation at each lag order up to
         ``lags`` (Stata ``varlmar``)."""
+        from ._var_constrained import refuse_constrained
         from .var_diagnostics import lm_autocorrelation
 
+        refuse_constrained(self, "lm_test()")
         return lm_autocorrelation(self, lags=lags)
 
-    def normality_test(self) -> pd.DataFrame:
+    def portmanteau(self, lags: int = 16, adjusted: bool = False) -> pd.DataFrame:
+        """Multivariate portmanteau test of the residuals up to ``lags``
+        (R ``vars::serial.test``, ``type='PT.asymptotic'``, or
+        ``'PT.adjusted'`` with ``adjusted=True``); chi-squared with
+        ``K^2 (lags - p)`` degrees of freedom. See
+        :func:`statspai.timeseries._var_portmanteau.portmanteau`."""
+        from ._var_portmanteau import portmanteau
+
+        return portmanteau(self, lags=lags, adjusted=adjusted)
+
+    def normality_test(self, center: bool = True) -> pd.DataFrame:
         """Jarque-Bera, skewness and kurtosis tests of the residuals, by
         equation and for the system (Stata ``varnorm``; the multivariate
-        rows of ``vars::normality.test``)."""
+        rows of ``vars::normality.test``). ``center=False`` skips removing
+        the residual means, which reproduces Stata's ``varnorm`` for a VAR
+        without a constant (``trend='n'``); with a constant both agree."""
         from .var_diagnostics import normality_test
 
-        return normality_test(self)
+        return normality_test(self, center=center)
+
+    def arch_test(self, lags: int = 5) -> pd.DataFrame:
+        """Multivariate ARCH-LM test of the residuals (R
+        ``vars::arch.test(multivariate.only=TRUE)``, ``lags.multi``).
+
+        The residuals are standardised series by series; ``vech(z_t z_t')``
+        is regressed on a constant and ``lags`` of its own lags, and
+        ``chi2 = T K (K + 1) R2_m / 2`` with ``R2_m = 1 - 2/(K(K+1))
+        tr(Omega_1 Omega_0^{-1})`` is referred to ``chi2(lags K^2 (K+1)^2
+        / 4)``; ``T`` counts the rows of the auxiliary regression. Returns
+        one row with ``lags``, ``chi2``, ``df`` and ``p``."""
+        from ._var_tests import arch_lm
+
+        return arch_lm(np.asarray(self.residuals, float), lags, "VARResult.arch_test")
+
+    def instant_causality(self, cause: Any) -> Dict[str, Any]:
+        """Wald test of no instantaneous causality between ``cause`` (a
+        variable or a list of them) and the other variables: the
+        covariances of their innovations are zero (R
+        ``vars::causality(x, cause)$Instant``). ``chi2 = T c' [2 C D+
+        (Sigma (x) Sigma) D+' C']^{-1} c`` with ``c`` those covariances,
+        ``D+`` the inverse of the duplication matrix; chi-squared with one
+        degree of freedom per covariance. Returns a dict with
+        ``statistic``, ``df``, ``pvalue``, ``cause`` and ``effect``."""
+        from ._var_tests import instant_causality
+
+        return instant_causality(self, cause)
+
+    def fluctuation_test(
+        self,
+        method: str = "recursive-estimates",
+        *,
+        bandwidth: float = 0.15,
+        alpha: float = 0.05,
+    ) -> pd.DataFrame:
+        """Fluctuation test of parameter constancy, equation by equation (R
+        ``vars::stability``, i.e. ``strucchange::efp`` and ``sctest``).
+
+        Parameters
+        ----------
+        method : str, default 'recursive-estimates'
+            ``'recursive-estimates'`` (``type='RE'`` or ``'fluctuation'``)
+            compares the coefficients estimated on the first ``i``
+            observations with the full-sample ones, ``i / sqrt(T) (X_i'X_i /
+            i)^{1/2} (b_i - b) / sigma``; ``'moving-estimates'`` (``'ME'``)
+            uses a rolling window. ``'ols-cusum'``, ``'ols-mosum'``,
+            ``'recursive-cusum'`` and ``'recursive-mosum'`` cumulate, or sum
+            over a window, the least-squares or the recursive residuals.
+            ``'score-cusum'`` and ``'score-mosum'`` do so with the scores of
+            the coefficients and of the variance.
+        bandwidth : float, default 0.15
+            Window of the moving methods as a share of the sample.
+        alpha : float, default 0.05
+            Level of the column ``reject``.
+
+        Returns
+        -------
+        pandas.DataFrame
+            ``statistic`` (the largest absolute component of the process,
+            weighted by the boundary for ``'recursive-cusum'``) and
+            ``pvalue`` per equation, from independent Brownian bridges or
+            motions, one per coordinate; ``reject`` for the methods other
+            than the default. ``attrs['process']`` holds the processes. The
+            laws of the windowed methods are simulated (20,000 paths).
+            ``strucchange`` interpolates a table of upper quantiles instead,
+            so its p-values of these methods above about 0.1 are too small,
+            and it scales the recursive MOSUM by ``sum (w - mean w)^2 /
+            (m - k)`` where the recursive CUSUM, and this method, use the
+            variance of the ``m`` recursive residuals.
+        """
+        if method == "recursive-estimates":
+            from ._var_tests import fluctuation
+
+            return fluctuation(self)
+        from ._var_stability import equation_stability
+
+        if self._X is None or self._Y is None:
+            raise MethodIncompatibility(
+                "fluctuation_test: this VARResult does not carry its data.",
+                recovery_hint="Re-fit with sp.var(...).",
+            )
+        return equation_stability(
+            np.asarray(self._X, dtype=float),
+            np.asarray(self._Y, dtype=float),
+            [str(v) for v in self.var_names],
+            [str(v) for v in self.coefs[self.var_names[0]].index],
+            method,
+            bandwidth,
+            alpha,
+        )
+
+    def autocov(
+        self, lags: int = 12, sigma_df: Optional[str] = None
+    ) -> Dict[int, pd.DataFrame]:
+        """Theoretical autocovariances ``Gamma_l = E[z_t z_{t-l}']``,
+        ``l = 0 .. lags``, of the fitted VAR (``MTS::VARMAcov`` at the
+        estimates), from the lag coefficients and the residual covariance
+        with divisor ``T`` (``sigma_df='ml'``) or ``T - m``
+        (``'unbiased'``); default: the fit's ``se_df``. See
+        :func:`statspai.var_autocov`."""
+        from ._var_tests import var_autocov
+
+        if self._B is None:
+            raise MethodIncompatibility(
+                "autocov: this VARResult does not carry its coefficients; "
+                "re-fit with sp.var(...)."
+            )
+        k, p = self._k, self._lags
+        B = np.asarray(self._B, dtype=float)
+        phi = [B[j * k : (j + 1) * k, :].T for j in range(p)]
+        sigma = np.asarray(self.sigma_u, dtype=float)
+        key = (
+            sigma_df if sigma_df is not None else ("unbiased" if self._small else "ml")
+        )
+        if key == "unbiased":
+            sigma = sigma * self.n_obs / (self.n_obs - B.shape[0])
+        elif key != "ml":
+            raise MethodIncompatibility(
+                f"autocov: sigma_df must be 'ml' or 'unbiased', got {sigma_df!r}."
+            )
+        return var_autocov(phi, sigma, lags, names=self.var_names)
 
     def stability(self) -> pd.DataFrame:
         """Eigenvalues of the companion matrix (Stata ``varstable``);
@@ -383,8 +554,11 @@ class VARResult(ResultProtocolMixin):
         *,
         sigma_df: Optional[str] = None,
         param_uncertainty: bool = False,
+        exog: Any = None,
+        dynamic: Any = None,
     ) -> pd.DataFrame:
-        """Dynamic forecasts ``steps`` periods past the sample.
+        """Dynamic forecasts ``steps`` periods past the sample, or from a
+        period inside it (``dynamic=``).
 
         The standard errors take the coefficients as known unless
         ``param_uncertainty=True``, which adds the asymptotic variance of
@@ -392,6 +566,29 @@ class VARResult(ResultProtocolMixin):
         covariance has divisor ``T`` or ``T - m`` as the fit's ``se_df``
         says (``sigma_df=`` overrides it); ``se_df='r'`` reproduces
         ``vars::predict``.
+
+        Parameters
+        ----------
+        steps : int, default 1
+        alpha : float, default 0.05
+        sigma_df : {'ml', 'unbiased'}, optional
+        param_uncertainty : bool, default False
+        exog : DataFrame or array-like, optional
+            Future values of the exogenous variables, ``steps`` rows by one
+            column per variable of ``sp.var(exog=)``: a DataFrame with those
+            column names, or an array in that order (R ``vars::predict(
+            dumvar=)``; Stata reads them from the rows after the sample).
+            Required when the model has exogenous variables, refused when
+            it has none. The values are treated as known: they add nothing
+            to the forecast standard errors. With ``exog_lags=`` give the
+            variables themselves; their lags are filled in.
+        dynamic : index label, optional
+            First period to forecast, a label of the index of the data
+            inside the estimation sample (Stata ``fcast compute,
+            dynamic()``): observed values are used before it and forecasts
+            from it on. ``exog`` then covers only the periods after the
+            sample. ``attrs['periods']`` lists the labels of the in-sample
+            horizons.
         """
         from .var_diagnostics import forecast
 
@@ -401,7 +598,26 @@ class VARResult(ResultProtocolMixin):
             alpha=alpha,
             sigma_df=sigma_df,
             param_uncertainty=param_uncertainty,
+            exog=exog,
+            dynamic=dynamic,
         )
+
+    def predict(self, kind: str = "xb") -> pd.DataFrame:
+        """One-step predictions on the estimation sample (Stata ``predict``
+        after ``var``), one column per equation.
+
+        Parameters
+        ----------
+        kind : {'xb', 'residuals', 'stdp'}, default 'xb'
+            Fitted values, residuals, or the standard error of the linear
+            prediction ``sqrt(x_t' V_i x_t)`` with ``V_i`` the covariance of
+            the coefficients of equation ``i``. It does not include the
+            innovation variance, so it is not a forecast standard error
+            (see :meth:`forecast`).
+        """
+        from ._var_predict import var_predict
+
+        return var_predict(self, kind)
 
     def plot_irf(
         self,
@@ -562,6 +778,9 @@ def var(
     alpha: float = 0.05,
     se_df: str = "stata",
     exog: Optional[List[str]] = None,
+    constraints: Optional[Any] = None,
+    isure: bool = True,
+    exog_lags: int = 0,
 ) -> VARResult:
     """
     Estimate a Vector Autoregression (VAR) model.
@@ -578,6 +797,9 @@ def var(
         Number of lags.
     trend : str, default 'c'
         Trend: 'c' (constant), 'ct' (constant + trend), 'n' (none).
+        The trend of ``'ct'`` counts the estimation sample: it is 1 at the
+        first observation that is estimated on (row ``lags + 1`` of the
+        data), 2 at the next, and so on. See Notes.
     alpha : float, default 0.05
         Significance level.
     se_df : {'stata', 'ml', 'r', 'unbiased'}, default 'stata'
@@ -591,13 +813,49 @@ def var(
         Exogenous variables that enter every equation contemporaneously
         (Stata's ``var ..., exog()``): a quadratic trend, seasonal dummies,
         a policy indicator. Their coefficients are listed after the lags.
-        Impulse responses are unaffected by them; ``forecast`` would need
-        their future values and is refused.
+        Impulse responses are unaffected by them; ``forecast`` needs
+        their future values (``result.forecast(steps, exog=...)``). A row in
+        which only an exogenous variable is missing is not estimated on but
+        still supplies lags to the rows after it, as in Stata.
+    constraints : str, list of str or dict, optional
+        Linear equality constraints on the coefficients (Stata's ``var ...,
+        constraints()``, and ``svar ..., varconstraints()`` when the result
+        is passed to :func:`statspai.svar`). Each is a string such as
+        ``"[fedfunds]L.inflation = 0.375"`` (Stata syntax) or
+        ``"fedfunds:L1.inflation = 0.375"`` (the index of ``params``), or a
+        linear combination ``"[y]L.x - [y]L2.x = 0"``; a dict maps
+        coefficient names to values. The system is then estimated by
+        seemingly unrelated regression and ``vcov`` is the constrained
+        covariance. Granger and lag-exclusion tables, ``lm_test`` and
+        confidence bands of ``irf`` / ``fevd`` assume the unconstrained OLS
+        fit and refuse.
+    isure : bool, default True
+        With ``constraints``: iterate the SUR estimator to convergence (the
+        constrained maximum-likelihood estimate, Stata's default) or stop
+        after the two-step feasible GLS (``False``, Stata's ``noisure``).
+    exog_lags : int, default 0
+        Also include this many lags of every ``exog`` variable, labelled
+        ``L1.<x>``, ... : the VARX(p, s) model of R ``MTS::VARX``.
+        :func:`statspai.varsoc` with ``exog_lags=`` chooses both orders.
 
     Returns
     -------
     VARResult
         VAR estimation results with .irf(), .granger_test(), .plot_irf().
+
+    Notes
+    -----
+    Origin of the time trend. With ``trend='ct'`` the trend regressor is
+    ``1, 2, ..., T`` over the ``T`` rows that are estimated on. R's
+    ``vars::VAR(type='both')`` numbers the same rows ``lags + 1, ..., lags +
+    T`` (it counts from the first row of the data). The two designs span the
+    same space, so the lag coefficients, the trend coefficient, the
+    residuals, the standard errors of everything but the constant and all
+    forecasts are identical; only the constant differs:
+    ``_cons(statspai) = _cons(vars) + lags * _trend``. To reproduce the
+    constant of ``vars`` (or of Stata's ``var ..., exog(t)`` with a trend
+    variable ``t`` of your own), fit with ``trend='c'`` and pass that trend
+    column through ``exog=``.
 
     Examples
     --------
@@ -631,6 +889,11 @@ def var(
             "are not among the endogenous variables.",
             recovery_hint="Check the names passed to exog=.",
         )
+    exog_base = list(exog_names)
+    if exog_lags:
+        from ._var_exog import with_exog_lags
+
+        data, exog_names = with_exog_lags(data, exog_base, exog_lags, "sp.var")
     if trend not in ("c", "ct", "n"):
         raise MethodIncompatibility(
             f"sp.var: trend must be 'c' (constant), 'ct' (constant and "
@@ -644,8 +907,11 @@ def var(
             "with sp.varsoc.",
         )
     lags = int(lags)
-    complete = _consecutive_rows(data[list(variables) + exog_names], "sp.var")
-    var_data = complete[list(variables)].values.astype(float)
+    from ._var_exog import estimation_sample, sample_start
+
+    var_data, exog_data = estimation_sample(
+        data, list(variables), exog_names, lags, "sp.var"
+    )
     var_names = list(variables)
     n, k = var_data.shape
     if n <= lags:
@@ -662,7 +928,7 @@ def var(
     elif trend == "n":
         X = X[:, :-1]  # remove constant
     if exog_names:
-        X = np.column_stack([X, complete[exog_names].values.astype(float)[lags:]])
+        X = np.column_stack([X, exog_data])
 
     # Each equation needs residual degrees of freedom and a design of full
     # column rank: with T <= m the fit is exact, and with dependent columns
@@ -742,6 +1008,38 @@ def var(
         coefs[var_name] = coef_df
         se_dict[var_name] = eq_se
 
+    n_cns = 0
+    constraint_text: Optional[List[str]] = None
+    vcov_full: Optional[np.ndarray] = None
+    if constraints is not None:
+        from ._var_constrained import fit_constrained, parse_constraints
+
+        if se_df_key in {"r", "unbiased"}:
+            raise MethodIncompatibility(
+                "sp.var: se_df='r' has no counterpart under constraints=; the "
+                "constrained fit is maximum likelihood (divisor T).",
+                recovery_hint="Leave se_df at 'stata' with constraints=.",
+            )
+
+        param_names = [
+            f"{eq}:{t}" for eq in var_names for t in coefs[var_names[0]].index
+        ]
+        C, q, constraint_text = parse_constraints(constraints, param_names)
+        cfit = fit_constrained(X, Y, C, q, isure=bool(isure))
+        B = cfit["B"]
+        residuals = Y - X @ B
+        sigma_u = cfit["sigma"]
+        vcov_full = cfit["vcov"]
+        n_cns = int(cfit["rank"])
+        coef_sigma_u = sigma_u
+        se_all = np.sqrt(np.clip(np.diag(vcov_full), 0.0, None))
+        for eq_idx, var_name in enumerate(var_names):
+            eq_se = se_all[eq_idx * n_params : (eq_idx + 1) * n_params]
+            coefs[var_name] = pd.DataFrame(
+                {"coef": B[:, eq_idx], "se": eq_se}, index=coefs[var_name].index
+            )
+            se_dict[var_name] = eq_se
+
     # Information criteria
     det_sigma = np.linalg.det(sigma_u)
     log_lik = -(T * k / 2) * (1 + np.log(2 * np.pi)) - (T / 2) * np.log(det_sigma)
@@ -772,12 +1070,21 @@ def var(
     result._lags = lags
     result._trend = trend
     result._exog = exog_names
+    result._exog_base, result._exog_lags = exog_base, int(exog_lags)
+    start = sample_start(data, variables, exog_names, lags)
+    result._index = data.index[start : start + len(var_data)]
     # Store (X'X)^{-1} so granger_causality can form the proper coefficient
     # covariance σ²·(X'X)^{-1} for its Wald test (not just the SE diagonal).
     result._XtX_inv = XtX_inv
     result._coef_sigma_u = coef_sigma_u
     result._X, result._Y, result._levels = X, Y, var_data
-    result.fpe = float(det_sigma * ((T + n_params) / (T - n_params)) ** k)
+    # Stata's FPE uses the average number of free parameters per equation
+    m_bar = n_params - n_cns / k
+    result.fpe = float(det_sigma * ((T + m_bar) / (T - m_bar)) ** k)
+    if constraint_text is not None:
+        result._XtX_inv = None
+        result._constraints = constraint_text
+        result._vcov_full = vcov_full
 
     return result
 
@@ -790,6 +1097,7 @@ def granger_causality(
     lags: Optional[int] = None,
     id: Optional[str] = None,
     time: Optional[str] = None,
+    se_df: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Granger causality test.
@@ -818,6 +1126,14 @@ def granger_causality(
         fixed-``T`` version, whose two-sided p-value is ``p_value``) with
         their p-values and the per-unit statistics in ``individual``.
         ``lags`` defaults to 1.
+    se_df : {'stata', 'ml', 'r', 'unbiased'}, optional
+        Residual-variance divisor of the VAR fitted from ``data=``, passed
+        to :func:`var`: ``'stata'`` / ``'ml'`` (divisor ``T``, the default,
+        Stata ``var``) or ``'r'`` / ``'unbiased'`` (divisor ``T - m``,
+        Stata ``var, small dfk``). With ``se_df='r'`` the ``F_stat`` is the
+        classical F of statsmodels ``grangercausalitytests`` (its
+        ``ssr_ftest``). With ``var_result=`` the fitted model's ``se_df``
+        is used; a different value here is refused.
 
     Returns
     -------
@@ -876,6 +1192,12 @@ def granger_causality(
                 recovery_hint="Pass the long panel as data= with its unit "
                 "column as id= and period column as time=.",
             )
+        if se_df is not None:
+            raise MethodIncompatibility(
+                "granger_causality: se_df= applies to the VAR test, not to the "
+                "panel (Dumitrescu-Hurlin) test.",
+                recovery_hint="Drop se_df=.",
+            )
         from ._dh_granger import dumitrescu_hurlin
 
         return dumitrescu_hurlin(
@@ -888,7 +1210,22 @@ def granger_causality(
         if lags is None:
             lags = 1
         causing_vars = [causing] if isinstance(causing, str) else list(causing)
-        var_result = var(data, variables=[caused] + causing_vars, lags=lags)
+        var_result = var(
+            data,
+            variables=[caused] + causing_vars,
+            lags=lags,
+            se_df="stata" if se_df is None else se_df,
+        )
+    elif se_df is not None:
+        convention = {"stata": "ml", "ml": "ml", "r": "r", "unbiased": "r"}
+        if convention.get(str(se_df).lower()) != convention.get(
+            str(var_result.se_df).lower()
+        ):
+            raise MethodIncompatibility(
+                f"granger_causality: se_df={se_df!r} differs from the fitted "
+                f"VAR's se_df={var_result.se_df!r}.",
+                recovery_hint="Refit with sp.var(..., se_df=...) or drop se_df=.",
+            )
 
     k = var_result._k
     p = var_result._lags
@@ -925,6 +1262,9 @@ def granger_causality(
     # where X is the stacked lagged-regressor design matrix. The full matrix
     # (not just its diagonal) is required because the restricted coefficients
     # — the p lags of `causing` — are mutually correlated.
+    from ._var_constrained import refuse_constrained
+
+    refuse_constrained(var_result, "granger_causality")
     XtX_inv = getattr(var_result, "_XtX_inv", None)
     if XtX_inv is None:
         raise MethodIncompatibility(
@@ -1165,8 +1505,10 @@ def irf(
     if ci is None:
         return out
 
+    from ._var_constrained import refuse_constrained
     from .irf_bands import bands, response_array
 
+    refuse_constrained(var_result, "irf(ci=...)")
     theta = response_array(B, sigma_u, k, p, periods, orthogonal, cumulative)
     se, lo, hi, info = bands(
         var_result,

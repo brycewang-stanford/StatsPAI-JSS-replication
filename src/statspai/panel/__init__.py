@@ -174,7 +174,9 @@ def panel(
     entity : str
         Cross-section identifier column.
     time : str
-        Time identifier column.
+        Time identifier column. Optional for ``fe``, ``re``, ``be`` and
+        ``pooled``, which use only the grouping (Stata ``xtset id``): the
+        rows of each unit are then numbered in the order they appear.
     method : str, default ``'fe'``
         Estimator family:
 
@@ -194,7 +196,12 @@ def panel(
         the extended SE menu ``vce='CR2'/'CR3'/'jackknife'/'conley'/'wild'``,
         two-way ``cluster=['a', 'b']``, ``conley_lat/lon/cutoff`` and
         ``wild_reps`` / ``seed``.  HDFE accepts ``cluster`` / ``vce`` /
-        ``se_type`` / ``wild`` / ``alpha`` etc.
+        ``se_type`` / ``wild`` / ``alpha`` etc.; ``robust=True`` there is
+        ``vce='robust'``, the heteroskedasticity-robust HC1 of Stata
+        ``areg, robust`` / ``reghdfe, vce(robust)``. That differs from
+        ``method='fe'``, where ``robust='robust'`` clusters on the entity
+        as ``xtreg, fe vce(robust)`` does; for the same SEs under
+        ``method='hdfe'`` pass ``cluster='<entity>'``.
     missing : {'drop', 'raise'} or dict, default 'drop'
         Rows with a missing value in a column the call uses (outcome,
         regressors, weights, cluster). ``'drop'`` deletes them listwise and
@@ -208,6 +215,21 @@ def panel(
     Returns
     -------
     Result object whose type depends on ``method``.
+
+    Notes
+    -----
+    Two numbers of Stata's ``xtreg`` need an argument or another field:
+
+    - ``method='be'``: ``nobs`` is the number of groups, the units the
+      between regression uses, as in R ``plm``. Stata's ``e(N)``, the
+      number of rows, is ``result.model_info['n_rows']`` and its ``e(N_g)``
+      is ``result.model_info['n_groups']``. The estimates are the same.
+    - ``robust='robust'`` or ``cluster='<entity>'`` with ``fe`` / ``re`` /
+      ``twoway`` / ``pooled`` / ``fd``: the default small-sample factor is
+      that of ``linearmodels``. ``ssc='stata'`` gives the standard errors
+      of ``xtreg, vce(cluster id)`` (``G/(G-1)`` and its degrees of
+      freedom), ``ssc='fixest'`` those of R ``fixest``, ``ssc='none'`` no
+      factor.
 
     Examples
     --------
@@ -264,6 +286,19 @@ def panel(
 
     # ── Classical: delegate to panel_reg.panel ───────────────────────
     if canon in _CLASSICAL_PANEL_METHODS:
+        if (
+            time is None
+            and formula is not None
+            and entity is not None
+            and canon in ("fe", "re", "be", "pooled")
+            and entity in data.columns
+        ):
+            # Stata ``xtset id`` with no time variable: these estimators use
+            # only the grouping. Number the rows within each unit.
+            time = "_obs_in_unit"
+            while time in data.columns:
+                time = "_" + time
+            data = data.assign(**{time: data.groupby(entity, sort=False).cumcount()})
         if formula is None or entity is None or time is None:
             missing = [
                 name
@@ -301,6 +336,33 @@ def panel(
         if "|" not in formula and (entity or time):
             fes = " + ".join(fe for fe in (entity, time) if fe)
             formula = f"{formula} | {fes}"
+        if "robust" in kwargs:
+            # sp.panel's classical methods take robust=; hdfe_ols spells the
+            # same request vce=. Translate it here instead of letting the
+            # caller meet a TypeError from the inner function.
+            robust = kwargs.pop("robust")
+            if isinstance(robust, str):
+                robust = robust.strip().lower()
+            if robust in (False, None, "nonrobust", "classical", "iid"):
+                pass
+            elif kwargs.get("vce") is not None or kwargs.get("se_type") is not None:
+                raise MethodIncompatibility(
+                    "sp.panel(method='hdfe'): pass robust= or vce=, not both.",
+                    recovery_hint="Keep vce= (robust= is translated to it).",
+                    diagnostics={"robust": repr(robust)},
+                )
+            elif robust is True:
+                kwargs["vce"] = "robust"
+            elif isinstance(robust, str):
+                kwargs["vce"] = robust
+            else:
+                raise MethodIncompatibility(
+                    f"sp.panel(method='hdfe'): robust={robust!r} is not a "
+                    "standard-error type.",
+                    recovery_hint="Use robust=True (HC1), vce='hc0', or "
+                    "cluster='<column>'.",
+                    diagnostics={"robust": repr(robust)},
+                )
         return hdfe_ols(formula=formula, data=data, **kwargs)
 
     raise AssertionError(  # pragma: no cover
@@ -308,9 +370,20 @@ def panel(
     )
 
 
+from .cadf import cips  # noqa: E402
+from .cross_dep import PCDTestResult, cortab, pcdtest  # noqa: E402
+from .hetero_panel import xtmg, xtrc  # noqa: E402
+from .pggls import pggls  # noqa: E402
 from .xt_tools import xtoverid, xtserial, xtsum  # noqa: E402
 
 __all__ = [
+    "pggls",
+    "xtmg",
+    "xtrc",
+    "pcdtest",
+    "cortab",
+    "PCDTestResult",
+    "cips",
     "xtsum",
     "xtserial",
     "xtoverid",

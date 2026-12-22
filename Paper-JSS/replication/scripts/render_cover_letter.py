@@ -49,6 +49,7 @@ EVIDENCE_MAP = RESULTS / "reviewer_evidence_map.json"
 DATA_PROVENANCE = RESULTS / "data_provenance_audit.json"
 PACKAGE_MANIFEST = PAPER_ROOT / "build" / "statspai-jss-submission-manifest.json"
 PACKAGER = PAPER_ROOT / "replication" / "scripts" / "jss_submission_package.py"
+LINKED_FIXTURES = PAPER_ROOT / "replication" / "external_fixtures.json"
 #: Other archive members that state the archive's own size; the verifier
 #: checks them against the final zip, so --sync keeps them current too.
 SIZE_DISCLOSURE_DOCS = (
@@ -102,6 +103,12 @@ def _tier1() -> str:
     return match.group(1)
 
 
+def _article(n: int) -> str:
+    """``a`` or ``an`` before a count read aloud: an 8, an 11, an 18, an 88."""
+    spoken = str(n)
+    return "an" if spoken.startswith("8") or n in (11, 18) else "a"
+
+
 def _fields() -> dict[str, str]:
     claims = _claims()
     repro = _json(REPRO_ENV)
@@ -120,11 +127,14 @@ def _fields() -> dict[str, str]:
         "SchemaParameterTotal": claims["SchemaParameterTotal"],
         "RModules": str(repro["r_reproduced_modules"]),
         "StataModules": str(repro["stata_reproduced_modules"]),
+        "RModulesArticle": _article(int(repro["r_reproduced_modules"])),
+        "StataModulesArticle": _article(int(repro["stata_reproduced_modules"])),
         "Tier1Steps": _tier1(),
         "PageCount": str(pages),
         "ArchiveMiB": f"{package['size_mib']:.2f}",
         "ArchiveMB": f"{package['size_mb_decimal']:.2f}",
         "ArchiveFiles": f"{package['file_count']:,}",
+        "LinkedFixtures": f"{_json(LINKED_FIXTURES)['linked_file_count']:,}",
         # The map's card and route sets are fixed by the map itself; whether
         # every card passes is re-derived by verify_submission_package from
         # the final archive. Counting only passing cards here fed a failed

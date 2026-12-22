@@ -48,6 +48,7 @@ from ..exceptions import (
     DataInsufficient,
     MethodIncompatibility,
 )
+from ._trim_bounds import threshold_of, trim_bounds
 from .basic_tests import _check_alpha
 
 
@@ -69,7 +70,7 @@ def ipw(
     treat: str,
     covariates: List[str],
     estimand: str = "ATE",
-    trim: float = 0.0,
+    trim: Union[float, Tuple[float, float]] = 0.0,
     normalize: bool = True,
     n_bootstrap: int = 500,
     alpha: float = 0.05,
@@ -86,6 +87,8 @@ def ipw(
     *,
     missing: MissingPolicy = "drop",
     truncate: Optional[Tuple[float, float]] = None,
+    truncate_by: str = "pooled",
+    truncate_quantile: str = "order_statistic",
 ) -> CausalResult:
     """
     Inverse Probability Weighting estimator for treatment effects.
@@ -124,10 +127,17 @@ def ipw(
 
         ``'ATO'`` and ``'ATM'`` are defined through normalised weights and
         require ``normalize=True``.
-    trim : float, default 0.0
-        Trim propensity scores to [trim, 1 - trim]. Common choices: 0.01, 0.05, 0.1.
-        Crump et al. (2009) recommend dropping units with p outside [0.1, 0.9].
-        Must lie in ``[0, 0.5)``.
+    trim : float or (float, float), default 0.0
+        Clip the propensity scores to ``[trim, 1 - trim]``: a score below
+        the lower bound is replaced by it, one above the upper bound by
+        that, and **no unit is dropped** (R ``pmax(trim, pmin(1 - trim,
+        e))``). Must lie in ``[0, 0.5)``; common choices are 0.01, 0.05
+        and 0.1. A pair ``(lower, upper)`` with ``0 <= lower < upper <= 1``
+        clips asymmetrically; ``(0, 0.9)`` clips from above only
+        (``pmin(0.9, e)``). Dropping the units with extreme scores (the
+        rule of Crump et al. 2009) is a different estimator on a different
+        population: select the sample first, for example with
+        :func:`sp.trimming`, then call ``sp.ipw`` on it.
     truncate : (float, float), optional
         Percentile truncation of the weights, as fractions: ``(0.01,
         0.99)`` sets every weight below the 1st percentile to the 1st
@@ -146,6 +156,22 @@ def ipw(
         bootstrap re-estimates the scores and truncates anew in every
         resample. Estimands ``'ATE'``, ``'ATT'``, ``'ATC'``; not with
         ``weights=`` or ``design=``.
+    truncate_by : {'pooled', 'arm'}, default 'pooled'
+        Where the ``truncate=`` percentiles are taken. ``'pooled'`` (the
+        default, as above) takes them over the weights of both arms
+        (over the non-focal arm for the ATT / ATC). ``'arm'`` takes them
+        within the treated and within the control arm separately and
+        truncates each arm at its own percentiles, as Wodtke and Zhou's
+        ``ipwate`` / ``drate`` programs and ``cmed ..., censor(1 99)`` do.
+        The focal arm of the ATT / ATC keeps its weights of one either way.
+    truncate_quantile : {'order_statistic', 'centile'}, default 'order_statistic'
+        Definition of the ``truncate=`` percentiles. ``'order_statistic'``
+        is R ``quantile(type = 3)`` (``WeightIt::trim``); ``'centile'`` is
+        Stata's ``centile`` (linear interpolation at rank ``(n + 1) p``,
+        numpy ``method='weibull'``), with which ``truncate=(0.01, 0.99),
+        truncate_by='arm'`` reproduces ``centile w if t == d, c(1 99)``
+        followed by the replacement of the weights outside the two
+        centiles in each arm.
     normalize : bool, default True
         If True, use Hajek (normalised) weights. Generally recommended
         for finite-sample stability, and the estimate does not change when
@@ -184,7 +210,13 @@ def ipw(
         standard error of Stata ``teffects ipw``, deterministic and
         bootstrap-free. With ``normalize=False`` it is the variance of the
         Horvitz-Thompson estimator; with ``trim > 0`` the clipped scores
-        are held fixed, as they are in the estimator.
+        are held fixed, as they are in the estimator. It is not the
+        standard error of the two-step recipe "compute the weights, then
+        ``regress y d [pw = w], vce(robust)``" (``sp.regress(...,
+        weights=w, robust='hc1')``): that one treats the weights as
+        known. Accounting for their estimation makes the ATE's standard
+        error smaller, so the two-step one is conservative (NHEFS, *What
+        If* ch. 12: 0.487 here against 0.526).
     ps_model : {'logit', 'probit'}, default 'logit'
         The binary model for the propensity score. ``'probit'`` is the
         treatment model of Stata ``teffects ipw (y) (d x, probit)``. The
@@ -258,6 +290,10 @@ def ipw(
         weights. When either falls below a fifth of the arm's size an
         :class:`~statspai.exceptions.AssumptionWarning` is raised: the
         estimate then rests on a few heavily weighted units.
+        ``model_info['potential_outcome_means']`` is ``{1: mu1, 0: mu0}``,
+        the weighted means of the outcome in the two arms, whose difference
+        is the estimate (for the ATE, Stata ``teffects ipw ..., pomeans``;
+        for the ATT, ``mu0`` is its ``POmean``).
 
         A fitted propensity model that separates the arms completely (its
         index classifies every unit correctly) is refused with
@@ -348,15 +384,27 @@ def ipw(
             design, data, function="ipw", weights=weights, cluster=cluster
         )
         se_method = "sandwich"
-    trim_is_number = isinstance(trim, numbers.Real) and not isinstance(trim, bool)
-    if not (trim_is_number and 0.0 <= float(trim) < 0.5):
-        # at trim >= 0.5 the interval [trim, 1 - trim] is empty or a point
-        raise MethodIncompatibility(
-            f"ipw: trim must lie in [0, 0.5), got {trim!r}.",
-            recovery_hint="Common choices are 0.01, 0.05 and 0.1; trim=0 "
-            "leaves the scores as fitted.",
-        )
+    trim_lo, trim_hi = trim_bounds(
+        trim,
+        "ipw",
+        hint="Common choices are 0.01, 0.05 and 0.1; trim=0 leaves the "
+        "scores as fitted; trim=(lower, upper) clips asymmetrically.",
+    )
+    clipping = trim_lo > 0.0 or trim_hi < 1.0
     truncate = _check_truncate(truncate, estimand, weights, design)
+    truncate_by, truncate_quantile = _check_truncate_options(
+        truncate_by, truncate_quantile
+    )
+    if truncate is None and (
+        truncate_by != "pooled" or truncate_quantile != "order_statistic"
+    ):
+        raise MethodIncompatibility(
+            "ipw: truncate_by= / truncate_quantile= say how truncate= is "
+            "applied, and truncate= was not given.",
+            recovery_hint="Pass truncate=(0.01, 0.99) (for example), or drop "
+            "the two options.",
+        )
+    trunc_opts = {"by": truncate_by, "quantile": truncate_quantile}
     # n_bootstrap=0 is an explicit request for the point estimate alone
     point_only = se_method == "bootstrap" and n_bootstrap == 0
     if se_method == "bootstrap" and not point_only and not n_bootstrap >= 2:
@@ -474,8 +522,8 @@ def ipw(
     pscore_raw = np.asarray(pscore, dtype=float).copy()  # pre-trim, for overlap
 
     # --- Trim ---
-    if trim > 0:
-        pscore = np.clip(pscore, trim, 1 - trim)
+    if clipping:
+        pscore = np.clip(pscore, trim_lo, trim_hi)
 
     # --- Compute weights ---
     trunc_info: Optional[dict] = None
@@ -483,11 +531,13 @@ def ipw(
         weights_1, weights_0 = _compute_weights(T, pscore, estimand, normalize, sw)
     else:
         weights_1, weights_0, trunc_info = _truncated_weights(
-            T, pscore, estimand, normalize, truncate
+            T, pscore, estimand, normalize, truncate, **trunc_opts
         )
 
     # --- Point estimate ---
-    estimate = float(np.sum(weights_1 * Y) - np.sum(weights_0 * Y))
+    # the two weighted means (Stata teffects ipw's POmeans for the ATE)
+    po_means = {1: float(np.sum(weights_1 * Y)), 0: float(np.sum(weights_0 * Y))}
+    estimate = po_means[1] - po_means[0]
 
     # --- How many observations the weights leave each arm with ---
     ess_treated = _kish_ess(weights_1[T == 1])
@@ -525,6 +575,36 @@ def ipw(
             stacklevel=3,
         )
 
+    # --- Overlap on the covariates themselves (a fitted score can hide it) ---
+    support_gap = None
+    if not ps_known:
+        from ._covariate_support import WARN_SHARE, covariate_support_gap
+
+        support_gap = covariate_support_gap(X, ps_covariates, T, estimand)
+        if support_gap is not None and support_gap["share"] < WARN_SHARE:
+            support_gap = None
+    if support_gap is not None:
+        other = "controls" if support_gap["side"] == "treated" else "treated units"
+        warnings.warn(
+            AssumptionWarning(
+                f"ipw: {support_gap['share']:.0%} of the {support_gap['side']} "
+                f"units ({support_gap['n_units']}) have values of "
+                f"{support_gap['covariate']!r} (from "
+                f"{support_gap['value_min']:.4g} to {support_gap['value_max']:.4g}) "
+                f"where the sample has no {other}. Overlap fails there, and "
+                f"the {estimand} leans on the propensity model to extrapolate. "
+                "A fitted score does not show this: it smooths over the gap.",
+                recovery_hint=(
+                    "Restrict the sample to the region both arms cover, target "
+                    "the overlap population with estimand='ATO', or report the "
+                    "estimand for the arm that is covered."
+                ),
+                diagnostics=dict(support_gap),
+                alternative_functions=["sp.overlap_weights", "sp.trimming", "sp.aipw"],
+            ),
+            stacklevel=3,
+        )
+
     svy_df: Optional[float] = None
     if svy_rows is not None:
         from ..survey.linearization import design_df, design_vcov
@@ -539,7 +619,7 @@ def ipw(
             None,
             ps_model,
             normalize=normalize,
-            e_fit=pscore_raw if trim > 0 else None,
+            e_fit=pscore_raw if clipping else None,
             ps_known=ps_known,
             rows_only=True,
         )
@@ -562,7 +642,7 @@ def ipw(
             groups,
             ps_model,
             normalize=normalize,
-            e_fit=pscore_raw if trim > 0 else None,
+            e_fit=pscore_raw if clipping else None,
             ps_known=ps_known,
         )
         boot_estimates = None
@@ -597,12 +677,14 @@ def ipw(
                 )
             else:
                 ps_b = _estimate_propensity(X_b, T_b, sw_b, ps_model)
-            if trim > 0:
-                ps_b = np.clip(ps_b, trim, 1 - trim)
+            if clipping:
+                ps_b = np.clip(ps_b, trim_lo, trim_hi)
             if truncate is None:
                 w1, w0 = _compute_weights(T_b, ps_b, estimand, normalize, sw_b)
             else:
-                w1, w0, _ = _truncated_weights(T_b, ps_b, estimand, normalize, truncate)
+                w1, w0, _ = _truncated_weights(
+                    T_b, ps_b, estimand, normalize, truncate, **trunc_opts
+                )
             boot_estimates[b] = np.sum(w1 * Y_b) - np.sum(w0 * Y_b)
 
         # SE = sd of the replicates that have both arms (Stata's bootstrap
@@ -668,7 +750,9 @@ def ipw(
         # (IPW is the most overlap-sensitive estimator). Read via the shared
         # _propensity_extreme_share helper; the trimming bound defaults to 0.01.
         "_pscore": pscore_raw,
-        "trimming_threshold": trim,
+        "trimming_threshold": (
+            trim if isinstance(trim, numbers.Real) else threshold_of(trim_lo, trim_hi)
+        ),
         "normalized": normalize,
         "n_bootstrap": n_bootstrap if se_method == "bootstrap" else None,
         "se_method": "linearization" if svy is not None else se_method,
@@ -681,11 +765,17 @@ def ipw(
         "weights": weights,
         "cluster": cluster,
         "n_clusters": None if groups is None else int(groups.max() + 1),
+        # weighted means of the outcome in the two arms, the potential-
+        # outcome means of the target population (the same key as sp.aipw);
+        # their difference is the estimate
+        "potential_outcome_means": po_means,
     }
     # Recorded only when they occur, so an ordinary fit's model_info is
     # unchanged.
     if trunc_info is not None:
         model_info["truncate"] = tuple(truncate)  # type: ignore[arg-type]
+        model_info["truncate_by"] = truncate_by
+        model_info["truncate_quantile"] = truncate_quantile
         model_info.update(trunc_info)
         if se_method == "sandwich":
             model_info["se_weights"] = "fixed (HC0 of the weighted regression)"
@@ -699,6 +789,8 @@ def ipw(
         model_info["n_folds"] = n_folds if cross_fit else None
     if separation is not None:
         model_info["separation"] = separation
+    if support_gap is not None:
+        model_info["covariate_support"] = support_gap
     if svy is not None:
         from ..survey.linearization import design_info
 
@@ -876,22 +968,11 @@ def _estimate_propensity(
             "refitting with scikit-learn's unpenalised logistic "
             "regression; check for separation or collinear covariates",
         )
-        from sklearn.linear_model import LogisticRegression
+        from ..core._sklearn_compat import logistic_regression
 
-        try:
-            model = LogisticRegression(
-                max_iter=5000,
-                solver="newton-cg",
-                penalty=None,
-                tol=1e-10,
-            )
-        except TypeError:  # pragma: no cover - old scikit-learn compatibility
-            model = LogisticRegression(
-                max_iter=5000,
-                solver="newton-cg",
-                penalty="none",
-                tol=1e-10,
-            )
+        model = logistic_regression(
+            C=np.inf, max_iter=5000, solver="newton-cg", tol=1e-10
+        )
         model.fit(X, T)
         ps = model.predict_proba(X)[:, 1]
     # Safety clip to avoid division by zero
@@ -1101,6 +1182,47 @@ def _check_truncate(
     return lo, hi
 
 
+def _check_truncate_options(by: Any, quantile: Any) -> Tuple[str, str]:
+    """Validate ``truncate_by=`` / ``truncate_quantile=``."""
+    by_key = str(by).strip().lower()
+    if by_key not in ("pooled", "arm"):
+        raise MethodIncompatibility(
+            f"ipw: truncate_by must be 'pooled' or 'arm', got {by!r}.",
+            recovery_hint="'arm' takes the truncate= percentiles within each "
+            "treatment arm; 'pooled' over both.",
+            diagnostics={"truncate_by": by, "valid": ["pooled", "arm"]},
+        )
+    q_key = str(quantile).strip().lower()
+    if q_key not in ("order_statistic", "centile"):
+        raise MethodIncompatibility(
+            "ipw: truncate_quantile must be 'order_statistic' or 'centile', "
+            f"got {quantile!r}.",
+            recovery_hint="'order_statistic' is R quantile(type = 3); "
+            "'centile' is Stata's centile.",
+            diagnostics={
+                "truncate_quantile": quantile,
+                "valid": ["order_statistic", "centile"],
+            },
+        )
+    return by_key, q_key
+
+
+def _truncation_bounds(
+    pool: np.ndarray, truncate: Tuple[float, float], quantile: str
+) -> Tuple[float, float]:
+    """Lower and upper truncation points of the sorted weights ``pool``."""
+    lo, hi = truncate
+    if quantile == "centile":
+        # Stata centile: interpolation at rank (n + 1) p, clamped to the
+        # sample extremes (numpy's 'weibull' definition)
+        lower = float(np.quantile(pool, lo, method="weibull")) if lo > 0 else pool[0]
+        upper = float(np.quantile(pool, hi, method="weibull")) if hi < 1 else pool[-1]
+        return float(lower), float(upper)
+    lower = _order_statistic_quantile(pool, lo) if lo > 0 else float(pool[0])
+    upper = _order_statistic_quantile(pool, hi) if hi < 1 else float(pool[-1])
+    return lower, upper
+
+
 def _order_statistic_quantile(x_sorted: np.ndarray, prob: float) -> float:
     """R ``quantile(type = 3)``: the nearest order statistic, halves to even."""
     n = len(x_sorted)
@@ -1121,8 +1243,15 @@ def _truncated_weights(
     estimand: str,
     normalize: bool,
     truncate: Tuple[float, float],
+    by: str = "pooled",
+    quantile: str = "order_statistic",
 ) -> Tuple[np.ndarray, np.ndarray, dict]:
-    """IPW weights truncated at percentiles of the unnormalised weights."""
+    """IPW weights truncated at percentiles of the unnormalised weights.
+
+    ``by='pooled'`` takes the percentiles over the non-focal weights of
+    both arms; ``by='arm'`` within each arm (the focal arm of the ATT /
+    ATC, whose weights are all one, is left alone either way).
+    """
     w1, w0 = _raw_weights(T, pscore, estimand)
     w = w1 + w0  # each unit's own weight
     focal = (
@@ -1130,13 +1259,26 @@ def _truncated_weights(
         if estimand == "ATT"
         else (T == 0 if estimand == "ATC" else np.zeros(len(T), dtype=bool))
     )
-    pool = np.sort(w[~focal])
-    lo, hi = truncate
-    lower = _order_statistic_quantile(pool, lo) if lo > 0 else float(pool[0])
-    upper = _order_statistic_quantile(pool, hi) if hi < 1 else float(pool[-1])
+    if by == "arm":
+        lower = np.full(len(w), -np.inf)
+        upper = np.full(len(w), np.inf)
+        bounds = {}
+        for arm, label in ((1, "treated"), (0, "control")):
+            rows = (T == arm) & ~focal
+            if not rows.any():
+                continue
+            lo_a, hi_a = _truncation_bounds(np.sort(w[rows]), truncate, quantile)
+            lower[rows], upper[rows] = lo_a, hi_a
+            bounds[label] = (lo_a, hi_a)
+        info_bounds: Any = bounds
+    else:
+        lo_p, hi_p = _truncation_bounds(np.sort(w[~focal]), truncate, quantile)
+        lower = np.full(len(w), lo_p)
+        upper = np.full(len(w), hi_p)
+        info_bounds = (lo_p, hi_p)
     clipped = np.where(focal, w, np.clip(w, lower, upper))
     info = {
-        "truncation_bounds": (lower, upper),
+        "truncation_bounds": info_bounds,
         "n_truncated_low": int(np.sum(~focal & (w < lower))),
         "n_truncated_high": int(np.sum(~focal & (w > upper))),
     }

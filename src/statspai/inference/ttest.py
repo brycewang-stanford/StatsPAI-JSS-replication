@@ -22,7 +22,7 @@ are parameters here rather than defaults to guess:
 
 from __future__ import annotations
 
-from typing import ClassVar, Dict, Optional, Sequence, Tuple, Union
+from typing import Any, ClassVar, Dict, Optional, Sequence, Tuple, Union, cast
 
 import numpy as np
 import pandas as pd
@@ -56,6 +56,9 @@ class TTestResult(ResultProtocolMixin):
         ``n``, ``mean``, ``se``, ``sd``, ``ci_lower`` and ``ci_upper``.
     method : str
         Which test was run.
+    params, std_errors : pandas.Series
+        ``estimate`` and ``se`` as one-row Series labelled by the estimand,
+        the interface every other result has; ``nobs`` is ``n_obs``.
 
     Examples
     --------
@@ -68,9 +71,11 @@ class TTestResult(ResultProtocolMixin):
     >>> type(res).__name__
     'TTestResult'
     >>> list(res.groups.index)
-    ['0', '1', 'combined']
+    [0, 1, 'combined']
     >>> bool(res.ci[0] < res.estimate < res.ci[1])
     True
+    >>> bool(res.params.iloc[0] == res.estimate), res.nobs
+    (True, 100)
     """
 
     _citation_keys: ClassVar[Tuple[str, ...]] = ()
@@ -111,6 +116,51 @@ class TTestResult(ResultProtocolMixin):
         #: :func:`prtest` only: the standard error under the null, which
         #: the statistic uses (``se`` is the one of the interval)
         self.se_null: Optional[float] = None
+
+    @property
+    def params(self) -> pd.Series:
+        """``estimate`` as a one-row Series (the name every other result uses).
+
+        The row is labelled by ``estimand``: ``'mean'`` (one sample) or
+        ``'difference in means'`` (two samples, paired or not).
+        """
+        return pd.Series([self.estimate], index=[self.estimand], dtype=float)
+
+    @property
+    def std_errors(self) -> pd.Series:
+        """``se`` as a one-row Series aligned with :attr:`params`."""
+        return pd.Series([self.se], index=[self.estimand], dtype=float)
+
+    @property
+    def nobs(self) -> int:
+        """Number of observations used (``n_obs``)."""
+        return int(self.n_obs)
+
+    def group(self, level: Any) -> pd.Series:
+        """The row of ``groups`` for one level of ``by``.
+
+        Since 1.48 ``groups`` is indexed by the levels as they are in the
+        data (next to ``'combined'``), so ``groups.loc[1]`` works too; this
+        also accepts the level as text (``res.group("1")``), the index of
+        earlier releases.
+        """
+        if level in self.groups.index:
+            row: pd.Series = self.groups.loc[level]
+            return row
+
+        def text(v: Any) -> str:
+            if isinstance(v, (float, np.floating)) and float(v).is_integer():
+                return str(int(v))
+            return str(v)
+
+        for key in self.groups.index:
+            if text(key) == text(level):
+                row = self.groups.loc[key]
+                return row
+        raise KeyError(
+            f"{level!r} is not a group of this test; groups are "
+            f"{list(self.groups.index)}"
+        )
 
     def summary(self) -> str:
         level = 100 * (1 - self.alpha)
@@ -213,6 +263,11 @@ def _summary_samples(
             "ci_lower": float(mi - half), "ci_upper": float(mi + half),
         }  # fmt: skip
     return rows
+
+
+def _plain(level: Any) -> Any:
+    """A group level as a Python scalar (``np.int64(1)`` -> ``1``)."""
+    return level.item() if isinstance(level, np.generic) else level
 
 
 def _column(data: pd.DataFrame, name: str, argument: str = "y") -> pd.Series:
@@ -389,7 +444,7 @@ def ttest(
         )
     if not summary:
         check_columns(data, {"y": y, "by": by, "other": other}, function="ttest")
-    yv = _column(data, y) if not summary else None
+    yv = _column(data, cast(str, y)) if not summary else None
 
     def too_small(label: str) -> MethodIncompatibility:
         return MethodIncompatibility(
@@ -457,11 +512,13 @@ def ttest(
                 )
             a = yv[keep & (gv == levels[0])].to_numpy()
             b = yv[keep & (gv == levels[1])].to_numpy()
-            names = [str(levels[0]), str(levels[1])]
+            # the levels as they are in the data (``groups.loc[1]``)
+            names = [_plain(levels[0]), _plain(levels[1])]
         else:
             a = yv.dropna().to_numpy()
-            b = _column(data, str(other), "other").dropna().to_numpy()
-            names = [y, str(other)]
+            # the label as given: an integer column label stays an integer
+            b = _column(data, cast(str, other), "other").dropna().to_numpy()
+            names = [cast(str, y), cast(str, other)]
         if not summary:
             # The pooled variance needs n1 + n2 - 2 >= 1, not two
             # observations in each group: a single observation has no

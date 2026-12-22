@@ -56,9 +56,9 @@
     "rows": [
       {
         "anchors": {
-          "boundary": "supersede the specialized packages",
-          "contribution": "The contribution is a design that makes these failures checkable",
-          "evidence": "The reach of these checks narrows"
+          "boundary": "not supersede the specialized implementations",
+          "contribution": "shows how we test the connection between a comparison and a user's result",
+          "evidence": "The scope of each check differs"
         },
         "missing_anchors": [],
         "ok": true,
@@ -67,11 +67,11 @@
       },
       {
         "anchors": {
-          "backend_boundary": "which is a required dependency where a",
-          "boundary": "For a single specialized model that is often",
-          "contribution": "The architecture has four layers",
-          "evidence": "The evidence label is not a paper-only artifact",
-          "integration": "What the designs share"
+          "backend_boundary": "This dependency is required on platforms with a wheel",
+          "boundary": "Some classes implement only part of this interface",
+          "contribution": "The registry describes the function, a dispatcher selects the estimator, a result object stores the fit, and the reporting layer formats the output",
+          "evidence": "The evidence label is available through the same discovery surface",
+          "integration": "standardizes these tasks while retaining the assumptions and diagnostics specific to each design"
         },
         "missing_anchors": [],
         "ok": true,
@@ -80,9 +80,9 @@
       },
       {
         "anchors": {
-          "boundary": "evidence for it and what that evidence does not show",
-          "contribution": "typed schemas and an MCP server",
-          "evidence": "Every citation the package emits"
+          "boundary": "test the interface in Section~\\ref{sec:agentbench}",
+          "contribution": "an agent can inspect a function before calling it",
+          "evidence": "retrieves citations from a curated \\code{paper.bib}"
         },
         "missing_anchors": [],
         "ok": true,
@@ -91,8 +91,8 @@
       },
       {
         "anchors": {
-          "boundary": "never quotes one against the other",
-          "contribution": "seven worked examples",
+          "boundary": "We use replicas only to compare software on a common input",
+          "contribution": "The seven examples in Table~\\ref{tab:worked-example-map}",
           "evidence": "Table~\\ref{tab:worked-example-map}"
         },
         "missing_anchors": [],
@@ -102,8 +102,8 @@
       },
       {
         "anchors": {
-          "boundary": "Numerical agreement does not establish identification",
-          "contribution": "a suite of twelve estimators",
+          "boundary": "Two implementations can agree exactly even when the identifying assumptions fail",
+          "contribution": "We selected twelve estimators to represent the designs",
           "evidence": "named external reference"
         },
         "missing_anchors": [],
@@ -113,9 +113,9 @@
       },
       {
         "anchors": {
-          "boundary": "does not support a general",
-          "contribution": "on identical inputs and tasks",
-          "evidence": "SHA-256 of the file it"
+          "boundary": "does not isolate interface overhead or support a general ranking of languages",
+          "contribution": "We compare elapsed time for four estimators on matched tasks",
+          "evidence": "record its SHA-256 hash"
         },
         "missing_anchors": [],
         "ok": true,
@@ -124,9 +124,9 @@
       },
       {
         "anchors": {
-          "boundary": "does not answer whether an LLM agent",
-          "contribution": "only \\emph{mechanical} and \\emph{contractual} evidence",
-          "evidence": "deterministic trace"
+          "boundary": "Whether an LLM agent produces better analyses with this interface",
+          "contribution": "We examine two properties of the interface",
+          "evidence": "follows a deterministic session on the live server"
         },
         "missing_anchors": [],
         "ok": true,
@@ -135,10 +135,10 @@
       },
       {
         "anchors": {
-          "boundary": "The compiled kernel matters in two ways",
-          "contribution": "The evidence is rebuilt by one standalone script",
-          "evidence": "The licence-free path was verified from a clean start",
-          "quick_zip_boundary": "from stored experiment results",
+          "boundary": "The examples, listings, and timings use the compiled kernel",
+          "contribution": "The standalone script \\path{Paper-JSS/replication/reproduce.py} distinguishes rebuilding the article from rerunning",
+          "evidence": "We verified tier~1 in an unpacked archive using a fresh environment",
+          "quick_zip_boundary": "rebuilds the other eight inputs from stored results",
           "reviewer_commands": "replication/reproduce.py"
         },
         "missing_anchors": [],
@@ -149,8 +149,8 @@
       {
         "anchors": {
           "boundary": "The unification itself has costs",
-          "contribution": "The article's claim is about what a validation label",
-          "evidence": "The main limitations follow"
+          "contribution": "The examples show what a validation label can tell an analyst",
+          "evidence": "The most detailed evidence covers a small part of the registry"
         },
         "missing_anchors": [],
         "ok": true,
@@ -159,8 +159,8 @@
       },
       {
         "anchors": {
-          "boundary": "The per-row results",
-          "contribution": "prints every one of the",
+          "boundary": "Individual results appear in \\code{tests/r\\_parity/results/parity\\_table\\_3way.md}",
+          "contribution": "reports the largest observed discrepancy among the headline statistics in each of the",
           "evidence": "tables/appendix_b_parity.tex"
         },
         "missing_anchors": [],
@@ -204,7 +204,7 @@
       "hash_equal_to": "tests/perf/figures/track_c_loglog.pdf",
       "missing_sources": [],
       "path": "Paper-JSS/manuscript/figures/track_c_loglog.pdf",
-      "sha256": "fdd1fd84a535d2ba7153a612e6bee925136185e2b04c476b4ccf60043ca9ef64",
+      "sha256": "099cf9bb65e89fec7fa8edffb6ae714c246846fc53ceaefb40d3d96d39ef3319",
       "sources": [
         "tests/perf/results/perf_table.tex",
         "tests/perf/figures/track_c_loglog.pdf"
@@ -362,7 +362,7 @@
       "missing_snippets": [],
       "missing_sources": [],
       "path": "Paper-JSS/manuscript/tables/track_c_perf.tex",
-      "sha256": "ad34be22a0b2ebd9ac69ca348603745422a7aaea24079dce44eff24b15a4509b",
+      "sha256": "6d4b48835af22ee5c174ff6f6fd55fc192dcc5f9d08e89d257d8e30bee8e4c3f",
       "sources": [
         "tests/perf/results/perf_table.tex"
       ]

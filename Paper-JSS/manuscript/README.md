@@ -3,8 +3,8 @@
 This directory contains the English **Journal of Statistical Software
 (JSS)** manuscript for StatsPAI. The manuscript uses the official JSS
 class, reports Track A--C validation evidence, includes a deterministic
-MCP trace for the agent-facing registry API, and describes the tagged 1.46.7 release
-(PyPI wheel and git tag v1.46.7). The version/tag/changelog state of the
+MCP trace for the agent-facing registry API, and describes the tagged 1.61.0 release
+(PyPI wheel and git tag v1.61.0). The version/tag/changelog state of the
 built tree is materialized in
 `../replication/results/source_snapshot_manifest.{json,md}`, and the
 release-boundary audit checks that the manuscript's versioned release
@@ -110,6 +110,11 @@ LaTeX auxiliary files, the local Markdown exports, and inactive
 long-form section drafts, while including the active manuscript
 source/PDF, replication scripts/results, `src/statspai`, and the
 parity/coverage test directories needed to audit the validation claims.
+Test-suite data files that no reproduction step reads are linked
+rather than shipped: `replication/scripts/external_fixtures.py` selects
+them from a file-access trace and writes `replication/external_fixtures.json`
+(SHA-256 per file) and `replication/EXTERNAL-FIXTURES.md`, and
+`replication/fetch_external_fixtures.py` restores them from the release commit.
 The script fails if the zip exceeds the 50 MB JSS attachment limit. Use
 `make submission-package` only for a quick zip refresh after audit
 artifacts are already current.
@@ -124,7 +129,7 @@ docker run --rm statspai-jss
 
 The container installs the local StatsPAI source tree from the build
 context, rather than pulling StatsPAI from PyPI, because the paper
-targets the local 1.46.7 tree. It also installs Poppler so the full
+targets the local 1.61.0 tree. It also installs Poppler so the full
 audit can render-check representative PDF pages.
 
 Manual LaTeX-only rebuild:
@@ -190,18 +195,18 @@ Tier-1 transcript
 (every step passed; Tier 1 needs no R or Stata: it recomputes the examples,
 listings and census and re-tabulates the frozen parity, coverage and timing
 experiments; `RESULT: OK -- all required steps reproduced.`), and the citation verifier
-(`cited=165`, `missing=0`). The active PDF is 53 pages. The full audit reports 35 original-data parity rows, 91 Track A modules (87 with a Stata reference), Track B nominal coverage in the 0.883--0.968 range,
+(`cited=165`, `missing=0`). The active PDF is 52 pages. The full audit reports 38 original-data parity rows, 92 Track A modules (88 with a Stata reference), Track B nominal coverage in the 0.883--0.968 range,
 four Track C benchmark modules, the built tree at package metadata
-version 1.46.7 / source `__version__` 1.46.7, claim-lint PASS across 37
+version 1.61.0 / source `__version__` 1.61.0, claim-lint PASS across 37
 submission-facing files plus 10 historical drift files, with the archived
 published-JOSS files listed separately as protected inputs; validation-evidence PASS with zero missing
-notes across all 1030 certified/validated symbols, and 1030 registry symbols with certified/validated evidence. The stability audit reports
+notes across all 1387 certified/validated symbols, and 1387 registry symbols with certified/validated evidence. The stability audit reports
 zero hand-written stable symbols still unbacked. It also reports the
-remaining hard limitation explicitly: 596 stable auto-registered symbols
+remaining hard limitation explicitly: 820 stable auto-registered symbols
 still lack parity backing and must not be described as numerically
 validated. Unit/regression-test evidence remains API-contract evidence
 and does not promote a helper out of `api_stable`. The submission
-packager now includes all 152 source files
+packager now includes all 1,251 source files
 referenced by registry validation notes; the archive verifier fails if
 any of those evidence files are missing from the zip. The reviewer
 evidence map reports PASS with 13 cards and 0 failed cards, mapping the

@@ -27,15 +27,15 @@
     "dataset": "rdrobust::rdrobust_RDsenate",
     "n_rows": 1390,
     "bwselect": "cct",
-    "robust_estimate": 7.506502483530383,
-    "robust_se": 1.7412584138683658,
+    "robust_estimate": 7.506502377811003,
+    "robust_se": 1.7412583745841468,
     "robust_ci": [
-      4.093698704571047,
-      10.91930626248972
+      4.093698675847321,
+      10.919306079774685
     ],
-    "conventional_estimate": 7.414130822948856,
-    "conventional_se": 1.4587160216775097,
-    "bandwidth_h": 17.754397296055835,
+    "conventional_estimate": 7.414130770086977,
+    "conventional_se": 1.4587159867580206,
+    "bandwidth_h": 17.754398267573066,
     "n_effective_left": 360,
     "n_effective_right": 323
   },
@@ -44,9 +44,9 @@
     "passes_at_1e-3": true
   },
   "cct_parity_check": {
-    "robust_abs_diff": 3.0382807381101884e-11,
-    "conventional_abs_diff": 4.885603033244479e-11,
-    "bandwidth_abs_diff": 4.416378374116903e-11,
+    "robust_abs_diff": 1.0568899710960977e-07,
+    "conventional_abs_diff": 5.2813022399789133e-08,
+    "bandwidth_abs_diff": 9.714730673238137e-07,
     "passes_at_1e-6": true
   },
   "neighbourhood_check": {

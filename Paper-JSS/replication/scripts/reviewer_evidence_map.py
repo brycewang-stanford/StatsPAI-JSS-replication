@@ -718,7 +718,7 @@ def _cards(artifacts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
                 if data_summary.get("public_original_extract_csv_count") != 7
                 else "",
                 "data provenance R/Stata fixture CSV count drift"
-                if data_summary.get("same_byte_r_stata_fixture_csv_count") != 96
+                if data_summary.get("same_byte_r_stata_fixture_csv_count") != 97
                 else "",
             ],
         )
@@ -1075,7 +1075,10 @@ def _cards(artifacts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
         "mit_forkable": "MIT-licensed" in discussion_norm
         and "MIT-licensed" in discussion_norm,
         "regression_tests": "correction history" in discussion_norm,
-        "scripted_parity": "parity harness is scripted" in discussion_norm,
+        "scripted_parity": (
+            "scripts, and pinned environments allow independent researchers"
+            in discussion_norm
+        ),
         "license_file": "MIT License" in license_text,
     }
     cards.append(

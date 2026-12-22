@@ -26,6 +26,7 @@ from .dgp import (
     dgp_rdit,
     dgp_synth,
 )
+from .ecdf import ecdf
 from .egen import (
     egen,
     outlier_indicator,
@@ -38,6 +39,7 @@ from .egen import (
     rowtotal,
 )
 from .io import read_data, write_data
+from .ipolate import ipolate
 from .iv_helpers import scalar_iv_projection
 from .labels import (
     decode,
@@ -60,7 +62,9 @@ __all__ = [
     "get_labels",
     "describe",
     "pwcorr",
+    "ecdf",
     "winsor",
+    "ipolate",
     "xtset",
     "get_xtset",
     "lag",

@@ -16,6 +16,22 @@ The subpackage itself is **callable**::
 That callable is provided by a tiny ``ModuleType`` subclass installed via
 ``sys.modules[__name__].__class__`` (the standard PEP 562-style trick).
 
+Options of the k-class formula path (2SLS / LIML / Fuller / GMM / JIVE)
+are those of :func:`statspai.regression.iv.iv`; the ones most often asked
+about:
+
+- ``robust=`` / ``vce=`` (``'nonrobust'``, ``'robust'`` = HC1,
+  ``'hc0'`` - ``'hc3'``) and ``cluster=`` (one or more column names);
+  ``vce='cr2'`` / ``'cr3'`` / ``'wild'`` / ``'conley'`` run through
+  :func:`statspai.ivreg` (2SLS only).
+- ``small=True`` (default): small-sample statistics, Stata's
+  ``ivregress ..., small`` (``N - K`` divisor, HC1, t / F). Stata's
+  ``ivregress`` *without* ``small`` is ``small=False`` (``N`` divisor,
+  HC0, z / chi2). R ``AER::ivreg``, ``fixest`` and ``ivreg2, small`` use
+  the small-sample convention, hence the default.
+- ``weights=`` with ``weights_as='analytic'`` (``[aw=]``, the default
+  reading), ``'sampling'`` (``[pw=]``) or ``'frequency'`` (``[fw=]``).
+
 Sub-method coverage (``method=`` keyword, all aliases lowercased):
 
 - **K-class formula path** (``regression.iv``):
@@ -102,8 +118,11 @@ from types import ModuleType
 from typing import Any, Dict, Optional
 
 import numpy as np
+import pandas as pd
 
 from .._input_validation import MissingPolicy, checks_input
+from ..core._projection import _LARGE
+from ..core._projection import residualize as _residualize
 
 # ─── Weak-identification diagnostics ────────────────────────────────────
 from ..diagnostics.weak_iv import (
@@ -160,6 +179,15 @@ from .plausibly_exogenous import (
 
 # ─── Post-Lasso IV (Belloni-Chen-Chernozhukov-Hansen 2012) ──────────────
 from .post_lasso import PostLassoResult, bch_lambda, bch_post_lasso_iv, bch_selected
+
+# ─── ivreg2-family specification tests after 2SLS ───────────────────────
+from .residual_tests import (
+    CumbyHuizingaResult,
+    PaganHallResult,
+    cumby_huizinga,
+    pagan_hall,
+)
+from .spec_tests import CStatisticResult, IVRedundancyResult, c_statistic, iv_redundancy
 from .weak_identification import (
     CLRResult,
     KleibergenPaapResult,
@@ -227,6 +255,7 @@ _METHOD_ALIASES: Dict[str, str] = {
     "liml": "liml",
     "fuller": "fuller",
     "gmm": "gmm",
+    "igmm": "igmm",
     "jive": "jive",  # AIK 1999 within K-class
     # Modern JIVE variants
     "jive1": "jive1",
@@ -312,7 +341,7 @@ def _iv_provenance(
 
 
 # Methods that consume a Patsy-style ``"y ~ (endog ~ z) + x"`` formula.
-_FORMULA_METHODS = frozenset({"2sls", "liml", "fuller", "gmm", "jive"})
+_FORMULA_METHODS = frozenset({"2sls", "liml", "fuller", "gmm", "igmm", "jive"})
 
 
 @checks_input("iv", outcome=("formula", "y"))
@@ -323,6 +352,9 @@ def _dispatch(
     method: str = "2sls",
     augmented_diagnostics: bool = True,
     missing: MissingPolicy = "drop",
+    weights: Any = None,
+    weights_as: Optional[str] = None,
+    small: bool = True,
     **kwargs: Any,
 ) -> Any:
     """
@@ -332,7 +364,7 @@ def _dispatch(
     ----------
     formula : str, optional
         ``"y ~ (endog ~ z1 + z2) + x1"``.  Required for k-class methods
-        (2sls/liml/fuller/gmm/jive) when ``y/endog/instruments/exog``
+        (2sls/liml/fuller/gmm/igmm/jive) when ``y/endog/instruments/exog``
         kwargs are not given.  Ignored by methods that only accept the
         explicit-args style.
     data : DataFrame, optional.
@@ -343,9 +375,42 @@ def _dispatch(
         When the chosen method produces an :class:`EconometricResults`,
         attach Kleibergen-Paap rk, Sanderson-Windmeijer per-endog F, and
         Olea-Pflueger effective F into ``result.diagnostics``.
+    weights : str or array-like, optional
+        Regression weights for the k-class methods (2sls / liml / fuller /
+        gmm / igmm / jive): a column name or one strictly positive value per row.
+        On their own they are analytic weights, Stata's ``[aw=]``, as in
+        ``sp.regress``. Methods that take no weights refuse the argument.
+    weights_as : {'analytic', 'frequency', 'sampling'}, optional
+        What ``weights`` are. ``'analytic'`` (Stata ``[aw=]``) is what
+        ``weights=`` alone means. ``'sampling'`` (Stata ``[pw=]``) gives the
+        same coefficients with the heteroskedasticity-robust variance
+        unless ``cluster=`` or another variance is asked for, so
+        ``sp.iv(f, data=df, weights="w", weights_as="sampling",
+        cluster="g", small=False)`` is ``ivregress 2sls ... [pw=w],
+        vce(cluster g)``. ``'frequency'`` (Stata ``[fw=]``, k-class
+        methods) fits the data with every row repeated
+        ``w`` times: non-negative whole numbers, ``nobs = sum(w)``.
+    small : bool, default True
+        Small-sample statistics for the k-class methods, as Stata's
+        ``ivregress ..., small`` (``N - K`` divisor, HC1, a
+        ``G/(G-1) * (N-1)/(N-K)`` cluster factor, t / F inference).
+        ``small=False`` is ``ivregress`` without ``small`` (``N`` divisor,
+        HC0, no cluster factor, z / chi2). Note that Stata's ``ivregress``
+        defaults to the large-sample statistics; R ``AER::ivreg``,
+        ``fixest`` and ``ivreg2, small`` do not.
     **kwargs
         Method-specific options (e.g. ``fuller_alpha=4`` for Fuller,
-        ``bandwidth=`` for Kernel IV, ``n_folds=`` for IVDML).
+        ``bandwidth=`` for Kernel IV, ``n_folds=`` for IVDML). For the
+        k-class formula methods (2sls / liml / fuller / gmm / igmm / jive):
+
+        - ``robust`` (str, default ``'nonrobust'``) or its alias ``vce``:
+          ``'nonrobust'``, ``'robust'`` (HC1), ``'hc0'`` - ``'hc3'``,
+          ``'cluster'``; ``'cr2'`` / ``'cr3'`` / ``'wild'`` / ``'conley'``
+          (2SLS only) are the variances of :func:`statspai.ivreg`.
+        - ``cluster`` (str or list of str): cluster variable(s); several
+          give multiway clustering.
+        - ``fuller_alpha`` (float, default 1.0), ``absorb``, ``alpha``,
+          ``gmm_vcov``, ``wmatrix``: see :func:`statspai.regression.iv.iv`.
     missing : {'drop', 'raise'} or dict, default 'drop'
         Rows with a missing value in a column the call uses (outcome,
         regressors, weights, cluster). ``'drop'`` deletes them listwise and
@@ -369,6 +434,14 @@ def _dispatch(
     """
     if not isinstance(method, str):
         raise TypeError(f"method must be a string, got {type(method).__name__}.")
+    # Named in the signature so they are discoverable; the fitters read
+    # them from the forwarded options, exactly as before.
+    if weights is not None:
+        kwargs["weights"] = weights
+    if weights_as is not None:
+        kwargs["weights_as"] = weights_as
+    if small is not True:
+        kwargs["small"] = small  # refused by the methods that have no such choice
     key = method.lower().strip().replace("-", "_")
     canon = _METHOD_ALIASES.get(key)
     if canon is None:
@@ -521,13 +594,14 @@ def _dispatch(
 
     # ── 5. ML / nonparametric ────────────────────────────────────────
     if canon == "kernel":
-        # kernel_iv uses singular ``treat``/``instrument`` — translate
-        # and unwrap a singleton list of instruments.
+        # kernel_iv uses singular ``treat``/``instrument``; the instrument
+        # is one column or a list of them.
         _rename(
             kwargs,
             {"endog": "treat", "treatment": "treat", "instruments": "instrument"},
         )
-        _unwrap_singleton_str(kwargs, "instrument")
+        if isinstance(kwargs.get("instrument"), tuple):
+            kwargs["instrument"] = list(kwargs["instrument"])
         return kernel_iv(data=data, **kwargs)
     if canon == "npiv":
         return npiv(data=data, **kwargs)
@@ -559,11 +633,11 @@ def _dispatch(
         _unwrap_singleton_str(kwargs, "instrument")
         return continuous_iv_late(data=data, **kwargs)
     if canon == "mte":
-        # mte's signature uses ``treatment`` for endog.
-        _rename(kwargs, {"endog": "treatment"})
+        # mte's signature uses ``treat`` for endog.
+        _rename(kwargs, {"endog": "treat"})
         return mte(data=data, **kwargs)
     if canon == "ivmte_bounds":
-        _rename(kwargs, {"endog": "treatment"})
+        _rename(kwargs, {"endog": "treat"})
         return ivmte_bounds(data=data, **kwargs)
 
     # ── 8. Quantile IV ───────────────────────────────────────────────
@@ -631,7 +705,7 @@ def fit(
 #: Covariance requests the k-class fit computes itself (after the shared
 #: Stata grammar has been applied); anything else needs the ``ivreg`` paths.
 _KCLASS_VCE = frozenset(
-    {"nonrobust", "robust", "hc0", "hc1", "hc2", "hc3", "cluster", "white"}
+    {"nonrobust", "robust", "hc0", "hc1", "hc2", "hc3", "hac", "cluster", "white"}
 )
 
 
@@ -713,7 +787,7 @@ def _rename(kwargs: Dict[str, Any], mapping: Dict[str, str]) -> None:
 def _unwrap_singleton_str(kwargs: Dict[str, Any], key: str) -> None:
     """Unwrap a singleton list/tuple under ``key`` to a bare string.
 
-    Some submethods (kernel_iv, continuous_iv_late) take a single
+    Some submethods (continuous_iv_late) take a single
     ``instrument`` column name, not a list — but the dispatcher's unified
     contract uses ``instruments=[...]``.  Translate when there's exactly
     one element; raise a clear error if the user passed multiple to a
@@ -760,8 +834,12 @@ def _resolve_iv_args(
 
 
 def _formula_to_parts(formula: str, data: Any) -> tuple[Any, Any, Any, Any]:
-    from ..core.utils import parse_formula
+    from ..core.utils import parse_formula, refuse_bar_block
+    from ..regression.iv import IV_BAR_HINT, _two_part_to_block_formula
 
+    # R's two-part form "y ~ regressors | instruments" stays legal
+    formula = _two_part_to_block_formula(formula)
+    refuse_bar_block(formula, "sp.iv", IV_BAR_HINT)
     parsed = parse_formula(formula)
     return (
         parsed["dependent"],
@@ -793,7 +871,29 @@ def _rank_test_cov_spec(model: Any, result: Any) -> Any:
     robust = str(info.get("robust", "nonrobust")).lower()
     if robust in ("nonrobust", "none", "false"):
         return "nonrobust", None
+    if robust == "hac" and info.get("hac_lags") is not None:
+        return "hac", None
     return "robust", None
+
+
+def _mark_exact_first_stage(model: Any, result: Any) -> None:
+    """Report the rank and effective F as ``inf`` after an exact first stage.
+
+    ``regression/iv._first_stage_diagnostics`` flags a first stage whose
+    residual sum of squares is rounding (and warns); it reports that F as
+    ``inf``. The KP rk Wald F and the effective F of the same single
+    endogenous regressor are then ratios of rounding as well (1e33 on a
+    dummy instrument), so they are reported as ``inf`` too.
+    """
+    names = list(getattr(model, "_endog_names", None) or [])
+    if len(names) != 1:
+        return
+    fs = result.diagnostics.get(f"First-stage F ({names[0]})")
+    if fs is None or not np.isposinf(fs):
+        return
+    for key in ("KP rk Wald F", "Olea-Pflueger effective F"):
+        if key in result.diagnostics:
+            result.diagnostics[key] = float("inf")
 
 
 def _attach_augmented_diagnostics(model: Any, result: Any) -> None:
@@ -807,6 +907,12 @@ def _attach_augmented_diagnostics(model: Any, result: Any) -> None:
         D = model.X_endog
         Z = model.Z
         W = model.X_exog
+        # Analytic weights: the design the coefficients were estimated on,
+        # every column (the constant too) times sqrt(w). Until 1.51.1 the
+        # statistics below ignored the weights.
+        sw = getattr(model, "_sqrt_weights", None)
+        if sw is not None:
+            D, Z, W = (np.asarray(a, dtype=float) * sw[:, None] for a in (D, Z, W))
 
         # Match the rank test's covariance to the estimator's own vcov --
         # ivreg2 reports the cluster-robust rk statistics when the fit is
@@ -829,19 +935,39 @@ def _attach_augmented_diagnostics(model: Any, result: Any) -> None:
         # Under absorb= the FE block spans the constant and X_exog carries
         # no intercept, so the old unconditional ``W[:, 1:]`` silently
         # dropped a genuine control from the reduced form.
-        has_const = W.shape[1] >= 1 and np.allclose(W[:, 0], 1.0)
+        # With weights that column is sqrt(w) and stays among the controls.
+        has_const = sw is None and W.shape[1] >= 1 and np.allclose(W[:, 0], 1.0)
         exog_rf = W[:, 1:] if has_const else W
         if exog_rf.shape[1] == 0:
             exog_rf = None
+        # On a large design partial the exogenous regressors out once, for
+        # the rank statistics and the effective F alike; their count is then
+        # charged to the degrees of freedom by hand.
+        n_partialled = 0
+        if W.shape[1] and D.shape[0] * (W.shape[1] + Z.shape[1]) ** 2 >= _LARGE:
+            n_partialled = W.shape[1]
+            D_rf, Z_rf = _residualize(D, W), _residualize(Z, W)
+            exog_rf, add_const = None, False
+        else:
+            D_rf, Z_rf, add_const = D, Z, has_const
         kp = kleibergen_paap_rk(
-            endog=D,
-            instruments=Z,
+            endog=D_rf,
+            instruments=Z_rf,
             exog=exog_rf,
-            add_const=has_const,
+            add_const=add_const,
             cov_type=cov_type,
             cluster=cluster_values,
-            n_absorbed=int((result.model_info or {}).get("fe_dof_charged", 0) or 0),
+            n_absorbed=n_partialled
+            + int((result.model_info or {}).get("fe_dof_charged", 0) or 0),
+            # robust='hac': the rk statistics take the fit's kernel and
+            # lags, as ivreg2 ..., robust bw() prints them
+            hac_lags=(result.model_info or {}).get("hac_lags"),
+            hac_kernel=(result.model_info or {}).get("hac_kernel") or "bartlett",
         )
+        if cov_type == "hac":
+            # the SW conditional F below has no HAC form: it stays
+            # heteroskedasticity-robust and is labelled so
+            cov_type = "robust"
         result.diagnostics["KP rk cov type"] = kp.cov_type
         result.diagnostics["KP rk LM"] = kp.rk_lm
         result.diagnostics["KP rk LM p-value"] = kp.rk_lm_pvalue
@@ -870,8 +996,8 @@ def _attach_augmented_diagnostics(model: Any, result: Any) -> None:
                 f"endog{j}" for j in range(D.shape[1])
             ]
             sw = sw_first_stage(
-                _partial(np.asarray(D, dtype=float), W),
-                _partial(np.asarray(Z, dtype=float), W),
+                D_rf if n_partialled else _partial(np.asarray(D, dtype=float), W),
+                Z_rf if n_partialled else _partial(np.asarray(Z, dtype=float), W),
                 names,
                 groups=(
                     cluster_values[:, 0]
@@ -893,7 +1019,23 @@ def _attach_augmented_diagnostics(model: Any, result: Any) -> None:
             absorb_ctx is not None or getattr(model, "data", None) is not None
         ):
             try:
-                if absorb_ctx is not None:
+                if sw is not None or (n_partialled and absorb_ctx is None):
+                    from ..diagnostics.weak_iv import _effective_f
+
+                    ep = _effective_f(
+                        D_rf[:, 0],
+                        Z_rf,
+                        W[:, :0] if n_partialled else W,
+                        (
+                            pd.DataFrame(cluster_values)
+                            if cluster_values is not None
+                            else None
+                        ),
+                        _of_vcov,
+                        n_partialled
+                        + int((result.model_info or {}).get("fe_dof_charged", 0) or 0),
+                    )
+                elif absorb_ctx is not None:
                     # Absorbed fits: re-run on the source frame so the
                     # effective F describes the same residualised design,
                     # with the same FE absorption and clustering.
@@ -927,6 +1069,8 @@ def _attach_augmented_diagnostics(model: Any, result: Any) -> None:
                     result.diagnostics["Olea-Pflueger effective F"] = float(stat)
             except Exception as e:
                 result.diagnostics["OP effective F error"] = str(e)
+        if D.shape[1] == 1:
+            _mark_exact_first_stage(model, result)
     except Exception as e:  # never crash the estimator, but say so
         result.diagnostics["augmented_diagnostics_error"] = str(e)
         import warnings
@@ -1062,6 +1206,14 @@ __all__ = [
     "iv_diag",
     "iv_compare",
     "IVDiagResult",
+    "c_statistic",
+    "CStatisticResult",
+    "iv_redundancy",
+    "IVRedundancyResult",
+    "pagan_hall",
+    "PaganHallResult",
+    "cumby_huizinga",
+    "CumbyHuizingaResult",
     # re-exports
     "bartik",
     "shift_share_se",

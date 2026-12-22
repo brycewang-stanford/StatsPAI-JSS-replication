@@ -1,65 +1,70 @@
 \section{Discussion}\label{sec:discussion}
 
-The article's claim is about what a validation label in a broad statistical
-package can be made to mean. A label can be attached to the implementation that
-ran, to the entry point that was tested, to the configuration and the output
-that were compared, and to the checks that apply to the fit, and each attachment
-can be verified. We have applied this to one package only. Nothing in the design
-is specific to it, but whether it carries over at a reasonable cost elsewhere is
-untested.
+The examples show what a validation label can tell an analyst reading
+a regression table. In the LIML example, the coefficient
+has a reference comparison even when the requested HC3 standard error does
+not. In the DML example, agreement for one learner coexists with poor
+interval coverage for another. These distinctions become visible when the
+software records the implementation, entry point, options, outputs, and
+applicable diagnostics separately. We have tested this approach in one package.
+The cost of adopting it elsewhere remains unknown.
 
-The main limitations follow. First, the reach of the checks is partial. The
-call trace covers the parity modules, the configuration query covers 40 entry points, and neither sees the data. For the rest of the registry the evidence
-notes name an artifact, not its configuration or the outputs it compared.
-\RegistryAutoUnbacked{} stable auto-registered symbols are API-stable but not
-parity-backed (\RegistryAutoUnbackedClasslike{} class-like,
-\RegistryAutoUnbackedFunctionlike{} function-like), and the other
-\RegistryOtherApiEvidence{} symbols labelled \code{api\_stable} carry API,
-convention, or supplemental evidence only. \ScopedLimitationCount{} certified or
-validated functions list scoped limitations in their registry entries. Second,
-one parity row remains a disclosed disagreement, classical SCM on the calibrated
-Basque replica, where reference implementations choose different local optima
-(Section~\ref{sec:scm-identification}). The forest is an equivalence claim, not
-parity, and the \ParityThirdPartyModuleCount{} rows served by third-party
-\proglang{Python} libraries validate wrappers, not native algorithms. Third, the
-\pkg{fect} and \pkg{interflex} comparison holds at user-specified tuning values
-(Section~\ref{sec:ex-fect}). Fourth, \proglang{Stata} reproduction requires a
-separate licence, and \NoStataModuleCount{} modules carry no \proglang{Stata}
-reference. Fifth, Bayesian, causal-discovery, graph-identification, and
-behavioural-agent evaluations require different loss functions and are outside
-this article. Sixth,
-within DiD, \statspai{} implements the apparatus of the
-\citet{baker2026difference} guide but not the efficient combination of comparison
-groups and baseline periods \citep{chen2025efficient} or selection-based
-pre-trend diagnostics \citep{ghanem2026selection}. A user who needs these, or who
-works within one family and wants every option, should use the reference.
+The most detailed evidence covers a small part of the registry. Call traces
+cover the parity modules, and configuration queries cover 40 entry points.
+Neither establishes agreement on new observations. Elsewhere the registry
+points users to an evidence file without specifying the tested options and
+outputs. Of the entries labelled \code{api\_stable}, \RegistryAutoUnbacked{}
+are automatically registered without parity evidence
+(\RegistryAutoUnbackedClasslike{} class-like and
+\RegistryAutoUnbackedFunctionlike{} function-like). The other
+\RegistryOtherApiEvidence{} have only interface, convention, or supplemental
+checks. A further \ScopedLimitationCount{} certified or validated functions list scoped
+limitations in their registry entries.
 
-The unification itself has costs. A unified API
-necessarily lags its upstream references. When \pkg{did} or
-\pkg{fixest} ships a new option, \statspai{} users wait for the ported,
-parity-tested version. A user who strays
-from the validated core onto a long-tail helper is relying on
-software-engineering guarantees, not on statistical validation, and must ask
-for the label to learn that.
+The comparisons also differ in what they
+establish. On the simulated Basque panel, classical SCM references reach
+different local optima (Section~\ref{sec:scm-identification}). The forest
+experiment establishes equivalence within a specified margin. The
+\ParityThirdPartyModuleCount{} modules that use third-party
+\proglang{Python} libraries test wrapper conventions. Comparisons with
+\pkg{fect} and \pkg{interflex} hold at fixed tuning values
+(Section~\ref{sec:ex-fect}). Rerunning \proglang{Stata} requires a licence,
+and \NoStataModuleCount{} modules lack a \proglang{Stata} reference.
 
-Next, we aim to bound the remaining classical-SCM disagreement and to extend
-\(B=1{,}000\) coverage beyond the headline rows and beyond one design per
-estimator, the DML default first (Section~\ref{sec:track-b}). We also plan scored behavioural benchmarks
-of the agent interface.
 
-A final limitation is institutional. A large surface is maintained by a small
-team with one principal author, and the correction history above shows the
-result. The package is MIT-licensed, and the parity harness is scripted and
-environment-pinned, so a third party with the reference runtimes can re-execute
-it. Those facts make the work inspectable. They do not reduce the dependence on
-its maintainers.
+Bayesian methods, causal discovery, graphical identification, and agent
+behaviour require separate evaluation criteria. Even within DiD, the
+workflow follows \citet{baker2026difference} but omits efficient
+combinations of comparison groups and baseline periods
+\citep{chen2025efficient} and selection-based pre-trend diagnostics
+\citep{ghanem2026selection}.
+
+The unification itself has costs. Analysts who need those procedures
+or the newest options in \pkg{did} or
+\pkg{fixest} should consult the specialized packages. Implementing and
+testing new options takes time. For less frequently used functions, the only
+assurance may concern interface stability. Users must request the evidence
+label to determine which checks apply.
+
+Our priorities are to bound the remaining SCM discrepancy and extend the
+\(B=1{,}000\) coverage experiments to more specifications and multiple
+designs per estimator, beginning with the DML default
+(Section~\ref{sec:track-b}). We also plan to evaluate agent behaviour on
+scored tasks.
+
+A small team with one principal author maintains the package. The correction
+history illustrates the risks of maintaining so many methods. The MIT
+licence, scripts, and pinned environments allow independent researchers with
+access to the reference software to repeat the comparisons. Continued
+maintenance still depends heavily on the authors.
 
 \section*{Author contributions}
 
 B.\,W.\ designed and implemented \statspai{}, the validation harnesses
 and registry API, and drafted the manuscript. S.\,R.\ supervised the
 applied-econometrics programme, advised on scope and validation priorities,
-and reviewed the manuscript. Both authors approved the final version.
+and reviewed the manuscript.
+% Restore the final approval statement after both authors review this revision.
 
 \section*{Acknowledgements}
 
@@ -79,9 +84,10 @@ manuscript preparation.
 
 \section*{AI usage disclosure}
 
-Portions of code documentation and manuscript text were prepared with
-large-language-model assistance. The authors selected the claims,
-reviewed the text, and remain responsible for all statistical decisions.
-Numerical claims are tied to tests, replication scripts, stored results,
-and cited references. Bibliographic entries were checked by hand against
+The authors used generative AI tools, including Claude Code and OpenAI
+ChatGPT/Codex, extensively: to write and refactor code, tests, and
+documentation, and to draft and revise the manuscript. The authors selected
+the claims and remain responsible for the code, the text, and all statistical
+decisions. Tests, replication scripts, stored results, and cited references
+support the numerical claims. Bibliographic entries were checked against
 Crossref and other registries.

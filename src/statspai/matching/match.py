@@ -32,10 +32,22 @@ Cunningham, S. (2021). *Causal Inference: The Mixtape*. Yale University Press.
     [@rosenbaum1983central]
 """
 
+import contextvars
 import math
 import operator
 import warnings
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 import numpy as np
 import pandas as pd
@@ -60,9 +72,12 @@ from ._matched_frame import (
     build_stratum_matched_frame,
     common_support_mask,
     matched_columns,
+    neighbor_columns_in,
     psmatch2_se,
 )
+from ._neighbor_order import match_distances
 from ._stata_lpoly import psmatch2_llr_smoothed_outcome
+from ._subclass import COL_SUBCLASS, matched_set_ids
 
 # ======================================================================
 # Legacy method aliases → (distance, method) pairs
@@ -74,6 +89,16 @@ _LEGACY_MAP = {
 }
 
 _VALID_DISTANCES = ("propensity", "mahalanobis", "euclidean", "exact")
+
+#: A common-support rule that replaces ``common_support`` for the score-based
+#: nearest / kernel / radius / llr paths: ``rule(pscore, treated) -> bool
+#: mask`` (False = off support; only treated units may be set off). Set by
+#: ``sp.psmatch2(trim=...)`` around its ``sp.match`` call, so the rule is
+#: re-applied to the re-estimated score of every bootstrap replication.
+_SupportRule = Callable[[np.ndarray, np.ndarray], np.ndarray]
+_SUPPORT_RULE: "contextvars.ContextVar[Optional[_SupportRule]]" = (
+    contextvars.ContextVar("statspai_match_support_rule", default=None)
+)
 _VALID_METHODS = ("nearest", "stratify", "cem", "kernel", "radius", "llr")
 
 #: Local linear regression matching needs the kernel-weighted gaps
@@ -272,6 +297,7 @@ def match(
     sampling_weights: Optional[str] = None,
     k2k: bool = False,
     design: Any = None,
+    ratio_order: str = "unit",
 ) -> CausalResult:
     """
     Estimate treatment effect using matching.
@@ -326,7 +352,7 @@ def match(
         ``psmatch2 , radius caliper()`` at the width ``caliper * sd``).
     replace : bool, default True
         Match with replacement (nearest-neighbor only).
-    ties : {'all', 'first'}, default 'all'
+    ties : {'all', 'first', 'matchit'}, default 'all'
         What to do, under matching with replacement, when more units are
         exactly as close as the ``n_matches``-th nearest. ``'all'`` keeps
         every one of them and splits the weight, as Stata ``teffects`` and
@@ -335,7 +361,19 @@ def match(
         rule of Stata ``psmatch2`` without its ``ties`` option; a warning
         then says how many units were affected. With continuous covariates
         there are no exact ties and the two agree. Before 1.39 the default
-        was ``'first'``.
+        was ``'first'``. Without replacement both take the first free
+        control in data order; that is also the rule of ``arm::matching``
+        (with ``m_order='data'``) and of ``MatchIt`` on a distance matrix.
+        ``'matchit'`` picks the control that R ``MatchIt::matchit(method =
+        "nearest")`` picks on a propensity score, with or without
+        replacement. MatchIt lists all units by score, equal scores in data
+        order, and compares the closest control on either side of the
+        treated unit: at equal distance the one fewer places away in the list
+        wins, then the left one. It is not the first or the last control of
+        a tie. Use it to reproduce a MatchIt sample (with
+        ``m_order='largest'``, its default order, and ``ratio_order='rounds'``
+        for several matches); it needs ``estimand='ATT'`` and the score as
+        the distance.
     tie_tolerance : float, default 0
         With ``ties='all'``, how far apart two scaled squared distances may
         be and still count as tied.
@@ -651,10 +689,37 @@ def match(
         MatchIt's given the same cells
         (``tests/reference_parity/test_cem_k2k_parity.py``). Balance on
         the coarsened distribution is measured by :func:`sp.l1_imbalance`.
+    ratio_order : {'unit', 'rounds'}, default 'unit'
+        Nearest-neighbour matching without replacement with
+        ``n_matches=k > 1`` only: how the ``k`` controls are handed out.
+        ``'unit'`` visits the treated units once, in the ``m_order``
+        order, and each takes its ``k`` nearest unused controls at its
+        turn. ``'rounds'`` is R ``MatchIt``'s ``ratio = k``: ``k`` passes
+        over the treated units in the ``m_order`` order, each taking one
+        control per pass, so a unit's second control is chosen only after
+        every unit has had its first; a treated unit left unmatched in the
+        first pass is dropped, one that finds no control in a later pass
+        keeps the ones it has. The two agree for ``k = 1``. They differ
+        when controls are contested, most of all when there are fewer than
+        ``k`` per treated unit. Not available with the dynamic orders
+        ``m_order='closest'`` / ``'farthest'``. Equal distances are broken
+        by data order in both; MatchIt's tie order is an artefact of its
+        sorted scan, so the matched sets equal MatchIt's only when the
+        distances have no ties.
+
+        .. versionadded:: 1.48.0
 
     Returns
     -------
     CausalResult
+
+    Notes
+    -----
+    The default estimand is the ATT. Stata ``teffects psmatch`` defaults
+    to the ATE: pass ``estimand='ATE'`` for the same point estimate, and
+    see the standard-error options above for the variance that charges
+    for the estimated score, which is the one ``teffects psmatch``
+    reports.
 
     Examples
     --------
@@ -759,6 +824,9 @@ def match(
         n_bins=n_bins,
         alpha=alpha,
     )
+    if ratio_order != "unit":
+        # only when set, so the provenance record of a default call is as before
+        spec["ratio_order"] = ratio_order
     if k2k:
         if str(method).lower() != "cem":
             raise MethodIncompatibility(
@@ -1146,6 +1214,7 @@ class MatchEstimator:
         n_strata: int = 5,
         n_bins: Optional[Union[int, Sequence[int], Mapping[str, Any]]] = None,
         alpha: float = 0.05,
+        ratio_order: str = "unit",
     ):
         context = "match"
         if not isinstance(data, pd.DataFrame):
@@ -1191,8 +1260,10 @@ class MatchEstimator:
             )
         self.replace = bool(replace)
         self.ties = str(ties).lower()
-        if self.ties not in ("first", "all"):
-            raise ValueError(f"match: ties must be 'first' or 'all', got {ties!r}")
+        if self.ties not in ("first", "all", "matchit"):
+            raise MethodIncompatibility(
+                f"match: ties must be 'first', 'all' or 'matchit', got {ties!r}"
+            )
         self.tie_tolerance = float(tie_tolerance)
         if self.tie_tolerance < 0:
             raise ValueError("match: tie_tolerance must be >= 0")
@@ -1209,6 +1280,32 @@ class MatchEstimator:
         if self.m_order not in _VALID_M_ORDER:
             raise ValueError(
                 f"match: m_order must be one of {_VALID_M_ORDER}, got " f"{m_order!r}"
+            )
+        self.ratio_order = str(ratio_order).lower()
+        if self.ratio_order not in ("unit", "rounds"):
+            raise MethodIncompatibility(
+                f"{context}: ratio_order must be 'unit' or 'rounds', got "
+                f"{ratio_order!r}",
+                diagnostics={"ratio_order": ratio_order},
+            )
+        if self.ratio_order == "rounds" and self.replace:
+            raise MethodIncompatibility(
+                f"{context}: ratio_order='rounds' applies to matching without "
+                "replacement; with replacement every treated unit takes its "
+                "nearest controls independently of the others.",
+                recovery_hint="Pass replace=False, or drop ratio_order=.",
+            )
+        if self.ratio_order == "rounds" and self.m_order in ("closest", "farthest"):
+            raise MethodIncompatibility(
+                f"{context}: ratio_order='rounds' needs a static m_order; "
+                f"m_order={self.m_order!r} re-orders the treated units after "
+                "every match.",
+                recovery_hint=(
+                    "Use m_order='largest' (MatchIt's default for a "
+                    "propensity score), 'smallest', 'data' or "
+                    "'smallest_min_dist'."
+                ),
+                diagnostics={"m_order": self.m_order},
             )
         self.mahalanobis_cov = str(mahalanobis_cov).lower()
         if self.mahalanobis_cov not in ("pooled", "total"):
@@ -1280,6 +1377,9 @@ class MatchEstimator:
         self._treat_fit: Optional[np.ndarray] = None
         # Why the standard error is undefined, when it is.
         self._se_undefined: Optional[str] = None
+        # psmatch2 llr-compat: treated units whose match has no smoothed
+        # outcome (they leave the counterfactual mean only).
+        self._llr_undefined_counterfactuals = 0
 
         # Resolve legacy method names
         method_lower = str(method).lower()
@@ -1299,6 +1399,7 @@ class MatchEstimator:
                 self.distance = None  # CEM doesn't use distance
 
         self._validate()
+        self._validate_matchit_ties()
 
     def _validate(self) -> None:
         if self.strata_col is not None and self.method != "stratify":
@@ -1556,6 +1657,31 @@ class MatchEstimator:
                 "match: se_method='psmatch2' is only defined for estimand='ATT'"
             )
 
+    def _validate_matchit_ties(self) -> None:
+        """``ties='matchit'`` is a rule for a scalar score, one way round."""
+        if self.ties != "matchit":
+            return
+        problems = []
+        if self.method != "nearest" or self.distance != "propensity":
+            problems.append("a distance other than the propensity score")
+        if self.estimand != "ATT":
+            problems.append("estimand='ATE'")
+        if self._has_pair_options:
+            problems.append("exact= / covariate_calipers= / mahvars=")
+        if not self.replace and self.m_order in ("closest", "farthest"):
+            problems.append(f"m_order={self.m_order!r}")
+        if not self.replace and self.n_matches > 1 and self.ratio_order != "rounds":
+            problems.append("ratio_order='unit' with several matches")
+        if problems:
+            raise MethodIncompatibility(
+                "match: ties='matchit' reproduces nearest-neighbour matching on "
+                f"a propensity score in R MatchIt; not with {', '.join(problems)}.",
+                recovery_hint="Use ties='all' (with replacement) or ties='first', "
+                "or pass ratio_order='rounds' and m_order='largest', MatchIt's "
+                "defaults.",
+                diagnostics={"problems": problems},
+            )
+
     @property
     def _has_pair_options(self) -> bool:
         return bool(self.exact_vars or self.covariate_calipers or self.mahvars)
@@ -1724,13 +1850,27 @@ class MatchEstimator:
             "bias_correction": self.bias_correction,
             "ps_poly": self.ps_poly,
             "ps_model": self.ps_model,
-            "pscore_source": "estimated" if self.pscore_col is None else "given",
+            "pscore_source": (
+                "given"
+                if self.pscore_col is not None
+                else (
+                    "none"
+                    if self.method == "stratify"
+                    and not self.covariates
+                    and self.strata_col is not None
+                    else "estimated"
+                )
+            ),
             "common_support": self.common_support,
             "balance": balance,
             **extra_info,
         }
         if self.caliper_ignored:
             model_info["caliper_ignored"] = True
+        if self._llr_undefined_counterfactuals:
+            model_info["n_treated_undefined_counterfactual"] = (
+                self._llr_undefined_counterfactuals
+            )
         if self._has_pair_options:
             model_info["exact"] = list(self.exact_vars)
             model_info["covariate_calipers"] = dict(self.covariate_calipers)
@@ -1761,11 +1901,19 @@ class MatchEstimator:
                 support=a["support"],
                 outcome=a.get("outcome_frame", a["outcome"]),
                 neighbors=emit_neighbors,
+                distances=a.get("distances"),
             )
+            with_subclass = emit_neighbors and not self.replace
+            if with_subclass:
+                frame[COL_SUBCLASS] = matched_set_ids(
+                    len(frame), a["idx_t"], a["idx_c"], a["matches"]
+                )
             matched_data = attach_matched_frame(self.data, frame)
             model_info["matched_columns"] = matched_columns(
-                self.n_matches, with_outcome=True, neighbors=emit_neighbors
-            )
+                neighbor_columns_in(frame) if emit_neighbors else self.n_matches,
+                with_outcome=True,
+                neighbors=emit_neighbors,
+            ) + ([COL_SUBCLASS] if with_subclass else [])
             model_info["matched_frame_estimand"] = "ATT"
             model_info["matched_frame_weight_kind"] = "att_frequency"
             # n_on_support = all on-support obs; n_treated_on_support = the
@@ -1927,10 +2075,12 @@ class MatchEstimator:
                 n_matches=self.n_matches,
                 support=a["support"],
                 outcome=a["outcome"],
+                distances_tc=a.get("distances"),
+                distances_ct=getattr(self, "_ate_reverse_distances", None),
             )
             matched_data = attach_matched_frame(self.data, frame)
             model_info["matched_columns"] = matched_columns(
-                self.n_matches, with_outcome=True, neighbors=True
+                neighbor_columns_in(frame), with_outcome=True, neighbors=True
             )
             model_info["matched_frame_estimand"] = "ATE"
             model_info["matched_frame_weight_kind"] = "ate_signed"
@@ -2055,6 +2205,20 @@ class MatchEstimator:
             model_info["matched_columns"] = matched_columns(
                 self.n_matches, with_outcome=True, stratum=True
             )
+            if self.method == "cem":
+                # Stata / R ``cem``'s weights: treated 1, a control in cell
+                # s ``(m_C / m_T) * (m_T^s / m_C^s)``, unmatched 0, so the
+                # control weights sum to the number of matched controls
+                # (``_weight`` sums to the number of matched treated).
+                att_w = matched_data["_weight"].fillna(0.0).to_numpy(dtype=float)
+                is_t = matched_data["_treated"].to_numpy() == 1
+                on = att_w > 0
+                m_t, m_c = int(np.sum(on & is_t)), int(np.sum(on & ~is_t))
+                cem_w = np.where(is_t, att_w, att_w * (m_c / m_t if m_t else 0.0))
+                matched_data["cem_weights"] = cem_w
+                model_info["matched_columns"] = list(model_info["matched_columns"]) + [
+                    "cem_weights"
+                ]
             model_info["matched_frame_estimand"] = self.estimand
             model_info["matched_frame_weight_kind"] = "att_frequency"
             model_info["n_on_support"] = int(np.sum(s["keep"]))
@@ -2186,6 +2350,54 @@ class MatchEstimator:
     # Nearest-neighbor matching (propensity / mahalanobis / euclidean)
     # ==================================================================
 
+    def _support_mask(self, pscore: np.ndarray, T: np.ndarray) -> np.ndarray:
+        """Common-support flag: the ``common_support`` rule, or the rule set
+        through :data:`_SUPPORT_RULE` (psmatch2's ``trim()``)."""
+        rule = _SUPPORT_RULE.get()
+        if rule is None:
+            return common_support_mask(pscore, T, rule=self.common_support)
+        return np.asarray(rule(pscore, T), dtype=bool)
+
+    def _psmatch2_llr_att(
+        self,
+        Y: np.ndarray,
+        Y_eff: np.ndarray,
+        idx_target: np.ndarray,
+        idx_pool: np.ndarray,
+        matches: List[np.ndarray],
+        weights: List[np.ndarray],
+    ) -> float:
+        """psmatch2's ATT when some smoothed control outcomes are undefined.
+
+        ``psmatch2`` (``_mktab``) takes the ATT as ``mean(y)`` over the
+        matched treated minus ``mean(_y)`` over the matched treated whose
+        ``_y`` is defined: Stata's ``summarize`` skips the missing ``_y`` of
+        a unit matched to a control whose ``lpoly`` value is missing, while
+        that unit's own outcome stays in the first mean. Reproduced as is
+        (``llr_stata_compat`` exists to reproduce psmatch2's number).
+        """
+        has = np.flatnonzero([len(m) > 0 for m in matches])
+        if has.size == 0:
+            raise DataInsufficient(
+                "match: no treated unit found a match, so there is nothing "
+                "to average.",
+                recovery_hint="Widen or drop the caliper.",
+            )
+        own = Y[idx_target[has]]
+        cf = np.array(
+            [np.average(Y_eff[idx_pool[matches[i]]], weights=weights[i]) for i in has]
+        )
+        defined = np.isfinite(cf)
+        if not defined.any():
+            raise DataInsufficient(
+                "match(llr_stata_compat=True): every matched control has an "
+                "undefined smoothed outcome, so the ATT is undefined.",
+                recovery_hint="Increase bwidth.",
+                diagnostics={"bwidth": float(self.bwidth)},
+            )
+        self._llr_undefined_counterfactuals = int((~defined).sum())
+        return float(np.mean(own) - np.mean(cf[defined]))
+
     def _fit_nearest(
         self,
         Y: np.ndarray,
@@ -2209,7 +2421,7 @@ class MatchEstimator:
         # Common-support flag over the full estimation sample.  With
         # common_support='none' every unit is on support and the matching
         # below is byte-identical to the historical implementation.
-        support = common_support_mask(pscore, T, rule=self.common_support)
+        support = self._support_mask(pscore, T)
 
         # psmatch2 llr-compat: Stata replaces the *control* outcome with an
         # lpoly(deg 1) fit on the on-support controls, then matches on the
@@ -2228,9 +2440,12 @@ class MatchEstimator:
                 bad = int(np.sum(~np.isfinite(Y_eff[T == 0])))
                 warnings.warn(
                     f"sp.match(llr_stata_compat=True): the lpoly smoother "
-                    f"left {bad} control outcome(s) undefined (no donor "
-                    f"inside the bandwidth). Those controls cannot serve as "
-                    f"matches. Increase bwidth.",
+                    f"left {bad} control outcome(s) undefined (no other "
+                    f"control inside the bandwidth). As in psmatch2 they "
+                    f"are still matched; a treated unit matched to one has "
+                    f"no counterfactual and leaves the mean of the matched "
+                    f"outcomes but stays in the mean of the treated "
+                    f"outcomes. Increase bwidth to avoid this.",
                     UserWarning,
                     stacklevel=3,
                 )
@@ -2238,7 +2453,7 @@ class MatchEstimator:
         # Targets actually fed to the matcher.  Under 'minmax' we drop the
         # off-support treated *before* matching so the ATT is taken over the
         # on-support treated (Stata psmatch2 `common`).
-        if self.common_support == "minmax":
+        if self.common_support == "minmax" or _SUPPORT_RULE.get() is not None:
             t_use = idx_t[support[idx_t]]
         else:
             t_use = idx_t
@@ -2271,7 +2486,10 @@ class MatchEstimator:
                 pscore_target=None if pscore is None else pscore[t_use],
                 pscore_pool=None if pscore is None else pscore[idx_c],
             )
-            att = self._compute_effect(Y_eff, t_use, idx_c, X, matches, weights)
+            if self.llr_stata_compat and not np.all(np.isfinite(Y_eff[idx_c])):
+                att = self._psmatch2_llr_att(Y, Y_eff, t_use, idx_c, matches, weights)
+            else:
+                att = self._compute_effect(Y_eff, t_use, idx_c, X, matches, weights)
             se = self._ai_se(Y, X, T, t_use, idx_c, matches, weights)
             assign_matches, assign_weights = matches, weights
         else:
@@ -2312,6 +2530,21 @@ class MatchEstimator:
             # both directions to form the Abadie-Imbens weight 1 + K_M(i).
             self._ate_reverse = (m_ct, w_ct)
 
+        # Distance from each unit to its matches, for the order in which
+        # the matched frame lists them (_n1 is the nearest). Bookkeeping:
+        # the estimate above does not read it.
+        def pair_block(pos_from: np.ndarray, pos_to: np.ndarray) -> np.ndarray:
+            if self.mahvars and self._X_mah is not None:
+                return self._mahvars_block(pos_from, pos_to)
+            return self._distance_block(X, pos_from, pos_to, pscore)
+
+        assign_distances = match_distances(pair_block, t_use, idx_c, assign_matches)
+        self._ate_reverse_distances = (
+            None
+            if self.estimand == "ATT"
+            else match_distances(pair_block, idx_c, idx_t, self._ate_reverse[0])  # type: ignore[index]  # noqa: E501
+        )
+
         balance = self._balance_table(X, T, pscore)
 
         # Record the treated→control assignment so fit() can assemble the
@@ -2319,11 +2552,13 @@ class MatchEstimator:
         # treated index: off-support / unmatched treated get empty matches.
         full_matches = [np.array([], dtype=int)] * len(idx_t)
         full_weights = [np.array([], dtype=float)] * len(idx_t)
+        full_distances = [np.array([], dtype=float)] * len(idx_t)
         pos_in_full = {int(p): k for k, p in enumerate(idx_t)}
         for j, t_pos in enumerate(t_use):
             k = pos_in_full[int(t_pos)]
             full_matches[k] = assign_matches[j]
             full_weights[k] = assign_weights[j]
+            full_distances[k] = assign_distances[j]
 
         self._assignment = {
             "pscore": pscore,
@@ -2332,6 +2567,7 @@ class MatchEstimator:
             "idx_c": idx_c,
             "matches": full_matches,
             "weights": full_weights,
+            "distances": full_distances,
             "support": support,
             "outcome": Y,
             # `_y` is the matched partner's outcome as psmatch2 records it,
@@ -2480,7 +2716,7 @@ class MatchEstimator:
         it; the count does.
         """
         stats = getattr(self, "_tie_stats", None)
-        if not stats or not self.replace:
+        if not stats or not self.replace or self.ties == "matchit":
             return
         n_tied = int(stats["targets"])
         model_info["n_units_with_tied_matches"] = n_tied
@@ -2591,6 +2827,7 @@ class MatchEstimator:
                         ties=self.ties,
                         tie_tolerance=self.tie_tolerance,
                         m_order=self.m_order,
+                        ratio_order=self.ratio_order,
                         mahalanobis_cov=self.mahalanobis_cov,
                         exact=self.exact_vars or None,
                         covariate_calipers=self.covariate_calipers or None,
@@ -2753,7 +2990,7 @@ class MatchEstimator:
         bootstrap one the caller asked for.
         """
         pscore = self._score(X, T)
-        support = common_support_mask(pscore, T, rule=self.common_support)
+        support = self._support_mask(pscore, T)
 
         if self.method == "radius":
             kernel_name = "uniform"
@@ -3119,7 +3356,14 @@ class MatchEstimator:
         compute within-stratum treatment effects, then weight by the
         proportion of treated (ATT) or total (ATE) units per stratum.
         """
-        pscore = self._score(X, T)
+        no_score = (
+            X.shape[1] == 0
+            and self._given_pscore is None
+            and self._given_strata is not None
+        )
+        # Given strata and nothing to fit a score on (Becker and Ichino's
+        # atts with blockid() only): there is no score to report.
+        pscore = np.full(len(T), np.nan) if no_score else self._score(X, T)
 
         if self._given_strata is not None:
             # the strata as given (the blocks of sp.pscore)
@@ -3137,6 +3381,14 @@ class MatchEstimator:
 
         # Collect per-stratum effects, weights, and variance components
         strata_results = []  # list of (tau, weight, var_t, var_c)
+
+        single_strata: List[str] = []
+        given = self._given_strata is not None
+        counted = "" if given else " (numbered from the lowest score)"
+
+        def stratum_name(s: int) -> str:
+            # the caller's own label, or the rank of a score quantile
+            return repr(labels[s]) if given else str(s + 1)
 
         for s in range(n_strata):
             in_s = strata == s
@@ -3162,6 +3414,11 @@ class MatchEstimator:
             vc = np.var(Y[c_in], ddof=1) / n_c_s if n_c_s >= 2 else np.nan
 
             strata_results.append((tau_s, w_s, vt, vc))
+            if n_t_s < 2 or n_c_s < 2:
+                single_strata.append(
+                    f"stratum {stratum_name(s)} ({int(n_t_s)} treated, "
+                    f"{int(n_c_s)} control)"
+                )
 
         if len(strata_results) == 0:
             raise DataInsufficient(
@@ -3184,14 +3441,21 @@ class MatchEstimator:
             n_single = sum(
                 1 for _, _, vt, vc in strata_results if not np.isfinite(vt + vc)
             )
+            named = ", ".join(single_strata[:5]) + (
+                ", ..." if len(single_strata) > 5 else ""
+            )
             self._se_undefined = (
                 f"{n_single} of {len(strata_results)} strata hold a single "
                 "treated or a single control unit, whose outcome variance "
-                "cannot be estimated; use fewer strata or "
-                "se_method='bootstrap'"
+                f"cannot be estimated: {named}{counted}; use fewer strata "
+                "or se_method='bootstrap'"
             )
 
-        balance = self._balance_table(X, T, pscore)
+        balance = self._balance_table(X, T, None if no_score else pscore)
+        if no_score:
+            balance = pd.DataFrame(
+                columns=["variable", "mean_treated", "mean_control", "smd"]
+            )
 
         # Record the cell structure so fit() can build the matched frame.
         # A unit is "kept" iff its stratum contained both arms, i.e. iff it
@@ -3877,6 +4141,10 @@ class MatchEstimator:
             target_order = np.arange(n_target, dtype=float)
         if pool_order is None:
             pool_order = np.arange(dist.shape[1], dtype=float)
+        if self.ties == "matchit" and dist.shape[1] > 0:
+            return self._nn_match_matchit(
+                dist, caliper, target_order, pool_order, pscore_target, pscore_pool
+            )
 
         def _nearest_indices(d: np.ndarray, k: int) -> np.ndarray:
             finite = np.isfinite(d)
@@ -3937,6 +4205,29 @@ class MatchEstimator:
                 weights[i] = np.ones(k, dtype=float) / k
                 used[idx] = True
 
+            if static_order is not None and self.ratio_order == "rounds":
+                # MatchIt's ratio: k passes, one control per treated unit
+                # per pass; a unit unmatched in the first pass is dropped.
+                got: List[List[int]] = [[] for _ in range(n_target)]
+                for r in range(self.n_matches):
+                    for i in static_order:
+                        i = int(i)
+                        if r > 0 and not got[i]:
+                            continue
+                        d = dist[i].copy()
+                        if caliper is not None:
+                            d[d > caliper] = np.inf
+                        d[used] = np.inf
+                        idx = _nearest_indices(d, 1)
+                        if idx.size:
+                            got[i].append(int(idx[0]))
+                            used[idx] = True
+                for i, g in enumerate(got):
+                    matches[i] = np.asarray(g, dtype=int)
+                    weights[i] = np.ones(len(g), dtype=float) / max(len(g), 1)
+                    if not g:
+                        weights[i] = np.array([], dtype=float)
+                return matches, weights
             if static_order is not None:
                 for i in static_order:
                     _assign(int(i))
@@ -3975,6 +4266,34 @@ class MatchEstimator:
         return self._nn_match_replace(
             dist, caliper, pool_order, pscore_target, pscore_pool
         )
+
+    def _nn_match_matchit(
+        self,
+        dist: np.ndarray,
+        caliper: Optional[float],
+        target_order: np.ndarray,
+        pool_order: np.ndarray,
+        pscore_target: Optional[np.ndarray],
+        pscore_pool: Optional[np.ndarray],
+    ) -> Tuple[List[np.ndarray], List[np.ndarray]]:
+        """Matches with R ``MatchIt``'s choice among equally close controls."""
+        from ._matchit_ties import matchit_neighbors
+
+        found = matchit_neighbors(
+            np.asarray(pscore_target, dtype=float),
+            np.asarray(pscore_pool, dtype=float),
+            target_order,
+            pool_order,
+            int(self.n_matches),
+            (
+                np.arange(dist.shape[0])
+                if self.replace
+                else self._target_processing_order(dist, target_order, pscore_target)
+            ),
+            self.replace,
+            caliper,
+        )
+        return found, [np.full(len(m), 1.0 / max(len(m), 1)) for m in found]
 
     def _nn_match_noreplace_score(
         self,
@@ -4048,7 +4367,10 @@ class MatchEstimator:
 
         matches: List[np.ndarray] = [np.array([], dtype=int) for _ in range(n_target)]
         weights: List[np.ndarray] = [np.array([], dtype=float) for _ in range(n_target)]
-        for i in proc.tolist():
+
+        def _take(i: int, kk: int) -> List[int]:
+            """The ``kk`` nearest unused pool columns of target ``i``,
+            marked used."""
             p = tgt[i]
             cand: List[Tuple[float, float, int, int]] = []
             for step in (1, -1):
@@ -4061,22 +4383,44 @@ class MatchEstimator:
                     d = sqrt(gap * gap)
                     if cal is not None and d > cal:
                         break
-                    if taken >= k_max and d > d_last:
+                    if taken >= kk and d > d_last:
                         break
                     cand.append((d, rank[j], col[j], j))
                     taken += 1
-                    if taken <= k_max:
+                    if taken <= kk:
                         d_last = d
                     j = _next(j + 1) if step == 1 else _prev(j - 1)
             if not cand:
-                continue
+                return []
             cand.sort()
-            chosen = cand[:k_max]
+            chosen = cand[:kk]
             for _, _, _, j in chosen:
                 nxt[j] = j + 1
                 prv[j + 1] = j
-            matches[i] = np.array([c[2] for c in chosen], dtype=int)
-            weights[i] = np.ones(len(chosen), dtype=float) / len(chosen)
+            return [c[2] for c in chosen]
+
+        if self.ratio_order == "rounds":
+            # MatchIt's ratio: k passes, one control per treated unit per
+            # pass; a unit unmatched in the first pass is dropped.
+            got: List[List[int]] = [[] for _ in range(n_target)]
+            order_list = proc.tolist()
+            for r in range(k_max):
+                for i in order_list:
+                    if r > 0 and not got[i]:
+                        continue
+                    got[i].extend(_take(i, 1))
+            for i, g in enumerate(got):
+                if g:
+                    matches[i] = np.array(g, dtype=int)
+                    weights[i] = np.ones(len(g), dtype=float) / len(g)
+            return matches, weights
+
+        for i in proc.tolist():
+            chosen_cols = _take(i, k_max)
+            if not chosen_cols:
+                continue
+            matches[i] = np.array(chosen_cols, dtype=int)
+            weights[i] = np.ones(len(chosen_cols), dtype=float) / len(chosen_cols)
         return matches, weights
 
     def _nn_match_row(

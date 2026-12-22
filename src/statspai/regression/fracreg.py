@@ -29,8 +29,10 @@ from scipy.optimize import minimize
 
 from .._aliases import accepts_aliases
 from ..core._call_record import records_call
+from ..core._term_names import INTERCEPT, RENAMED_IN_SYSTEMS, attach_term_aliases
 from ..core._vcov_spec import markout_clusters
 from ..core.results import EconometricResults
+from ..exceptions import MethodIncompatibility
 from ._optim_helpers import robust_convergence
 
 
@@ -47,6 +49,7 @@ def fracreg(
     maxiter: int = 100,
     tol: float = 1e-8,
     alpha: float = 0.05,
+    formula: Optional[str] = None,
 ) -> EconometricResults:
     """
     Fractional response model (Papke & Wooldridge 1996).
@@ -72,6 +75,12 @@ def fracreg(
     maxiter : int, default 100
     tol : float, default 1e-8
     alpha : float, default 0.05
+    formula : str, optional
+        Model formula, ``"y ~ x1 + I(x1**2) + C(g)"``, in place of ``y=`` /
+        ``x=``. Factors, interactions and transformations are expanded as
+        in ``sp.glm``, and the formula is stored so that ``sp.margins`` and
+        ``predict(data)`` rebuild the design (a margin of ``x1`` moves
+        ``I(x1**2)`` with it, as Stata's ``c.x1##c.x1``).
 
     Returns
     -------
@@ -97,25 +106,44 @@ def fracreg(
     >>> bool(isinstance(result.summary(), str))
     True
     """
-    if data is None or y is None or x is None:
-        raise ValueError("fracreg requires data, y, and x")
+    extra_model_info: Dict[str, object] = {}
+    extra_data_info: Dict[str, object] = {}
+    if formula is not None:
+        if data is None:
+            raise ValueError("fracreg requires data with formula=")
+        if y is not None or x is not None:
+            raise MethodIncompatibility(
+                "fracreg: pass the model once, as formula= or as y= / x=.",
+                recovery_hint="Drop y= and x=, or drop formula=.",
+            )
+        from ._fracreg_formula import formula_design
 
-    x_names = list(x)
-    from ..core.utils import refuse_label_columns
+        df, y_data, X_data, var_names, y, fdesign = formula_design(
+            formula, data, cluster
+        )
+        extra_model_info.update(fdesign["model_info"])
+        extra_data_info.update(fdesign["data_info"])
+        n = len(df)
+    else:
+        if data is None or y is None or x is None:
+            raise ValueError("fracreg requires data, y, and x (or formula=)")
 
-    refuse_label_columns(data, x_names, function="fracreg")
-    df = data.dropna(subset=[y] + x_names)
-    n = len(df)
+        x_names = list(x)
+        from ..core.utils import refuse_label_columns
 
-    y_data = df[y].values.astype(float)
+        refuse_label_columns(data, x_names, function="fracreg")
+        df = data.dropna(subset=[y] + x_names)
+        n = len(df)
+
+        y_data = df[y].values.astype(float)
+        X_data = np.column_stack([np.ones(n), df[x_names].values.astype(float)])
+        var_names = [INTERCEPT] + x_names
     if np.any((y_data < 0) | (y_data > 1)):
         raise ValueError(
             "fracreg: the outcome must lie in [0, 1]; "
             f"{int(((y_data < 0) | (y_data > 1)).sum())} observation(s) do not."
         )
-    X_data = np.column_stack([np.ones(n), df[x_names].values.astype(float)])
     k = X_data.shape[1]
-    var_names = ["_cons"] + x_names
 
     if link == "logit":
 
@@ -215,29 +243,89 @@ def fracreg(
     params = pd.Series(beta, index=var_names)
     std_errors = pd.Series(se, index=var_names)
 
-    return EconometricResults(
-        params=params,
-        std_errors=std_errors,
-        model_info={
-            "alpha": alpha,
-            "model_type": f"Fractional {link.title()} (Papke-Wooldridge)",
-            "link": link,
-            "quasi_ll": qll,
-        },
-        data_info={
-            "n_obs": n,
-            "dep_var": y,
-            "df_resid": n - k,
-            # z / chi2 inference, as Stata's fracreg.
-            "inference": "z",
-            "var_cov": var_cov,
-        },
-        diagnostics={
-            "quasi_log_likelihood": qll,
-            "aic": -2 * qll + 2 * k,
-            "bic": -2 * qll + np.log(n) * k,
-        },
+    return attach_term_aliases(
+        EconometricResults(
+            params=params,
+            std_errors=std_errors,
+            model_info={
+                "alpha": alpha,
+                "model_type": f"Fractional {link.title()} (Papke-Wooldridge)",
+                "link": link,
+                "quasi_ll": qll,
+                **extra_model_info,
+            },
+            data_info={
+                "n_obs": n,
+                "dep_var": y,
+                "df_resid": n - k,
+                # z / chi2 inference, as Stata's fracreg.
+                "inference": "z",
+                "var_cov": var_cov,
+                **extra_data_info,
+            },
+            diagnostics={
+                "quasi_log_likelihood": qll,
+                "aic": -2 * qll + 2 * k,
+                "bic": -2 * qll + np.log(n) * k,
+            },
+        ),
+        {"_cons": INTERCEPT},
+        "sp.fracreg",
     )
+
+
+# d mu / d eta for the mean links of betareg, as functions of (eta, mu).
+_MEAN_LINK_DERIV: Dict[str, Callable[[np.ndarray, np.ndarray], np.ndarray]] = {
+    "logit": lambda eta, mu: mu * (1.0 - mu),
+    "probit": lambda eta, mu: np.exp(-0.5 * eta**2) / np.sqrt(2.0 * np.pi),
+    "cloglog": lambda eta, mu: (1.0 - mu) * np.exp(eta),
+    "loglog": lambda eta, mu: mu * np.exp(-eta),
+}
+
+
+def _beta_expected_information(
+    theta: np.ndarray,
+    X_mean: np.ndarray,
+    X_prec: np.ndarray,
+    inv_link: Callable[[np.ndarray], np.ndarray],
+    dmu_deta: Callable[[np.ndarray, np.ndarray], np.ndarray],
+) -> np.ndarray:
+    """Fisher information of the beta regression, log precision link.
+
+    Derived from the log-likelihood
+    ``l = lgamma(phi) - lgamma(mu phi) - lgamma((1-mu) phi)
+    + (mu phi - 1) log y + ((1-mu) phi - 1) log(1-y)``: with
+    ``t1 = trigamma(mu phi)``, ``t2 = trigamma((1-mu) phi)``,
+    ``-E[d2l/dmu2] = phi^2 (t1 + t2)``,
+    ``-E[d2l/dmu dphi] = phi (mu t1 - (1-mu) t2)`` and
+    ``-E[d2l/dphi2] = mu^2 t1 + (1-mu)^2 t2 - trigamma(phi)``.
+    The scores have mean zero, so the information in the linear
+    predictors is ``J' I J`` with ``J = diag(dmu/deta, dphi/deta)`` and
+    ``dphi/deta = phi`` under the log link.
+    """
+    from scipy import special
+
+    k_mean = X_mean.shape[1]
+    eta = X_mean @ theta[:k_mean]
+    mu = inv_link(eta)
+    phi = np.exp(X_prec @ theta[k_mean:])
+    t1 = special.polygamma(1, mu * phi)
+    t2 = special.polygamma(1, (1.0 - mu) * phi)
+    i_mm = phi**2 * (t1 + t2)
+    i_mp = phi * (mu * t1 - (1.0 - mu) * t2)
+    i_pp = mu**2 * t1 + (1.0 - mu) ** 2 * t2 - special.polygamma(1, phi)
+    d_mu = dmu_deta(eta, mu)
+    d_phi = phi
+    w_bb = i_mm * d_mu**2
+    w_bg = i_mp * d_mu * d_phi
+    w_gg = i_pp * d_phi**2
+    top = np.hstack(
+        [(X_mean * w_bb[:, None]).T @ X_mean, (X_mean * w_bg[:, None]).T @ X_prec]
+    )
+    bottom = np.hstack(
+        [(X_prec * w_bg[:, None]).T @ X_mean, (X_prec * w_gg[:, None]).T @ X_prec]
+    )
+    return np.vstack([top, bottom])
 
 
 @records_call("betareg")
@@ -254,6 +342,7 @@ def betareg(
     maxiter: int = 200,
     tol: float = 1e-8,
     alpha: float = 0.05,
+    information: str = "observed",
 ) -> EconometricResults:
     """
     Beta regression (Ferrari & Cribari-Neto 2004).
@@ -278,6 +367,12 @@ def betareg(
     maxiter : int, default 200
     tol : float, default 1e-8
     alpha : float, default 0.05
+    information : {'observed', 'expected'}, default 'observed'
+        Information matrix behind the model-based standard errors.
+        ``'observed'`` is the Hessian of the log-likelihood (Stata
+        ``betareg``; R ``betareg(..., hessian = TRUE)``). ``'expected'``
+        is the Fisher information, the default of R ``betareg``. Point
+        estimates are the same. Only with ``robust='nonrobust'``.
 
     Returns
     -------
@@ -318,6 +413,19 @@ def betareg(
         supported=("nonrobust", "robust", "hc0", "hc1", "cluster"),
     )
     robust, cluster = se_req.kind, se_req.cluster
+    if information not in ("observed", "expected"):
+        raise MethodIncompatibility(
+            f"betareg: information={information!r} is not recognised.",
+            recovery_hint="Use information='observed' or 'expected'.",
+            diagnostics={"information": information},
+        )
+    if information == "expected" and robust != "nonrobust":
+        raise MethodIncompatibility(
+            "betareg: information='expected' applies to the model-based "
+            f"standard errors, not to robust={robust!r}.",
+            recovery_hint="Drop information= or use robust='nonrobust'.",
+            diagnostics={"information": information, "robust": robust},
+        )
 
     x_names = list(x)
     z_names = list(z) if z is not None else []
@@ -343,7 +451,7 @@ def betareg(
 
     X_mean = np.column_stack([np.ones(n), df[x_names].values.astype(float)])
     k_mean = X_mean.shape[1]
-    mean_names = ["_cons"] + x_names
+    mean_names = [INTERCEPT] + x_names
 
     if z_names:
         X_prec = np.column_stack([np.ones(n), df[z_names].values.astype(float)])
@@ -413,6 +521,10 @@ def betareg(
     k_total = len(theta_hat)
 
     cluster_vals = df[cluster].values if cluster is not None else None
+    if information == "expected":
+        H = -_beta_expected_information(
+            theta_hat, X_mean, X_prec, g, _MEAN_LINK_DERIV[link]
+        )
     var_cov = ml_vcov(
         inverse_information(H), scores, kind=robust, clusters=cluster_vals
     )
@@ -424,7 +536,7 @@ def betareg(
 
     ll = -neg_log_lik(theta_hat)
 
-    return EconometricResults(
+    fit = EconometricResults(
         params=params,
         std_errors=std_errors,
         model_info={
@@ -438,6 +550,7 @@ def betareg(
             "newton_steps": newton_steps,
             "robust": robust,
             "cluster": cluster,
+            "information": information,
         },
         data_info={
             "n_obs": n,
@@ -452,4 +565,9 @@ def betareg(
             "aic": -2 * ll + 2 * k_total,
             "bic": -2 * ll + np.log(n) * k_total,
         },
+    )
+    # the mean equation's constant was _cons before 1.49; the precision
+    # equation keeps _cons_phi / phi_<z>
+    return attach_term_aliases(
+        fit, {"_cons": INTERCEPT}, "sp.betareg", RENAMED_IN_SYSTEMS
     )

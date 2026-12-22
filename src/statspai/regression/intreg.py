@@ -21,21 +21,23 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
-from scipy import optimize, special, stats
+from scipy import special, stats
 
 from .._aliases import accepts_aliases
 from ..core._call_record import records_call
+from ..core._term_names import INTERCEPT, attach_term_aliases
 from ..core._vcov import ml_vcov
 from ..core.results import CausalResult
 from ..exceptions import ColumnNotFound, DataInsufficient, MethodIncompatibility
-from ._limited_dep_result import LimitedDepResult
+from ._censored_result import CensoredRegResult, fit_factor_levels
 from ._optim_helpers import (
-    complex_step_scores,
+    LocationScaleStandardiser,
     inverse_information,
-    ml_newton_polish,
+    ml_fit,
+    outcome_scale,
     require_two_clusters,
-    robust_convergence,
     se_from_vcov,
+    warn_not_converged,
 )
 
 __all__ = ["intreg"]
@@ -56,6 +58,34 @@ def _log_prob_between(a: Any, b: Any) -> Any:
             -np.exp(special.log_ndtr(-b) - special.log_ndtr(-a))
         )
     return np.where(upper, up_side, lo_side)
+
+
+def _open_infinite_bounds(
+    lo: np.ndarray, hi: np.ndarray, lo_name: str, hi_name: str
+) -> Any:
+    """Read ``-inf`` lower and ``+inf`` upper bounds as open (missing).
+
+    An infinite bound used to enter the likelihood as a finite interval
+    end and made every estimate NaN without a word. ``-inf`` below and
+    ``+inf`` above say "unbounded", which is what a missing bound means
+    (Stata ``intreg`` with ``.``). A lower bound of ``+inf`` or an upper
+    bound of ``-inf`` describes no interval and is refused.
+    """
+    bad_lo = np.isposinf(lo)
+    bad_hi = np.isneginf(hi)
+    if bad_lo.any() or bad_hi.any():
+        raise MethodIncompatibility(
+            f"intreg: {int(bad_lo.sum())} row(s) have {lo_name} = +inf and "
+            f"{int(bad_hi.sum())} row(s) have {hi_name} = -inf; such a bound "
+            "leaves no interval for the outcome.",
+            recovery_hint="Use NaN (or -inf) for an open lower bound and NaN "
+            "(or +inf) for an open upper bound.",
+            diagnostics={
+                "n_lower_posinf": int(bad_lo.sum()),
+                "n_upper_neginf": int(bad_hi.sum()),
+            },
+        )
+    return np.where(np.isneginf(lo), np.nan, lo), np.where(np.isposinf(hi), np.nan, hi)
 
 
 def _rhs_columns(formula: str, data: pd.DataFrame) -> Any:
@@ -90,6 +120,7 @@ def intreg(
     alpha: float = 0.05,
     *,
     formula: Optional[str] = None,
+    het: Optional[List[str]] = None,
 ) -> CausalResult:
     """
     Interval regression: a linear model for an outcome observed as an
@@ -104,7 +135,9 @@ def intreg(
     ----------
     data : pd.DataFrame
     y_lower, y_upper : str
-        Columns with the lower and upper bounds (``NaN`` = unbounded).
+        Columns with the lower and upper bounds (``NaN`` = unbounded; a
+        lower bound of ``-inf`` or an upper bound of ``+inf`` means the
+        same, while ``+inf`` below or ``-inf`` above is refused).
     x : list of str
         Regressors (a constant is added).
     vce : {None, 'oim', 'robust', 'cluster'}, optional
@@ -117,6 +150,14 @@ def intreg(
     formula : str, optional
         ``'lo + hi ~ x1 + C(g)'`` instead of ``y_lower`` / ``y_upper`` /
         ``x``; factor and transformed terms become columns.
+    het : list of str, optional
+        Variables of a heteroskedastic scale, ``ln sigma_i = z_i'g`` with a
+        constant (Stata ``intreg ..., het(varlist)``). The result then
+        reports ``lnsigma:<var>`` and ``lnsigma:Intercept`` rows instead
+        of ``sigma``. With ``y_lower == y_upper`` on every row this is the
+        heteroskedastic linear model, with one open bound a
+        heteroskedastic tobit. ``sp.margins`` is not available after a
+        ``het=`` fit.
 
     Returns
     -------
@@ -125,7 +166,9 @@ def intreg(
         counts the uncensored, left-, right- and interval-censored rows and
         gives ``lnsigma``, the log-likelihood and the Wald test of the
         slopes. ``sp.margins`` reports Stata's ``predict`` statistics
-        (``xb`` by default, ``e(a,b)``, ``ystar(a,b)``, ``pr(a,b)``).
+        (``xb`` by default, ``e(a,b)``, ``ystar(a,b)``, ``pr(a,b)``);
+        ``result.predict(newdata, what=, se=True)`` gives them row by row,
+        with standard errors, also after ``het=`` (``sigma_i = exp(z'g)``).
 
     Examples
     --------
@@ -164,13 +207,22 @@ def intreg(
             "formula='lo + hi ~ x1 + x2'.",
         )
     x = [x] if isinstance(x, str) else list(x)
-    needed = [y_lower, y_upper] + x + [c for c in (cluster, weights) if c]
+    het_vars = [het] if isinstance(het, str) else (list(het) if het else [])
+    if het is not None and not het_vars:
+        raise MethodIncompatibility(
+            "intreg: het= names no variable.",
+            recovery_hint="Pass het=['z1', ...] or leave het=None.",
+        )
+    needed = [y_lower, y_upper] + x + het_vars + [c for c in (cluster, weights) if c]
     missing = [c for c in needed if c not in data.columns]
     if missing:
         raise ColumnNotFound.from_missing(missing, list(data.columns), context="intreg")
-    df = data.loc[data[x + [c for c in (cluster, weights) if c]].notna().all(axis=1)]
+    df = data.loc[
+        data[x + het_vars + [c for c in (cluster, weights) if c]].notna().all(axis=1)
+    ]
     lo = df[y_lower].to_numpy(dtype=float)
     hi = df[y_upper].to_numpy(dtype=float)
+    lo, hi = _open_infinite_bounds(lo, hi, y_lower, y_upper)
     keep = ~(np.isnan(lo) & np.isnan(hi))
     df, lo, hi = df.loc[keep], lo[keep], hi[keep]
     bad = ~np.isnan(lo) & ~np.isnan(hi) & (lo > hi)
@@ -185,8 +237,8 @@ def intreg(
 
     x, omitted = drop_collinear_names(df, x, "intreg")
     n = len(df)
-    X = np.column_stack([np.ones(n)] + [df[v].to_numpy(dtype=float) for v in x])
-    k = X.shape[1]
+    X_raw = np.column_stack([np.ones(n)] + [df[v].to_numpy(dtype=float) for v in x])
+    k = X_raw.shape[1]
     point = lo == hi
     left = np.isnan(lo) & ~np.isnan(hi)
     right = ~np.isnan(lo) & np.isnan(hi)
@@ -207,8 +259,38 @@ def intreg(
             )
         ll_scale = float(wt.sum() / n)
         wt = wt * (n / wt.sum())
-    lo0 = np.where(np.isnan(lo), 0.0, lo)
-    hi0 = np.where(np.isnan(hi), 0.0, hi)
+    # Fit in standardised units (bounds divided by the spread of the
+    # outcome, regressors centred and scaled) and map back exactly, so the
+    # fit does not depend on the units of the bounds or of x.
+    mid_raw = np.where(
+        point | inter,
+        0.5 * (np.nan_to_num(lo) + np.nan_to_num(hi)),
+        np.where(left, np.nan_to_num(hi), np.nan_to_num(lo)),
+    )
+    if het_vars:
+        return _intreg_het_result(
+            df,
+            X_raw,
+            x,
+            het_vars,
+            lo,
+            hi,
+            wt,
+            ll_scale,
+            outcome_scale(mid_raw),
+            se_kind,
+            cluster,
+            weights,
+            omitted,
+            alpha,
+            y_lower,
+            y_upper,
+            formula_text,
+        )
+    std = LocationScaleStandardiser(X_raw, outcome_scale(mid_raw), intercept=0)
+    X = std.X
+    lo0 = np.where(np.isnan(lo), 0.0, lo) / std.y_scale
+    hi0 = np.where(np.isnan(hi), 0.0, hi) / std.y_scale
     half_log_2pi = 0.5 * np.log(2 * np.pi)
 
     def obs_loglik(theta: np.ndarray) -> np.ndarray:
@@ -229,41 +311,33 @@ def intreg(
             )
         return wt * out
 
-    def neg_total(theta: np.ndarray) -> float:
-        with np.errstate(all="ignore"):
-            v = -float(np.sum(obs_loglik(theta)))
-        return v if np.isfinite(v) else 1e300
-
-    def neg_grad(theta: np.ndarray) -> np.ndarray:
-        grad: np.ndarray = -complex_step_scores(obs_loglik, theta).sum(axis=0)
-        return grad
-
     mid = np.where(point | inter, 0.5 * (lo0 + hi0), np.where(left, hi0, lo0))
     b0 = np.linalg.lstsq(X, mid, rcond=None)[0]
     s0 = max(float(np.std(mid - X @ b0)), 1e-3)
-    opt = optimize.minimize(
-        neg_total,
-        np.append(b0, np.log(s0)),
-        jac=neg_grad,
-        method="BFGS",
-        options={"maxiter": 2000},
+    theta_std, scores, H, converged, grad_norm, _ = ml_fit(
+        obs_loglik, np.append(b0, np.log(s0)), maxiter=2000, gtol=1e-5
     )
-    converged, _ = robust_convergence(opt)
-    theta, scores, H, _ = ml_newton_polish(obs_loglik, opt.x)
-    grad_norm = float(np.max(np.abs(scores.sum(axis=0))))
-    converged = bool(converged or grad_norm < 1e-6)
+    if not converged:
+        warn_not_converged("intreg", grad_norm)
+    theta = std.to_original(theta_std)
+    with np.errstate(all="ignore"):
+        loglik = std.loglik(
+            float(np.sum(obs_loglik(theta_std))), float(wt[point].sum())
+        )
     clusters = df[cluster].to_numpy() if se_kind == "cluster" else None
     if clusters is not None:
         require_two_clusters(clusters, "intreg")
-    V = ml_vcov(
-        inverse_information(H),
-        scores if se_kind != "nonrobust" else None,
-        kind=se_kind,
-        clusters=clusters,
+    V = std.vcov(
+        ml_vcov(
+            inverse_information(H),
+            scores if se_kind != "nonrobust" else None,
+            kind=se_kind,
+            clusters=clusters,
+        )
     )
     se = se_from_vcov(V)
     beta, sigma = theta[:k], float(np.exp(theta[k]))
-    names = ["const"] + x
+    names = [INTERCEPT] + x
     with np.errstate(divide="ignore", invalid="ignore"):
         z = beta / se[:k]
     pv = 2 * stats.norm.sf(np.abs(z))
@@ -292,7 +366,7 @@ def intreg(
         "n_left_censored": int(left.sum()),
         "n_right_censored": int(right.sum()),
         "n_interval": int(inter.sum()),
-        "log_likelihood": ll_scale * float(np.sum(obs_loglik(theta))),
+        "log_likelihood": ll_scale * loglik,
         "wald_chi2": wald,
         "wald_df": k - 1,
         "wald_pvalue": float(stats.chi2.sf(wald, k - 1)) if k > 1 else np.nan,
@@ -304,11 +378,15 @@ def intreg(
             int(pd.Series(clusters).nunique()) if clusters is not None else None
         ),
         "weights": weights,
+        # covariance of the reported (b, sigma): delta method on the
+        # (b, ln sigma) covariance, diagonal = squared reported SEs
+        "var_cov": V
+        * np.outer(np.append(np.ones(k), sigma), np.append(np.ones(k), sigma)),
     }
     z_crit = stats.norm.ppf(1 - alpha / 2)
     j = 1 if k > 1 else 0
     est, s_e = float(beta[j]), float(se[j])
-    res = LimitedDepResult(
+    res = CensoredRegResult(
         method="Interval regression",
         estimand=f"beta_{names[j]}",
         estimate=est,
@@ -332,4 +410,126 @@ def intreg(
         "formula": formula_text,
         "nobs": n,
     }
-    return res
+    res._censored_state = {
+        "model": "intreg",
+        "theta": np.asarray(theta, dtype=float),
+        "V": np.asarray(V, dtype=float),
+        "terms": names,
+        "ls_terms": [INTERCEPT],
+        "limits": (-np.inf, np.inf),
+        "formula": formula_text,
+        "factor_levels": fit_factor_levels(names, df),
+        "X": X_raw,
+        "Z": np.ones((n, 1)),
+        "index": df.index,
+    }
+    return attach_term_aliases(res, {"const": INTERCEPT}, "sp.intreg")
+
+
+def _intreg_het_result(
+    df: pd.DataFrame,
+    X_raw: np.ndarray,
+    x: List[str],
+    het_vars: List[str],
+    lo: np.ndarray,
+    hi: np.ndarray,
+    wt: np.ndarray,
+    ll_scale: float,
+    y_scale: float,
+    se_kind: str,
+    cluster: Optional[str],
+    weights: Optional[str],
+    omitted: Any,
+    alpha: float,
+    y_lower: str,
+    y_upper: str,
+    formula: Optional[str],
+) -> CausalResult:
+    """``intreg ..., het()``: fit and the result object."""
+    from ._intreg_het import fit_intreg_het
+
+    n, k = X_raw.shape
+    Z = np.column_stack([np.ones(n)] + [df[v].to_numpy(dtype=float) for v in het_vars])
+    if np.linalg.matrix_rank(Z) < Z.shape[1]:
+        raise MethodIncompatibility(
+            "intreg: the het= variables are collinear (with each other or "
+            "the constant).",
+            recovery_hint="Drop the redundant het= variable.",
+        )
+    clusters = df[cluster].to_numpy() if se_kind == "cluster" else None
+    if clusters is not None:
+        require_two_clusters(clusters, "intreg")
+    fit = fit_intreg_het(X_raw, Z, lo, hi, wt, y_scale, se_kind, clusters)
+    theta, V = fit["theta"], fit["V"]
+    se = se_from_vcov(V)
+    names = (
+        [INTERCEPT] + x + [f"lnsigma:{INTERCEPT}"] + [f"lnsigma:{v}" for v in het_vars]
+    )
+    with np.errstate(divide="ignore", invalid="ignore"):
+        z = theta / se
+    pv = 2 * stats.norm.sf(np.abs(z))
+    detail = pd.DataFrame(
+        {"variable": names, "coefficient": theta, "se": se, "z": z, "pvalue": pv}
+    )
+    slopes = slice(1, k)
+    wald = (
+        float(theta[slopes] @ np.linalg.solve(V[slopes, slopes], theta[slopes]))
+        if k > 1
+        else np.nan
+    )
+    point = lo == hi
+    left = np.isnan(lo) & ~np.isnan(hi)
+    right = ~np.isnan(lo) & np.isnan(hi)
+    model_info: Dict[str, Any] = {
+        "omitted": omitted,
+        "method": "Interval regression (ML), heteroskedastic",
+        "het": list(het_vars),
+        "sigma": None,
+        "n_uncensored": int(point.sum()),
+        "n_left_censored": int(left.sum()),
+        "n_right_censored": int(right.sum()),
+        "n_interval": int((~point & ~left & ~right).sum()),
+        "log_likelihood": ll_scale * fit["loglik"],
+        "wald_chi2": wald,
+        "wald_df": k - 1,
+        "wald_pvalue": float(stats.chi2.sf(wald, k - 1)) if k > 1 else np.nan,
+        "converged": fit["converged"],
+        "gradient_norm": fit["grad_norm"],
+        "vce": se_kind,
+        "cluster": cluster if se_kind == "cluster" else None,
+        "n_clusters": (
+            int(pd.Series(clusters).nunique()) if clusters is not None else None
+        ),
+        "weights": weights,
+        "var_cov": V,
+    }
+    z_crit = stats.norm.ppf(1 - alpha / 2)
+    j = 1 if k > 1 else 0
+    est, s_e = float(theta[j]), float(se[j])
+    res = CensoredRegResult(
+        method="Interval regression",
+        estimand=f"beta_{names[j]}",
+        estimate=est,
+        se=s_e,
+        pvalue=float(pv[j]),
+        ci=(est - z_crit * s_e, est + z_crit * s_e),
+        alpha=alpha,
+        n_obs=n,
+        detail=detail,
+        model_info=model_info,
+        _citation_key="intreg",
+    )
+    res._censored_state = {
+        "model": "intreg",
+        "theta": np.asarray(theta, dtype=float),
+        "V": np.asarray(V, dtype=float),
+        "terms": names[:k],
+        "ls_terms": [INTERCEPT] + list(het_vars),
+        "limits": (-np.inf, np.inf),
+        "formula": formula,
+        "factor_levels": fit_factor_levels(names[:k], df),
+        "X": X_raw,
+        "Z": Z,
+        "index": df.index,
+    }
+    return attach_term_aliases(res, {"const": INTERCEPT}, "sp.intreg")

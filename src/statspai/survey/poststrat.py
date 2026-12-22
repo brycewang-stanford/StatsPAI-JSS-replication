@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Union
 
@@ -10,7 +11,7 @@ import pandas as pd
 
 from .._input_validation import missing_named_columns
 from .._result_serialize import ResultProtocolMixin
-from ..exceptions import ColumnNotFound, MethodIncompatibility
+from ..exceptions import ColumnNotFound, MethodIncompatibility, StatsPAIWarning
 
 
 @dataclass
@@ -75,8 +76,44 @@ class PoststratResult(ResultProtocolMixin):
         return self.summary()
 
 
-def _cell_predictions(fit: Any, cells: pd.DataFrame) -> np.ndarray:
+def _mixed_predictions(fit: Any, cells: pd.DataFrame, new_groups: str) -> np.ndarray:
+    """Draws by cells of a ``sp.bayes_mixed`` fit: with the group effects
+    when ``cells`` names the groups (multilevel regression and
+    poststratification), at effects of zero otherwise."""
+    group = fit.model_info["group"]
+    family = fit.model_info["family"]
+    if group in cells.columns:
+        return np.asarray(fit.posterior_epred(cells, new_groups=new_groups))
+    if family not in ("normal", "t"):
+        warnings.warn(
+            StatsPAIWarning(
+                f"sp.poststratify: cells has no column {group!r}, so the cell "
+                f"predictions of this sp.bayes_mixed fit (family={family!r}) "
+                "are at random effects of zero. With a non-linear link that "
+                "is the mean of a group at the centre of the distribution, "
+                "not the mean over the groups.",
+                recovery_hint=f"Give cells the column {group!r}, or pass "
+                "fit.posterior_epred(cells, include_random=False) to accept "
+                "this reading.",
+                diagnostics={"group": group, "family": family},
+            ),
+            stacklevel=4,
+        )
+    return np.asarray(fit.posterior_epred(cells, include_random=False))
+
+
+def _cell_predictions(
+    fit: Any, cells: pd.DataFrame, new_groups: str = "error"
+) -> np.ndarray:
     """Draws by cells (or 1 by cells for point predictions)."""
+    from ..mcmc.mixed import BayesMixedResult
+
+    if isinstance(fit, BayesMixedResult):
+        return _mixed_predictions(fit, cells, new_groups)
+    if new_groups != "error":
+        raise MethodIncompatibility(
+            "sp.poststratify: new_groups= is for a sp.bayes_mixed fit."
+        )
     epred = getattr(fit, "posterior_epred", None)
     if callable(epred):
         return np.asarray(epred(cells), dtype=float)
@@ -100,6 +137,7 @@ def poststratify(
     count: str = "N",
     by: Optional[Union[str, Sequence[str]]] = None,
     level: float = 0.95,
+    new_groups: str = "error",
 ) -> PoststratResult:
     """Average model predictions over the cells of a known population.
 
@@ -117,7 +155,11 @@ def poststratify(
         A model with ``posterior_epred(data)`` (``sp.bayes_regress``):
         full posterior. A classical model with ``predict(data)``: point
         estimate only. Or the predictions themselves, one per cell, or
-        draws by cells.
+        draws by cells. A ``sp.bayes_mixed`` fit adds the posterior draws of
+        the group effects when ``cells`` holds its grouping column:
+        multilevel regression and poststratification (MRP), with posterior
+        intervals for the groups. Without that column the effects are at
+        zero, with a warning when the link is not linear.
     cells : DataFrame
         The poststratification table: one row per population cell with
         the columns the model's formula needs and the cell count.
@@ -129,6 +171,11 @@ def poststratify(
         ``cells`` (subpopulations, e.g. states).
     level : float, default 0.95
         Mass of the posterior interval.
+    new_groups : {'error', 'sample', 'zero'}
+        ``sp.bayes_mixed`` fits only: what to do with cells of a group that
+        has no observation in the survey. ``'sample'`` draws its effects
+        from the estimated distribution of the groups, the usual choice in
+        MRP; ``'zero'`` puts it at the centre of that distribution.
 
     Returns
     -------
@@ -140,7 +187,8 @@ def poststratify(
         (a ``ValueError``.)  The count column is absent, not numeric,
         negative, missing or all zero; a cell has no finite prediction;
         the model cannot predict a cell (for instance a factor level it
-        was not fitted on).
+        was not fitted on, or a group with no observation unless
+        ``new_groups`` says what to do with it).
 
     Notes
     -----
@@ -165,6 +213,15 @@ def poststratify(
     >>> out = sp.poststratify(fit, cells, count="N")
     >>> bool(0.35 < out.estimate < 0.50)
     True
+
+    MRP: partially pooled state effects, then the state population.
+
+    >>> poll["state"] = rng.integers(0, 12, 600)
+    >>> mlm = sp.bayes_mixed("vote ~ C(pid)", poll, group="state", family="logit",
+    ...                      draws=500, burnin=300, seed=1)
+    >>> frame = cells.merge(pd.DataFrame({"state": range(12)}), how="cross")
+    >>> sp.poststratify(mlm, frame, count="N", by="state").table.shape
+    (13, 7)
 
     References
     ----------
@@ -195,7 +252,7 @@ def poststratify(
         raise MethodIncompatibility(
             "Population counts must be non-negative, finite and not all zero."
         )
-    pred = _cell_predictions(fit, cells)
+    pred = _cell_predictions(fit, cells, new_groups)
     if pred.shape[1] != len(cells):
         raise MethodIncompatibility(
             f"Got predictions for {pred.shape[1]} cells; the table has "

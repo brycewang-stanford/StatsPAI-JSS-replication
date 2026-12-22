@@ -22,9 +22,10 @@ from scipy import optimize, special, stats
 from .._aliases import accepts_aliases
 from .._input_validation import MissingPolicy, checks_input
 from ..core._call_record import records_call
+from ..core._term_names import INTERCEPT, attach_term_aliases
 from ..core._vcov_spec import markout_clusters
 from ..core.results import EconometricResults
-from ..core.utils import parse_formula
+from ..core.utils import parse_formula, refuse_bar_block
 from ..exceptions import (
     ColumnNotFound,
     DataInsufficient,
@@ -32,12 +33,22 @@ from ..exceptions import (
     NumericalInstability,
 )
 from ..output._lineage import records_provenance
+from ._nb_loglik import lgamma_ratio_excess as _lgamma_ratio_excess
+from ._ratio_results import RatioResults
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 
 _COUNT_ALTERNATIVES = ["sp.poisson", "sp.nbreg", "sp.ppmlhdfe", "sp.xtnbreg"]
+
+
+def _with_old_intercept(result: EconometricResults, owner: str) -> EconometricResults:
+    """``result`` with ``params["_cons"]`` still answering (deprecated).
+
+    The count models called their constant ``_cons`` before 1.48.
+    """
+    return attach_term_aliases(result, {"_cons": INTERCEPT}, owner)
 
 
 def _require_count_dataframe(data: Any, context: str) -> pd.DataFrame:
@@ -240,7 +251,7 @@ def _patsy_count_design(
 ) -> Tuple[np.ndarray, np.ndarray, List[str], str, List[str], pd.DataFrame]:
     """Design for ``C()`` / ``I()`` / interaction formulas via patsy.
 
-    The intercept keeps the count models' ``_cons`` name; rows patsy drops
+    The intercept is ``Intercept``, as in every regression; rows patsy drops
     for missing values are dropped from the returned ``data`` too, so
     offset / exposure / cluster columns stay aligned.
     """
@@ -251,9 +262,7 @@ def _patsy_count_design(
     if not add_constant and "-1" not in rhs.replace(" ", ""):
         rhs = rhs + " - 1"
     y_df, X_df = create_design_matrices(f"{lhs.strip()} ~ {rhs}", data)
-    var_names = _DesignNames(
-        "_cons" if c == "Intercept" else str(c) for c in X_df.columns
-    )
+    var_names = _DesignNames(str(c) for c in X_df.columns)
     var_names.design_info = getattr(X_df, "design_info", None)
     # the formula patsy expanded, for the written-order collinearity scan
     var_names.formula = f"{lhs.strip()} ~ {rhs}"
@@ -345,12 +354,12 @@ def _parse_formula_or_xy(
         X_arr_parts = [data[v].values.astype(np.float64) for v in X_cols]
         if has_constant and add_constant:
             X_arr_parts = [np.ones(len(data))] + X_arr_parts
-            var_names = ["_cons"] + X_cols
+            var_names = [INTERCEPT] + X_cols
         else:
             var_names = list(X_cols)
         X_arr = np.column_stack(X_arr_parts) if X_arr_parts else np.ones((len(data), 1))
         if not X_arr_parts:
-            var_names = ["_cons"]
+            var_names = [INTERCEPT]
         return y_arr, X_arr, var_names, dep_var, fe_vars, data
     elif y is not None and x is not None and data is not None:
         data = _require_count_dataframe(data, "count regression")
@@ -365,12 +374,12 @@ def _parse_formula_or_xy(
         X_arr_parts = [data[v].values.astype(np.float64) for v in X_cols]
         if add_constant:
             X_arr_parts = [np.ones(len(data))] + X_arr_parts
-            var_names = ["_cons"] + X_cols
+            var_names = [INTERCEPT] + X_cols
         else:
             var_names = list(X_cols)
         X_arr = np.column_stack(X_arr_parts) if X_arr_parts else np.ones((len(data), 1))
         if not X_arr_parts:
-            var_names = ["_cons"]
+            var_names = [INTERCEPT]
         return y_arr, X_arr, var_names, dep_var, [], data
     else:
         raise MethodIncompatibility(
@@ -609,6 +618,22 @@ def _poisson_vcov(
     )
 
 
+def _frequency_counts(
+    weights_as: Optional[str], w_arr: Optional[np.ndarray], n: int
+) -> Tuple[bool, int]:
+    """Whether the fit is Stata's ``[fw=]`` one, and its number of observations.
+
+    Declared frequency weights that are whole numbers make the fit the one
+    on the expanded rows: ``N`` is their sum. Anything else (undeclared,
+    sampling, or fractional importance weights) keeps the row count.
+    """
+    from .logit_probit import _is_frequency_count
+
+    if weights_as == "frequency" and w_arr is not None and _is_frequency_count(w_arr):
+        return True, int(round(float(np.sum(w_arr))))
+    return False, n
+
+
 def _poisson_loglik(
     y: np.ndarray, mu: np.ndarray, weights: Optional[np.ndarray] = None
 ) -> float:
@@ -738,16 +763,21 @@ def _nb2_loglik(
 
 
 def _nb2_llobs(y: np.ndarray, mu: np.ndarray, alpha: float) -> np.ndarray:
-    """Per-observation NB2 log-likelihood."""
-    r = 1.0 / max(alpha, 1e-300)
-    # lgamma(y + r) - lgamma(r) - lgamma(y+1)
-    # plus r*log(r/(r+mu)) + y*log(mu/(r+mu)).
+    """Per-observation NB2 log-likelihood.
+
+    ``lgamma(y + r) - lgamma(r) - lgamma(y + 1) + r log(r / (r + mu)) +
+    y log(mu / (r + mu))`` with ``r = 1 / alpha``, written as
+    ``[lgamma(y + r) - lgamma(r) - y log r] + y log mu - (y + r)
+    log1p(alpha mu) - lgamma(y + 1)`` so that it stays accurate as alpha
+    goes to its boundary 0 (where it tends to the Poisson value).
+    """
+    a = max(alpha, 1e-300)
+    r = 1.0 / a
     return np.asarray(
-        special.gammaln(y + r)
-        - special.gammaln(r)
+        _lgamma_ratio_excess(y, r)
+        + y * np.log(np.maximum(mu, 1e-300))
+        - (y + r) * np.log1p(a * mu)
         - special.gammaln(y + 1)
-        + r * np.log(r / (r + mu))
-        + y * np.log(np.maximum(mu, 1e-300) / (r + mu))
     )
 
 
@@ -760,15 +790,15 @@ def _nb1_loglik(
 
 def _nb1_llobs(y: np.ndarray, mu: np.ndarray, delta: float) -> np.ndarray:
     """Per-observation NB1 log-likelihood."""
-    # Parameterize as r = mu/delta  so Var = mu + delta*mu
+    # Parameterize as r = mu/delta  so Var = mu + delta*mu; mu / r = delta,
+    # and the same rewriting as _nb2_llobs keeps it accurate as delta -> 0.
     delta = max(delta, 1e-300)
     r = mu / delta
     return np.asarray(
-        special.gammaln(y + r)
-        - special.gammaln(r)
+        _lgamma_ratio_excess(y, r)
+        + y * np.log(np.maximum(mu, 1e-300))
+        - (y + r) * np.log1p(delta)
         - special.gammaln(y + 1)
-        + r * np.log(r / (r + mu))
-        + y * np.log(np.maximum(mu, 1e-300) / (r + mu))
     )
 
 
@@ -800,10 +830,16 @@ def _nb2_fit(
     pearson = np.sum(resid**2 / mu) / (n - k)
     alpha = max((pearson - 1) / (np.mean(mu)), 0.01)
 
+    def _ll_at(b: np.ndarray, a: float) -> float:
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            value = _nb2_loglik(y, _safe_exp(X @ b + offset), a, weights)
+        return value if np.isfinite(value) else -np.inf
+
     converged = False
     ll_prev = -np.inf
     for outer in range(maxiter):
         # Given alpha, IRLS for beta with NB2 weights
+        ll_beta = _ll_at(beta, alpha)
         for inner in range(maxiter):
             eta = X @ beta + offset
             mu = _safe_exp(eta)
@@ -820,6 +856,21 @@ def _nb2_fit(
             except np.linalg.LinAlgError:
                 beta_new = np.linalg.lstsq(XtWX, XtWz, rcond=None)[0]
 
+            # Step-halving: on heavily overdispersed data the full scoring
+            # step can overshoot, mu overflows and the alternation runs off
+            # to infinity (Hardin-Hilbe fmm_nb, alpha 3.7). A step that
+            # lowers the likelihood is halved; a full step that raises it
+            # is taken unchanged, so well-behaved fits follow the same path.
+            ll_new = _ll_at(beta_new, alpha)
+            halvings = 0
+            while ll_new < ll_beta - 1e-12 * abs(ll_beta) and halvings < 50:
+                beta_new = 0.5 * (beta + beta_new)
+                ll_new = _ll_at(beta_new, alpha)
+                halvings += 1
+            if not np.isfinite(ll_new):
+                break
+            ll_beta = ll_new
+
             delta_b = np.max(np.abs(beta_new - beta) / (np.abs(beta) + 1e-12))
             beta = beta_new
             if delta_b < tol:
@@ -828,10 +879,10 @@ def _nb2_fit(
         eta = X @ beta + offset
         mu = _safe_exp(eta)
 
-        # Profile likelihood for alpha
+        # Profile likelihood for alpha (weighted, as the beta step)
         def neg_profile_ll(log_alpha: float) -> float:
             a = float(np.exp(log_alpha))
-            return -_nb2_loglik(y, mu, a)
+            return -_nb2_loglik(y, mu, a, weights)
 
         res = optimize.minimize_scalar(
             neg_profile_ll,
@@ -1229,12 +1280,15 @@ def _ppml_hdfe_irls(
     weights: Optional[np.ndarray] = None,
     maxiter: int = 1000,
     tol: float = 1e-8,
+    offset: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, np.ndarray, bool, int, Optional[np.ndarray]]:
     """
     PPML estimation with high-dimensional fixed effects.
 
     If fe_indices_list is empty/None, reduces to standard Poisson IRLS.
     Otherwise, absorbs FEs via within-transformation at each IRLS step.
+    ``offset`` enters the linear predictor with coefficient one; the
+    working variable that is demeaned and regressed excludes it.
 
     Returns (beta, mu, converged, n_iter).
     """
@@ -1243,23 +1297,26 @@ def _ppml_hdfe_irls(
     has_fe = len(fe_list) > 0
     if weights is None:
         weights = np.ones(n)
+    off = np.zeros(n) if offset is None else np.asarray(offset, dtype=float)
 
     # Initialize
     y_init = np.where(y > 0, y, 0.5)
     if has_fe:
         beta = np.zeros(k)
-        # Initialize FE as group log-means
-        eta = np.zeros(n)
+        # Initialize FE as group log-means (of the rate y / exp(offset)
+        # when there is an offset)
+        eta = off.copy()
+        base = np.ones(n) if offset is None else _safe_exp(off)
         for fe_idx in fe_list:
             codes, G = _fe_codes(fe_idx)
             gm = np.bincount(codes, weights=y_init, minlength=G) / np.maximum(
-                np.bincount(codes, minlength=G), 1
+                np.bincount(codes, weights=base, minlength=G), 1e-300
             )
-            eta += np.log(np.maximum(gm, 0.1))[codes]
+            eta += np.log(np.maximum(gm, 0.1 if offset is None else 1e-300))[codes]
         mu = _safe_exp(eta)
     else:
-        beta = np.linalg.lstsq(X, np.log(y_init), rcond=None)[0]
-        mu = _safe_exp(X @ beta)
+        beta = np.linalg.lstsq(X, np.log(y_init) - off, rcond=None)[0]
+        mu = _safe_exp(X @ beta + off)
 
     converged = False
     # Tolerance schedule for the inner within-transform (ppmlhdfe's
@@ -1285,8 +1342,9 @@ def _ppml_hdfe_irls(
         if has_fe:
             # Demean z and X by FEs (weighted by w)
             # Working variable on the full linear predictor (slopes and
-            # fixed effects); demeaning removes the fixed-effect part.
-            z_full = eta + z
+            # fixed effects, without the offset); demeaning removes the
+            # fixed-effect part.
+            z_full = eta - off + z
 
             # Demean z_full and X
             Z = np.column_stack([z_full.reshape(-1, 1), X])
@@ -1322,10 +1380,10 @@ def _ppml_hdfe_irls(
         # regression, it needed thousands of sweeps per iteration.)
         if has_fe:
             resid_w = z_dm - X_dm @ beta_new
-            eta = z_full - resid_w
+            eta = z_full - resid_w + off
             mu_new = _safe_exp(eta)
         else:
-            mu_new = _safe_exp(X @ beta_new)
+            mu_new = _safe_exp(X @ beta_new + off)
 
         delta = np.max(np.abs(beta_new - beta) / (np.abs(beta) + 1e-12)) if k else 0.0
         if has_fe:
@@ -1385,7 +1443,10 @@ def _ppml_hdfe_irls(
 
 
 def _overdispersion_test(
-    y: np.ndarray, mu: np.ndarray, df_resid: Optional[int] = None
+    y: np.ndarray,
+    mu: np.ndarray,
+    df_resid: Optional[int] = None,
+    freq: Optional[np.ndarray] = None,
 ) -> Tuple[float, float, float]:
     """
     Cameron-Trivedi regression-based test for overdispersion.
@@ -1404,14 +1465,17 @@ def _overdispersion_test(
     only how the excess variance *changes* with the mean: counts with a
     Pearson dispersion of 12 passed with p = 0.44.
 
+    ``freq`` are frequency weights: the test on the expanded rows.
+
     Returns (t statistic, p-value, alpha).
     """
+    f = np.ones(len(y)) if freq is None else freq
     aux = ((y - mu) ** 2 - y) / mu
-    sxx = float(mu @ mu)
-    alpha_hat = float(mu @ aux) / sxx
+    sxx = float(mu @ (f * mu))
+    alpha_hat = float(mu @ (f * aux)) / sxx
     resid = aux - alpha_hat * mu
-    n = len(y)
-    s2 = float(resid @ resid) / (n - 1)
+    n = len(y) if freq is None else int(round(float(freq.sum())))
+    s2 = float(resid @ (f * resid)) / (n - 1)
     se = np.sqrt(s2 / sxx)
     if not np.isfinite(se) or se <= 0:
         return float("nan"), float("nan"), alpha_hat
@@ -1465,6 +1529,9 @@ def poisson(
         Standard error type: "nonrobust" (model-based), "robust" (Stata's
         ``vce(robust)``: HC0 times ``N/(N-1)``), "hc0" (unscaled sandwich)
         or "hc1" (sandwich times ``N/(N-K)``). To match Stata use "robust".
+        "opg" is the outer product of the scores, ``(S'S)^{-1}`` with
+        ``s_i = (y_i - mu_i) x_i`` (Stata ``vce(opg)``, R
+        ``sandwich::vcovOPG``); it takes no ``cluster=`` or ``weights=``.
     cluster : str, optional
         Variable name for clustered standard errors.
     weights : str, optional
@@ -1475,8 +1542,14 @@ def poisson(
         ``[pw=w], vce(cluster)``. The reported log-likelihood is the
         weighted sum.
     weights_as : {'frequency', 'sampling'}, optional
-        What the weights are. ``'frequency'`` is what ``weights=`` alone
-        already means. ``'sampling'`` (Stata ``[pw=]``) gives the same
+        What the weights are. ``'frequency'`` is the model-based variance
+        ``weights=`` alone already gives. With whole-number weights it is
+        Stata's ``[fw=]`` in full, the fit on the data with every row
+        repeated ``w`` times: ``nobs`` is the sum of the weights (the row
+        count is ``model_info['n_rows']``), BIC uses it, and ``robust=`` /
+        ``cluster=`` give the variance of the expanded rows. With
+        fractional weights it is ``[iw=]``: the row count, and the
+        weighted-score sandwich. ``'sampling'`` (Stata ``[pw=]``) gives the same
         coefficients with the robust variance, unless ``robust=`` or
         ``cluster=`` asks for another. Saying which also silences the
         warning about dispersed weights under the model-based variance.
@@ -1487,7 +1560,9 @@ def poisson(
         Exposure variable (will be logged and used as offset).
     irr : bool, default False
         If True, report Incidence Rate Ratios (exp(beta)) instead of
-        raw coefficients.
+        raw coefficients, with delta-method standard errors. ``z``, the
+        p-value and the interval are those of the coefficient, the interval
+        exponentiated (Stata ``poisson, irr``): they test ``IRR = 1``.
     maxiter : int, default 100
         Maximum IRLS iterations.
     tol : float, default 1e-8
@@ -1521,12 +1596,17 @@ def poisson(
     >>> df = pd.DataFrame({'num_awards': num_awards, 'math': math, 'prog': prog})
     >>> res = sp.poisson("num_awards ~ math + prog", data=df)
     >>> list(res.params.index)
-    ['_cons', 'math', 'prog']
+    ['Intercept', 'math', 'prog']
     >>> res_irr = sp.poisson("num_awards ~ math + prog", data=df,
     ...                      robust="robust", irr=True)
     >>> bool(res_irr.params['math'] > 0)
     True
     """
+    refuse_bar_block(
+        formula,
+        "sp.poisson",
+        "Absorb fixed effects with sp.fepois or sp.ppmlhdfe " "('y ~ x | fe').",
+    )
     y_arr, X, var_names, dep_var, _, data = _parse_formula_or_xy(formula, data, y, x)
     seen_levels = _seen_factor_levels(var_names, data)
     from ..core._collinear import drop_collinear
@@ -1569,7 +1649,9 @@ def poisson(
     ):
         robust = "robust"
     from ..core._vcov_spec import parse_se_request
+    from ._count_vce import split_opg_request
 
+    robust, want_opg = split_opg_request(robust, cluster, weights, "poisson")
     _se = parse_se_request(
         robust,
         cluster,
@@ -1612,14 +1694,39 @@ def poisson(
     residuals = y_arr - mu
 
     # Variance-covariance
-    vcov = _poisson_vcov(X, mu, residuals, robust, cluster_arr, weights=w_arr)
+    fw_mode, n_obs = _frequency_counts(weights_as, w_arr, n)
+    if fw_mode and w_arr is not None:
+        # Stata [fw=]: the variance of the expanded rows
+        from ._optim_helpers import require_two_clusters
+        from .logit_probit import _frequency_vcov
+
+        if cluster_arr is not None:
+            require_two_clusters(cluster_arr[w_arr > 0], "poisson")
+        vcov = _frequency_vcov(
+            _poisson_vcov(X, mu, residuals, "nonrobust", None, weights=w_arr),
+            X * (w_arr * residuals)[:, None],
+            w_arr,
+            "cluster" if cluster_arr is not None else str(robust).lower(),
+            cluster_arr,
+            float(n_obs),
+        )
+    elif want_opg:
+        from ._count_vce import opg_vcov
+
+        vcov = opg_vcov(X * residuals[:, None], "poisson")
+        robust = "opg"
+    else:
+        vcov = _poisson_vcov(X, mu, residuals, robust, cluster_arr, weights=w_arr)
     se = np.sqrt(np.diag(vcov))
 
     # Log-likelihood (the weighted sum under weights, as Stata reports)
     ll = _poisson_loglik(y_arr, mu, w_arr)
 
-    # Null model (intercept only)
-    mu_null = np.full(n, np.average(y_arr, weights=w_arr))
+    # Null model: the constant and the offset / exposure (Stata e(ll_0),
+    # R's null deviance); the sample mean only without an offset
+    from ._count_null import poisson_null_mu
+
+    mu_null = poisson_null_mu(y_arr, offset_arr, w_arr)
     ll_null = _poisson_loglik(y_arr, mu_null, w_arr)
 
     # LR chi2
@@ -1631,21 +1738,25 @@ def poisson(
 
     # AIC, BIC
     aic = -2 * ll + 2 * k
-    bic = -2 * ll + np.log(n) * k
+    bic = -2 * ll + np.log(n_obs) * k
 
-    # Goodness of fit
+    # Goodness of fit; frequency weights count each row w times
+    freq = w_arr if fw_mode else None
     deviance = 2 * np.sum(
-        np.where(
-            y_arr > 0,
-            y_arr * np.log(np.maximum(y_arr, 1e-300) / mu),
-            0,
+        _obs_weighted(
+            np.where(
+                y_arr > 0,
+                y_arr * np.log(np.maximum(y_arr, 1e-300) / mu),
+                0,
+            )
+            - (y_arr - mu),
+            freq,
         )
-        - (y_arr - mu)
     )
-    pearson_chi2 = np.sum((y_arr - mu) ** 2 / mu)
+    pearson_chi2 = np.sum(_obs_weighted((y_arr - mu) ** 2 / mu, freq))
 
     # Overdispersion test
-    od_stat, od_pval, od_alpha = _overdispersion_test(y_arr, mu)
+    od_stat, od_pval, od_alpha = _overdispersion_test(y_arr, mu, freq=freq)
 
     # IRR transform
     if irr:
@@ -1687,7 +1798,19 @@ def poisson(
     if formula is not None:
         model_info["formula"] = formula
     if cluster_arr is not None:
-        model_info["n_clusters"] = int(len(np.unique(cluster_arr)))
+        model_info["n_clusters"] = int(
+            len(
+                np.unique(
+                    cluster_arr[w_arr > 0]
+                    if fw_mode and w_arr is not None
+                    else cluster_arr
+                )
+            )
+        )
+    if fw_mode:
+        # nobs is the sum of the frequencies (Stata e(N)); the arrays in
+        # data_info keep one row per row of the data
+        model_info["n_rows"] = int(n)
     if weights is not None:
         from ..core._agent_summary import note_weight_diagnostics
 
@@ -1711,9 +1834,9 @@ def poisson(
         )
 
     data_info = {
-        "nobs": n,
+        "nobs": n_obs,
         "df_model": k - 1,
-        "df_resid": n - k,
+        "df_resid": n_obs - k,
         "dependent_var": dep_var,
         "fitted_values": mu,
         "residuals": residuals,
@@ -1728,6 +1851,7 @@ def poisson(
         "offset": offset,
         "exposure": exposure,
         "weights": weights,
+        "fit_weights": w_arr,
     }
     if len(data) == n:
         # labels of the rows the fit used (e(sample)), in fit order
@@ -1749,19 +1873,22 @@ def poisson(
         # Pearson chi2 over the residual degrees of freedom: 1 for a
         # Poisson, and the `dispersion` a quasi-Poisson fit would report.
         "Dispersion (Pearson chi2 / df)": float(pearson_chi2)
-        / max(len(y_arr) - len(beta), 1),
+        / max(n_obs - len(beta), 1),
         "Overdispersion test (C-T)": od_stat,
         "Overdispersion p-value": od_pval,
         "Overdispersion alpha (C-T)": od_alpha,
     }
 
     model_info["alpha"] = alpha
-    return EconometricResults(
-        params=params_series,
-        std_errors=se_series,
-        model_info=model_info,
-        data_info=data_info,
-        diagnostics=diagnostics,
+    return _with_old_intercept(
+        (RatioResults if irr else EconometricResults)(
+            params=params_series,
+            std_errors=se_series,
+            model_info=model_info,
+            data_info=data_info,
+            diagnostics=diagnostics,
+        ),
+        "sp.poisson",
     )
 
 
@@ -1803,6 +1930,9 @@ def nbreg(
         Standard error type: "nonrobust" (model-based), "robust" (Stata's
         ``vce(robust)``: HC0 times ``N/(N-1)``), "hc0" (unscaled sandwich)
         or "hc1" (sandwich times ``N/(N-K)``). To match Stata use "robust".
+        "opg" is the outer product of the joint scores of the
+        coefficients and ``ln(alpha)`` (Stata ``vce(opg)``); it takes no
+        ``cluster=`` or ``weights=``.
     cluster : str, optional
         Variable name for clustered standard errors.
     weights : str, optional
@@ -1811,8 +1941,14 @@ def nbreg(
         weights. For sampling weights say so with
         ``weights_as='sampling'``.
     weights_as : {'frequency', 'sampling'}, optional
-        What the weights are. ``'frequency'`` is what ``weights=`` alone
-        already means. ``'sampling'`` (Stata ``[pw=]``) gives the same
+        What the weights are. ``'frequency'`` is the model-based variance
+        ``weights=`` alone already gives. With whole-number weights it is
+        Stata's ``[fw=]`` in full, the fit on the data with every row
+        repeated ``w`` times: ``nobs`` is the sum of the weights (the row
+        count is ``model_info['n_rows']``), BIC uses it, and ``robust=`` /
+        ``cluster=`` give the variance of the expanded rows. With
+        fractional weights it is ``[iw=]``: the row count, and the
+        weighted-score sandwich. ``'sampling'`` (Stata ``[pw=]``) gives the same
         coefficients with the robust variance, unless ``robust=`` or
         ``cluster=`` asks for another. Saying which also silences the
         warning about dispersed weights under the model-based variance.
@@ -1823,7 +1959,8 @@ def nbreg(
         Exposure variable (will be logged). With ``offset=`` as well the
         linear predictor carries ``offset + log(exposure)``.
     irr : bool, default False
-        Report Incidence Rate Ratios.
+        Report Incidence Rate Ratios, with the test and the interval of
+        the coefficient as in :func:`poisson`.
     dispersion : str, default "mean"
         Dispersion parameterization:
         - "mean" (NB2): Var(y) = mu + alpha * mu^2
@@ -1838,6 +1975,11 @@ def nbreg(
     Returns
     -------
     EconometricResults
+        ``vcov()`` is the covariance of the coefficients.
+        ``data_info['var_cov_full']`` is the joint covariance of the
+        coefficients and ``ln_alpha`` (``ln_delta`` for NB1) as a labelled
+        DataFrame, Stata's ``e(V)`` with its ``/lnalpha`` row, on the
+        coefficient scale also when ``irr=True``.
 
     Examples
     --------
@@ -1911,7 +2053,9 @@ def nbreg(
     ):
         robust = "robust"
     from ..core._vcov_spec import parse_se_request
+    from ._count_vce import split_opg_request
 
+    robust, want_opg = split_opg_request(robust, cluster, weights, "nbreg")
     _se = parse_se_request(
         robust,
         cluster,
@@ -1923,7 +2067,14 @@ def nbreg(
         cluster_arr = data[cluster].values
         from ._optim_helpers import require_two_clusters
 
-        require_two_clusters(cluster_arr, "nbreg")
+        require_two_clusters(
+            (
+                cluster_arr[w_arr > 0]
+                if _frequency_counts(weights_as, w_arr, n)[0] and w_arr is not None
+                else cluster_arr
+            ),
+            "nbreg",
+        )
 
     # Fit
     if str(dispersion).lower() not in ("mean", "constant"):
@@ -1970,16 +2121,126 @@ def nbreg(
     from ..core._vcov import ml_vcov
     from ._negbin import negbin_joint
 
+    if not (np.all(np.isfinite(beta)) and np.isfinite(disp_param)):
+        raise NumericalInstability(
+            f"nbreg: the {nb_label} fit diverged (non-finite coefficients or "
+            "dispersion). Rescale the regressors or check for a regressor "
+            "that separates the zero counts.",
+            recovery_hint=(
+                "Standardise large regressors, or fit sp.poisson first to "
+                "check the mean model."
+            ),
+            diagnostics={"dispersion": float(disp_param)},
+        )
     joint = negbin_joint(
         y_arr, X, offset_arr, beta, disp_param, weights=w_arr, nb2=is_nb2
     )
     beta, disp_param, mu = joint.beta, joint.dispersion, joint.mu
     residuals = y_arr - mu
+    bread, scores = joint.bread, joint.scores
+    # Dispersion at its lower boundary 0 (no overdispersion): the
+    # likelihood is flat in ln(dispersion), so its variance is undefined
+    # (Stata leaves the /lnalpha SE missing). The coefficients' variance is
+    # then the Poisson limit, taken from the coefficient block alone rather
+    # than from inverting a joint information that is singular.
+    #
+    # Where the optimiser stops on the way to ln(dispersion) = -inf depends
+    # on the platform's last bits, so the dispersion's size alone does not
+    # decide it: the boundary is the MLE when the score of the dispersion
+    # at 0, at the Poisson fit, is not positive (Cameron-Trivedi:
+    # sum((y - mu)^2 - y), divided by mu for NB1) and the NB fit does not
+    # beat Poisson. The coefficients are then the Poisson ones.
+    _pois_beta, mu_pois, _pois_conv, _ = _poisson_irls(
+        y_arr, X, offset=offset_arr, weights=w_arr, maxiter=maxiter, tol=tol
+    )
+    ll_poisson = _poisson_loglik(y_arr, mu_pois, w_arr)
+    w_ct = np.ones(n) if w_arr is None else w_arr
+    r_ct = (y_arr - mu_pois) ** 2 - y_arr
+    ct_score = float(np.sum(w_ct * (r_ct if is_nb2 else r_ct / mu_pois)))
+    with np.errstate(all="ignore"):
+        ll_fit = (
+            _nb2_loglik(y_arr, mu, disp_param, w_arr)
+            if is_nb2
+            else _nb1_loglik(y_arr, mu, disp_param, w_arr)
+        )
+    # The likelihood is computed without the cancellation of lgamma(y + r)
+    # - lgamma(r) (_lgamma_ratio_excess). The margin still allows for the
+    # error a direct lgamma difference would carry (~1e-5 on a thousand
+    # rows at alpha ~ 1e-7, of either sign: what missed the boundary on
+    # Linux), so the decision does not rest on the last bits.
+    with np.errstate(all="ignore"):
+        r_nb = (
+            np.full(n, 1.0 / max(disp_param, 1e-300))
+            if is_nb2
+            else mu / max(disp_param, 1e-300)
+        )
+        ll_round = (
+            64.0
+            * np.finfo(float).eps
+            * float(
+                np.sum(
+                    w_ct
+                    * (
+                        np.abs(special.gammaln(y_arr + r_nb))
+                        + np.abs(special.gammaln(r_nb))
+                        + np.abs(r_nb * np.log1p(mu / r_nb))
+                    )
+                )
+            )
+        )
+    ll_margin = 1e-9 * abs(ll_poisson) + (ll_round if np.isfinite(ll_round) else np.inf)
+    flat = (
+        bool(_pois_conv)
+        and ct_score <= 0.0
+        and not (np.isfinite(ll_fit) and ll_fit > ll_poisson + ll_margin)
+    )
+    at_boundary = (
+        disp_param <= 1e-8 or flat or not (np.isfinite(bread[k, k]) and bread[k, k] > 0)
+    )
+    if at_boundary and _pois_conv:
+        beta, mu = np.asarray(_pois_beta, dtype=float), mu_pois
+        residuals = y_arr - mu
+    if at_boundary:
+        w_fit = np.ones(n) if w_arr is None else w_arr
+        bread = np.linalg.pinv(X.T @ (X * (w_fit * mu)[:, None]))
+        scores = X * (w_fit * residuals)[:, None]
+        warnings.warn(
+            f"nbreg: the dispersion {disp_label} sits at its lower boundary 0 "
+            f"(estimate {disp_param:.3g}): the data show no overdispersion "
+            f"and the {nb_label} model reduces to Poisson. The coefficients "
+            f"and their standard errors are the Poisson ones; ln_{disp_label} "
+            "has no standard error (NaN, missing in Stata).",
+            RuntimeWarning,
+            stacklevel=2,
+        )
 
-    vcov_joint = ml_vcov(joint.bread, joint.scores, kind=robust, clusters=cluster_arr)
+    fw_mode, n_obs = _frequency_counts(weights_as, w_arr, n)
+    if fw_mode and w_arr is not None:
+        # Stata [fw=]: the variance of the expanded rows
+        from .logit_probit import _frequency_vcov
+
+        vcov_joint = _frequency_vcov(
+            ml_vcov(bread, kind="nonrobust"),
+            scores,
+            w_arr,
+            robust,
+            cluster_arr,
+            float(n_obs),
+        )
+    elif want_opg:
+        from ._count_vce import opg_vcov
+
+        vcov_joint = opg_vcov(scores, "nbreg")
+        robust = "opg"
+    else:
+        vcov_joint = ml_vcov(bread, scores, kind=robust, clusters=cluster_arr)
+    if at_boundary:
+        padded = np.full((k + 1, k + 1), np.nan)
+        padded[:k, :k] = vcov_joint
+        vcov_joint = padded
     vcov = vcov_joint[:k, :k]
     se = np.sqrt(np.diag(vcov))
-    se_ln_dispersion = float(np.sqrt(vcov_joint[k, k]))
+    se_ln_dispersion = float(np.sqrt(vcov_joint[k, k])) if not at_boundary else np.nan
     # R's MASS::glm.nb reports a different, documented quantity: the
     # model-based SE of beta *conditional on* the dispersion, i.e. the IRLS
     # Fisher information (X' W X)^{-1} with W = mu / Var(y | mu). Kept for
@@ -1998,30 +2259,34 @@ def nbreg(
         ll = _nb2_loglik(y_arr, mu, disp_param, w_arr)
     else:
         ll = _nb1_loglik(y_arr, mu, disp_param, w_arr)
+    if at_boundary:
+        # the Poisson limit: at dispersion ~1e-9 the NB log-density loses
+        # digits to lgamma(y + 1/alpha) - lgamma(1/alpha)
+        ll = _poisson_loglik(y_arr, mu, w_arr)
 
-    # Null model
-    mu_null = np.full(n, np.average(y_arr, weights=w_arr))
-    if is_nb2:
-        # Optimize alpha for null model
-        def neg_null_ll(log_a: float) -> float:
-            return -_nb2_loglik(y_arr, mu_null, float(np.exp(log_a)), w_arr)
+    # Null model: the constant and the offset / exposure, with its own
+    # dispersion (Stata e(ll_0))
+    from ._count_null import negbin_null_loglik
 
-        res_null = optimize.minimize_scalar(
-            neg_null_ll, bounds=(np.log(1e-8), np.log(1e4)), method="bounded"
+    ll_null = negbin_null_loglik(
+        y_arr,
+        offset_arr,
+        w_arr,
+        _nb2_loglik if is_nb2 else _nb1_loglik,
+        _nb2_fit if is_nb2 else _nb1_fit,
+        _poisson_loglik,
+    )
+
+    # LR test of dispersion = 0 against the Poisson *fit* (Stata's
+    # "LR test of alpha=0"); the Poisson likelihood at the NB means was
+    # used until 1.47 and overstated the statistic
+    if not _pois_conv:
+        warnings.warn(
+            "nbreg: the Poisson fit behind the LR test of the dispersion did "
+            "not converge; 'LR test vs Poisson' is not reliable.",
+            RuntimeWarning,
+            stacklevel=2,
         )
-        ll_null = -res_null.fun
-    else:
-
-        def neg_null_ll(log_a: float) -> float:
-            return -_nb1_loglik(y_arr, mu_null, float(np.exp(log_a)), w_arr)
-
-        res_null = optimize.minimize_scalar(
-            neg_null_ll, bounds=(np.log(1e-8), np.log(1e4)), method="bounded"
-        )
-        ll_null = -res_null.fun
-
-    # Poisson ll for LR test of dispersion
-    ll_poisson = _poisson_loglik(y_arr, mu, w_arr)
     lr_alpha = 2 * (ll - ll_poisson)
     # One-sided test (alpha >= 0), use chibar^2 (50:50 mixture of chi2_0 and chi2_1)
     lr_alpha_pvalue = 0.5 * stats.chi2.sf(max(lr_alpha, 0), 1)
@@ -2031,7 +2296,7 @@ def nbreg(
     pseudo_r2 = 1 - ll / ll_null
 
     aic = -2 * ll + 2 * (k + 1)  # +1 for dispersion
-    bic = -2 * ll + np.log(n) * (k + 1)
+    bic = -2 * ll + np.log(n_obs) * (k + 1)
 
     # IRR
     if irr:
@@ -2070,6 +2335,7 @@ def nbreg(
         "n_iter": n_iter,
         "dispersion": disp_param,
         "dispersion_label": disp_label,
+        "dispersion_at_boundary": bool(at_boundary),
         "ll": ll,
         "ll_null": ll_null,
         "lr_chi2": lr_chi2,
@@ -2081,7 +2347,17 @@ def nbreg(
     if formula is not None:
         model_info["formula"] = formula
     if cluster_arr is not None:
-        model_info["n_clusters"] = int(len(np.unique(cluster_arr)))
+        model_info["n_clusters"] = int(
+            len(
+                np.unique(
+                    cluster_arr[w_arr > 0]
+                    if fw_mode and w_arr is not None
+                    else cluster_arr
+                )
+            )
+        )
+    if fw_mode:
+        model_info["n_rows"] = int(n)
     if weights is not None:
         from ..core._agent_summary import note_weight_diagnostics
 
@@ -2105,9 +2381,9 @@ def nbreg(
         )
 
     data_info = {
-        "nobs": n,
+        "nobs": n_obs,
         "df_model": k - 1,
-        "df_resid": n - k,
+        "df_resid": n_obs - k,
         "dependent_var": dep_var,
         "fitted_values": mu,
         "residuals": residuals,
@@ -2118,9 +2394,21 @@ def nbreg(
         # Likelihood-based: z / chi2 inference, as Stata's nbreg.
         "inference": "z",
         # Unweighted per-observation log-likelihood (sp.vuong).
-        "llobs": (_nb2_llobs if is_nb2 else _nb1_llobs)(y_arr, mu, disp_param),
+        "llobs": (
+            _poisson_llobs(y_arr, mu)
+            if at_boundary
+            else (_nb2_llobs if is_nb2 else _nb1_llobs)(y_arr, mu, disp_param)
+        ),
         # Coefficients plus the dispersion, which is not in ``params``.
         "n_params": k + 1,
+        # The joint covariance of the coefficients and ln(dispersion)
+        # (Stata e(V) with its /lnalpha row), on the coefficient scale
+        # even when irr=True; ``var_cov`` keeps the coefficient block.
+        "var_cov_full": pd.DataFrame(
+            vcov_joint,
+            index=list(var_names) + [f"ln_{disp_label}"],
+            columns=list(var_names) + [f"ln_{disp_label}"],
+        ),
     }
     if len(data) == n:
         # labels of the rows the fit used (e(sample)), in fit order
@@ -2141,17 +2429,32 @@ def nbreg(
         "LR test vs Poisson (chi2)": lr_alpha,
         "LR test vs Poisson (p)": lr_alpha_pvalue,
     }
+    # Stata's /lnalpha and alpha rows (e(b) and the table footer); kept
+    # out of ``params`` so the coefficient vector is unchanged
+    from ._count_ancillary import ancillary_diagnostics, ancillary_table
+
+    anc = ancillary_table(
+        float(np.log(disp_param)) if disp_param > 0 else -np.inf,
+        se_ln_dispersion,
+        disp_label,
+        alpha,
+    )
+    model_info["ancillary"] = anc
+    diagnostics.update(ancillary_diagnostics(anc, alpha))
     if fe_level_counts:
         diagnostics["N fixed-effect parameters"] = n_fe_params
         diagnostics["Fixed-effect levels"] = fe_level_counts
 
     model_info["alpha"] = alpha
-    return EconometricResults(
-        params=params_series,
-        std_errors=se_series,
-        model_info=model_info,
-        data_info=data_info,
-        diagnostics=diagnostics,
+    return _with_old_intercept(
+        (RatioResults if irr else EconometricResults)(
+            params=params_series,
+            std_errors=se_series,
+            model_info=model_info,
+            data_info=data_info,
+            diagnostics=diagnostics,
+        ),
+        "sp.nbreg",
     )
 
 
@@ -2207,7 +2510,10 @@ def xtnbreg(
     ----------
     formula : str, optional
         Count-model formula. For fixed effects you may pass
-        ``"y ~ x1 + x2 | id"`` directly, or pass ``entity=``.
+        ``"y ~ x1 + x2 | id"`` directly, or pass ``entity=``. A term is a
+        column name, a factor ``C(g)`` / ``i.g`` (first level omitted,
+        columns ``g[T.level]``), an expression ``I(x**2)`` or an
+        interaction ``x1:x2``; the same holds for the ``x=`` list.
     data : DataFrame
         Long-format panel data.
     y, x : optional
@@ -2264,13 +2570,24 @@ def xtnbreg(
                 alternative_functions=["sp.xtnbreg", "sp.nbreg"],
             )
         y = _require_column_name(y, "y")
-        _require_columns(data, [y, *x_list], "xtnbreg y/x")
         rhs = " + ".join(x_list) if x_list else "1"
         formula = f"{y} ~ {rhs}"
+        # C(g) / i.g / I(expr) / a:b entries become columns
+        data, x_list = _xtnbreg_terms(data, x_list)
+        _require_columns(data, [y, *x_list], "xtnbreg y/x")
     else:
         parsed = parse_formula(formula)
         y = parsed["dependent"]
         x_list = parsed["exogenous"]
+        main = formula.split("|", 1)[0]
+        rhs_main = main.split("~", 1)[1] if "~" in main else ""
+        if "(" in rhs_main or ":" in rhs_main:
+            # parse_formula reads names, not terms (C(age) gave a column
+            # 'C'): read the terms and build their columns
+            from .zeroinflated import _formula_terms
+
+            _, terms = _formula_terms(main)
+            data, x_list = _xtnbreg_terms(data, terms)
         _require_columns(
             data,
             [y, *x_list, *parsed.get("fixed_effects", [])],
@@ -2468,6 +2785,19 @@ def xtnbreg(
     )
 
 
+def _xtnbreg_terms(
+    data: pd.DataFrame, terms: List[str]
+) -> Tuple[pd.DataFrame, List[str]]:
+    """Columns for the formula terms of ``xtnbreg`` (``C(g)`` / ``i.g``
+    dummies with the first level omitted, ``I(expr)``, ``a:b``), as the
+    ``covariates=`` lists of the library build them."""
+    if all(t in data.columns for t in terms):
+        return data, list(terms)
+    from .zeroinflated import _expand_terms
+
+    return _expand_terms(data, list(terms), "xtnbreg")
+
+
 def _xtnbreg_hhg(
     model_key: str,
     *,
@@ -2555,7 +2885,7 @@ def _xtnbreg_hhg(
             X_cols.append((df[time] == lv).to_numpy(dtype=float))
             var_names.append(f"{time}={lv}")
     X_cols.append(np.ones(len(df)))
-    var_names.append("_cons")
+    var_names.append(INTERCEPT)
     X = np.column_stack(X_cols)
     off = np.zeros(len(df))
     if offset is not None:
@@ -2662,12 +2992,15 @@ def _xtnbreg_hhg(
             fit.n_dropped_groups
         )
     model_info["alpha"] = alpha
-    return EconometricResults(
-        params=pd.Series(params_arr, index=names),
-        std_errors=pd.Series(ses_arr, index=names),
-        model_info=model_info,
-        data_info=data_info,
-        diagnostics=diagnostics,
+    return _with_old_intercept(
+        (RatioResults if irr else EconometricResults)(
+            params=pd.Series(params_arr, index=names),
+            std_errors=pd.Series(ses_arr, index=names),
+            model_info=model_info,
+            data_info=data_info,
+            diagnostics=diagnostics,
+        ),
+        "sp.xtnbreg",
     )
 
 
@@ -2813,7 +3146,7 @@ def _ppmlhdfe_design(
     else:
         fe_names = []
     fe_indices_list = [pd.factorize(data[fv].values)[0] for fv in fe_names]
-    if fe_indices_list and var_names[0] == "_cons":
+    if fe_indices_list and var_names[0] == INTERCEPT:
         X = X[:, 1:]
         var_names = var_names[1:]
     return y_arr, X, list(var_names), fe_indices_list, data
@@ -3010,6 +3343,7 @@ def _ppmlhdfe_cr(
     )
     z = base.params / se
     base.std_errors = se
+    base.tvalues = z
     base.pvalues = pd.Series(2 * _stats.norm.sf(np.abs(z)), index=base.params.index)
     crit = _stats.norm.ppf(1 - alpha / 2)
     base.conf_int_lower = base.params - crit * se
@@ -3120,6 +3454,7 @@ def _ppmlhdfe_conley(
     )
     z = base.params / se
     base.std_errors = se
+    base.tvalues = z
     base.pvalues = pd.Series(2 * _stats.norm.sf(np.abs(z)), index=base.params.index)
     crit = _stats.norm.ppf(1 - alpha / 2)
     base.conf_int_lower = base.params - crit * se
@@ -3158,6 +3493,8 @@ def ppmlhdfe(
     conley_cutoff: Optional[float] = None,
     ssc: str = "stata",
     drop_singletons: bool = True,
+    offset: Optional[str] = None,
+    exposure: Optional[str] = None,
 ) -> EconometricResults:
     """
     Pseudo-Poisson Maximum Likelihood with high-dimensional fixed effects.
@@ -3237,6 +3574,15 @@ def ppmlhdfe(
         R-squared now equal Stata's.  The count is
         ``model_info['n_singletons']``.  ``False`` keeps them, as R
         ``fixest::fepois`` does by default (``fixef.rm = "perfect"``).
+    offset : str, optional
+        Column added to the linear predictor with coefficient one (Stata
+        ``ppmlhdfe, offset()``, R ``fepois(offset=)``). Rows where it is
+        missing are dropped. Not available with the CR2 / CR3 /
+        jackknife / wild / Conley variances.
+    exposure : str, optional
+        Column of positive exposures; ``log(exposure)`` enters as an
+        offset (Stata ``ppmlhdfe, exposure()``). Given with ``offset=`` the
+        two add up.
     maxiter : int, default 1000
         Maximum IRLS iterations.
     tol : float, default 1e-8
@@ -3338,6 +3684,20 @@ def ppmlhdfe(
     formula, data, absorb, cluster = _ppml_front_end(
         formula, data, y, x, absorb, cluster, weights
     )
+    if offset is not None or exposure is not None:
+        if _se.kind in ("cr2", "cr3", "jackknife", "wild", "conley"):
+            raise MethodIncompatibility(
+                f"ppmlhdfe: offset= / exposure= are not available with "
+                f"vce={_se.kind!r}.",
+                recovery_hint=(
+                    "Use robust= or cluster= (CRV1) with an offset, or pass "
+                    "the variance without the offset."
+                ),
+                diagnostics={"vce": _se.kind},
+            )
+        _off_cols = [c for c in (offset, exposure) if c is not None]
+        _require_columns(data, _off_cols, "offset")
+        data = data.loc[~data[_off_cols].isna().any(axis=1).to_numpy()]
 
     # Singletons and separated observations are removed from `data`
     # itself, so every SE path below (CRV1, CR2/CR3, wild, Conley) sees
@@ -3485,7 +3845,7 @@ def ppmlhdfe(
         fe_indices_list.append(codes)
 
     # If we have FE, drop the constant from X (absorbed by FE)
-    if fe_indices_list and var_names[0] == "_cons":
+    if fe_indices_list and var_names[0] == INTERCEPT:
         X = X[:, 1:]
         var_names = var_names[1:]
         k = X.shape[1]
@@ -3541,6 +3901,19 @@ def ppmlhdfe(
         for sw in sep_warnings:
             warnings.warn(sw)
 
+    offset_arr = None
+    if offset is not None or exposure is not None:
+        offset_arr = np.zeros(len(y_arr))
+        if offset is not None:
+            offset_arr = offset_arr + _numeric_column(data, offset, "offset")
+        if exposure is not None:
+            offset_arr = offset_arr + np.log(_positive_exposure(data, exposure))
+        if not np.all(np.isfinite(offset_arr)):
+            raise DataInsufficient(
+                "ppmlhdfe: the offset is not finite on every row.",
+                diagnostics={"offset": offset, "exposure": exposure},
+            )
+
     # Fit
     beta, mu, converged, n_iter, X_dm = _ppml_hdfe_irls(
         y_arr,
@@ -3549,6 +3922,7 @@ def ppmlhdfe(
         weights=w_arr,
         maxiter=maxiter,
         tol=tol,
+        offset=offset_arr,
     )
     if not converged:
         warnings.warn(f"PPML did not converge in {maxiter} iterations")
@@ -3594,7 +3968,8 @@ def ppmlhdfe(
     # Log-likelihood (Poisson quasi-likelihood; weighted under weights)
     ll = _poisson_loglik(y_arr, mu, w_arr)
 
-    # Null model
+    # Null model: the constant alone, also with an offset (Stata
+    # ppmlhdfe's e(ll_0); sp.poisson keeps the offset, as Stata poisson)
     mu_null = np.full(n, np.average(y_arr, weights=w_arr))
     ll_null = _poisson_loglik(y_arr, mu_null, w_arr)
 
@@ -3717,10 +4092,13 @@ def ppmlhdfe(
         diagnostics["N clusters"] = n_cluster
 
     model_info["alpha"] = alpha
-    return EconometricResults(
-        params=params_series,
-        std_errors=se_series,
-        model_info=model_info,
-        data_info=data_info,
-        diagnostics=diagnostics,
+    return _with_old_intercept(
+        EconometricResults(
+            params=params_series,
+            std_errors=se_series,
+            model_info=model_info,
+            data_info=data_info,
+            diagnostics=diagnostics,
+        ),
+        "sp.ppmlhdfe",
     )

@@ -35,6 +35,7 @@ from .._result_serialize import ResultProtocolMixin
 from ..core._call_record import records_call
 from ..core._collinear import drop_collinear
 from ..exceptions import DataInsufficient, MethodIncompatibility
+from ._supf_options import resolve_candidates, resolve_hac_lags, wald_covariance
 
 _SUPF_SEED = 20240601
 
@@ -350,6 +351,8 @@ def structural_break(
     pvalue_method: str = "hansen",
     break_vars: Optional[List[str]] = None,
     vce: str = "nonrobust",
+    candidates: Optional[Any] = None,
+    hac_lags: Optional[int] = None,
 ) -> StructuralBreakResult:
     """
     Structural break detection.
@@ -367,7 +370,9 @@ def structural_break(
     max_breaks : int, default 5
         Maximum number of breaks to test.
     min_segment : float, default 0.15
-        Minimum segment length as fraction of sample.
+        Minimum segment length as fraction of sample; for 'sup-f' / 'chow'
+        the trimming: candidate dates run from ``floor(min_segment * n)``
+        to ``n - floor(min_segment * n)``.
     method : str, default 'bai-perron'
         Method: 'bai-perron', 'global', 'chow', 'sup-f'. ``'sup-f'`` and
         ``'chow'`` both compute the single-break Quandt-Andrews sup-F
@@ -402,16 +407,34 @@ def structural_break(
         ratio statistic as usually applied to a forecasting regression,
         where the lags of ``y`` stay fixed and the intercept and the
         predictor's coefficients are tested.
-    vce : {'nonrobust', 'hc0', 'hc1'}, default 'nonrobust'
+    vce : {'nonrobust', 'hc0', 'hc1', 'hac'}, default 'nonrobust'
         For 'sup-f' / 'chow': covariance estimator of the Wald statistic at
         each candidate date. ``'hc1'`` gives a heteroskedasticity-robust
-        sup-F. The limit law, and so the p-value, is the same.
+        sup-F; ``'hac'`` a Newey-West one (Bartlett kernel, ``hac_lags``
+        lags, no small-sample factor: R ``strucchange::Fstats(vcov. =
+        function(x, ...) sandwich::NeweyWest(x, lag = L, prewhite = FALSE,
+        adjust = FALSE))``), the quasi-likelihood-ratio statistic with
+        Newey-West errors. The limit law, and so the p-value, is the same.
+    candidates : sequence of int, optional
+        For 'sup-f' / 'chow': the candidate break dates, as first-regime
+        sizes (the break falls before that many observations; the scale
+        of ``candidate_breaks`` and ``sup_break``), instead of the trimmed
+        range. The p-value uses the range from the smallest to the largest
+        candidate: exact for a contiguous range (``range(a, b + 1)`` is
+        ``strucchange::Fstats(from = a, to = b)``), conservative for a
+        sparser set, whose supremum can only be smaller.
+    hac_lags : int, optional
+        Newey-West lags for ``vce='hac'``. Default
+        ``floor(4 (n/100)^(2/9))``, the rule of ``sp.regress(robust='hac')``.
 
     Returns
     -------
     StructuralBreakResult
         For 'sup-f' / 'chow', ``f_stats`` / ``p_values`` hold the sup-F
-        statistic (F scale) and its asymptotic p-value. For 'bai-perron',
+        statistic (F scale) and its asymptotic p-value; ``f_path`` the F
+        statistic at every candidate date in ``candidate_breaks``,
+        ``sup_wald`` the supremum Wald statistic and ``sup_break`` the date
+        that attains it. For 'bai-perron',
         ``f_stats`` holds the sup F(l + 1 | l) statistics of the accepted
         steps on the ``mbreaks`` scale ``(T_j - 2q)(SSR_0 - SSR_1) / SSR_1``
         (q times the F-scale statistic), ``critical_values`` the Bai-Perron
@@ -476,15 +499,21 @@ def structural_break(
     if pvalue_method not in ("hansen", "simulate"):
         raise MethodIncompatibility("pvalue_method must be 'hansen' or 'simulate'")
 
-    if vce not in ("nonrobust", "hc0", "hc1"):
-        raise MethodIncompatibility("vce must be 'nonrobust', 'hc0' or 'hc1'")
-    partial = break_vars is not None or vce != "nonrobust"
+    if vce not in ("nonrobust", "hc0", "hc1", "hac"):
+        raise MethodIncompatibility("vce must be 'nonrobust', 'hc0', 'hc1' or 'hac'")
+    partial = (
+        break_vars is not None
+        or vce != "nonrobust"
+        or candidates is not None
+        or hac_lags is not None
+    )
     if partial and method not in ("chow", "sup-f"):
         raise MethodIncompatibility(
-            "break_vars= and vce= apply to method='sup-f' / 'chow' only; the "
-            "Bai-Perron procedures here assume every coefficient breaks and "
-            "homoskedastic errors."
+            "break_vars=, vce=, candidates= and hac_lags= apply to "
+            "method='sup-f' / 'chow' only; the Bai-Perron procedures here "
+            "assume every coefficient breaks and homoskedastic errors."
         )
+    lags_hac = resolve_hac_lags(vce, hac_lags, n)
     if method == "global":
         if max_breaks is not None and int(max_breaks) < 1:
             raise MethodIncompatibility(
@@ -522,6 +551,8 @@ def structural_break(
             pvalue_method,
             rss_full,
             method,
+            candidates=candidates,
+            hac_lags=lags_hac,
         )
 
     if method == "chow" or method == "sup-f":
@@ -620,6 +651,8 @@ def _sup_wald_break(
     pvalue_method: str,
     rss_full: float,
     method: str,
+    candidates: Optional[Any] = None,
+    hac_lags: Optional[int] = None,
 ) -> "StructuralBreakResult":
     """Sup-F for a break in a subset of coefficients, optionally robust.
 
@@ -636,26 +669,21 @@ def _sup_wald_break(
     kk = k + q
     t_from = max(int(np.floor(min_segment * n)), kk + 1)
     t_to = min(n - int(np.floor(min_segment * n)), n - kk - 1)
-    if t_to < t_from:
+    if t_to < t_from and candidates is None:
         raise MethodIncompatibility(
             "structural_break: too few observations for the trimming and the "
             "number of coefficients."
         )
+    dates, t_from, t_to = resolve_candidates(candidates, n, kk, t_from, t_to)
     best_f, best_break = -np.inf, None
     f_stats = []
-    for t in range(t_from, t_to + 1):
+    for t in dates.tolist():
         d = (np.arange(n) >= t).astype(float)
         W = np.column_stack([X, Z * d[:, None]])
         WtW_inv = np.linalg.pinv(W.T @ W)
         beta = WtW_inv @ (W.T @ y)
         e = y - W @ beta
-        if vce == "nonrobust":
-            V = WtW_inv * float(e @ e) / (n - kk)
-        else:
-            meat = (W * (e**2)[:, None]).T @ W
-            V = WtW_inv @ meat @ WtW_inv
-            if vce == "hc1":
-                V = V * (n / (n - kk))
+        V = wald_covariance(W, e, WtW_inv, vce, hac_lags)
         b = beta[k:]
         wald = float(b @ np.linalg.solve(V[k:, k:], b))
         f_stat = wald / q
@@ -692,6 +720,7 @@ def _sup_wald_break(
         ("candidate_breaks", np.array([t for t, _ in f_stats])),
         ("n_restrictions", q),
         ("vce", vce),
+        ("hac_lags", hac_lags),
     ):
         setattr(res, name, value)
     return res
@@ -1036,9 +1065,13 @@ def cusum_test(
     x: Optional[List[str]] = None,
     alpha: float = 0.05,
     method: str = "recursive",
+    *,
+    bandwidth: float = 0.15,
+    rescale: bool = True,
+    functional: str = "max",
 ) -> Dict[str, Any]:
     """
-    CUSUM test for parameter stability.
+    CUSUM and other fluctuation tests for parameter stability.
 
     Tests H0: parameters are stable vs H1: parameter shift.
 
@@ -1050,16 +1083,36 @@ def cusum_test(
     x : list of str, optional
         Regressors.
     alpha : float, default 0.05
-    method : {'recursive', 'ols'}, default 'recursive'
-        Which residuals are cumulated. ``'recursive'`` is the test of
-        Brown, Durbin and Evans on one-step-ahead prediction errors.
-        ``'ols'`` is the test of Ploberger and Kramer on the residuals of
-        the full-sample fit, ``cumsum(e) / (s sqrt(n))`` with ``s**2 =
-        RSS / (n - k)``; its limit is a Brownian bridge, so the boundary
-        is a constant (1.358 at 5%). This is
-        ``strucchange::efp(type="OLS-CUSUM")`` and Stata's ``estat
-        sbcusum, ols``. statsmodels' ``breaks_cusumolsresid`` divides the
-        residual sum of squares by ``n`` unless ``ddof=k`` is passed.
+    method : str, default 'recursive'
+        ``'recursive'`` and ``'ols'``: which residuals are cumulated.
+        ``'recursive'`` is the test of Brown, Durbin and Evans on
+        one-step-ahead prediction errors. ``'ols'`` is the test of Ploberger
+        and Kramer on the residuals of the full-sample fit, ``cumsum(e) / (s
+        sqrt(n))`` with ``s**2 = RSS / (n - k)``; its limit is a Brownian
+        bridge, so the boundary is a constant (1.358 at 5%). This is
+        ``strucchange::efp(type="OLS-CUSUM")`` and Stata's ``estat sbcusum,
+        ols``. statsmodels' ``breaks_cusumolsresid`` divides the residual sum
+        of squares by ``n`` unless ``ddof=k`` is passed.
+
+        ``'recursive-estimates'``: the fluctuation test of Ploberger,
+        Kraemer and Kontrus [@ploberger1989new] on the difference between
+        the estimates of the first ``t`` observations and of all of them
+        (``efp(type="RE")``). ``'moving-estimates'``: the same with a
+        rolling window (``efp(type="ME")`` [@chu1995mosum]).
+        ``'ols-mosum'``: sums of the full-sample residuals over a rolling
+        window (``efp(type="OLS-MOSUM")``). The estimates tests also see
+        changes in slopes that leave the mean of the residuals alone.
+    bandwidth : float, default 0.15
+        Window of ``'moving-estimates'`` and ``'ols-mosum'`` as a share of
+        the sample (``h`` of ``efp``).
+    rescale : bool, default True
+        Standardise the estimates with the second moments of the rows they
+        come from; ``False`` uses those of the whole sample (``rescale`` of
+        ``efp``).
+    functional : {'max', 'range'}, default 'max'
+        ``'max'``: the largest absolute value over time and coefficients.
+        ``'range'``: the largest range over time, for
+        ``'recursive-estimates'`` only.
 
     Returns
     -------
@@ -1084,8 +1137,19 @@ def cusum_test(
         across the sample -- *not* a constant), ``'reject'`` (True if the path
         crosses that boundary anywhere), and ``'n_obs'``.
 
+        For the other methods ``'process'`` (a DataFrame, one column per
+        coefficient, indexed by the last observation used), ``'statistic'``,
+        ``'p_value'``, ``'critical_value'``, ``'reject'``, ``'window'``,
+        ``'n_obs'`` and ``'method'``.
+
     Notes
     -----
+    P-values of the estimates tests come from the limit, independent
+    Brownian bridges (one per coefficient). For the windowed methods that
+    limit has no closed form and is simulated (20,000 paths, fixed seed,
+    error about 0.0015 at 0.05); ``strucchange`` interpolates a published
+    table, whose p-values stop at 0.01 and are rough above 0.2.
+
     This is the recursive-residual CUSUM of Brown, Durbin & Evans (1975), as
     in R's ``strucchange::efp(type="Rec-CUSUM")``. Its boundary is linear in
     the recursion index with coefficient ``a`` (0.948 at the 5% level), not
@@ -1094,7 +1158,7 @@ def cusum_test(
 
     References
     ----------
-    brown1975techniques, ploberger1992cusum
+    brown1975techniques, ploberger1992cusum, ploberger1989new, chu1995mosum
 
     Examples
     --------
@@ -1112,6 +1176,9 @@ def cusum_test(
     >>> ols = sp.cusum_test(df, y="y", x=["x"], method="ols")
     >>> round(ols["critical_value"], 3)
     1.358
+    >>> re = sp.cusum_test(df, y="y", x=["x"], method="recursive-estimates")
+    >>> list(re["process"].columns), bool(re["reject"])
+    (['Intercept', 'x'], False)
     >>> res["n_obs"]
     120
     >>> bool(res["reject"])
@@ -1121,9 +1188,23 @@ def cusum_test(
     n = len(y_data)
     k = X_data.shape[1]
 
-    if method not in ("recursive", "ols"):
+    estimates = ("recursive-estimates", "moving-estimates", "ols-mosum")
+    if method not in ("recursive", "ols", *estimates):
         raise MethodIncompatibility(
-            f"cusum_test: method must be 'recursive' or 'ols', got {method!r}."
+            "cusum_test: method must be 'recursive', 'ols', "
+            f"{', '.join(map(repr, estimates))}, got {method!r}.",
+            recovery_hint="'ols' is the usual CUSUM test on residuals.",
+        )
+    if functional not in ("max", "range"):
+        raise MethodIncompatibility(
+            f"cusum_test: functional must be 'max' or 'range', got {functional!r}.",
+            recovery_hint="'range' is for method='recursive-estimates'.",
+        )
+    if method in ("recursive", "ols") and functional != "max":
+        raise MethodIncompatibility(
+            f"cusum_test: functional={functional!r} is for "
+            "method='recursive-estimates'.",
+            recovery_hint="Drop functional=.",
         )
     if n <= k + 1:
         raise DataInsufficient(
@@ -1133,6 +1214,22 @@ def cusum_test(
     beta = np.linalg.lstsq(X_data, y_data, rcond=None)[0]
     e = y_data - X_data @ beta
     _refuse_exact_fit(y_data, float(e @ e), "cusum_test")
+    if method in estimates:
+        from ._fluctuation_process import fluctuation_process
+
+        if not 0.0 < alpha < 1.0:
+            raise MethodIncompatibility(
+                f"cusum_test: alpha must lie in (0, 1); got {alpha!r}.",
+                recovery_hint="0.05 is usual.",
+            )
+        out = fluctuation_process(
+            X_data, y_data, method, bandwidth, bool(rescale), functional, alpha
+        )
+        names = (
+            ["residuals"] if method == "ols-mosum" else ["Intercept", *(list(x or []))]
+        )
+        path = pd.DataFrame(out["process"], index=out.pop("index"), columns=names)
+        return {**out, "process": path, "n_obs": n, "method": method}
     if method == "ols":
         from scipy.stats import kstwobign
 

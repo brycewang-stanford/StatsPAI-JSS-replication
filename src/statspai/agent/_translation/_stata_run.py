@@ -69,6 +69,7 @@ _DESCRIPTIVE_TOOLS = frozenset(
         "ranksum", "signrank", "kwallis", "spearman", "ktau", "ksmirnov",
         "median_test", "robvar", "oneway", "loneway", "pscore",
         "xtsum", "xtserial", "sdtest", "ztest", "prtest", "sktest", "swilk", "ci",
+        "cronbach_alpha", "hegy_test",
     }  # fmt: skip
 )
 
@@ -866,15 +867,59 @@ def _factor_columns(data: pd.DataFrame, arguments: Dict[str, Any]) -> pd.DataFra
 
 def _declared_delta(line: str) -> float:
     """The ``delta(#)`` of a ``tsset`` / ``xtset`` line (1 without one)."""
-    m = re.search(r",.*\bdel(?:ta?)?\(\s*([^)]*?)\s*\)", line, re.I)
-    if m is None:
+    options = line.partition(",")[2]
+    # up to the last ")": every "(" read below closes, so the scan is linear
+    options = options[: options.rfind(")") + 1]
+    found = re.findall(r"\bdel(?:ta?)?\(([^)]*)\)", options, re.I)
+    if not found:
         return 1.0
+    delta = found[-1].strip()
     try:
-        return float(m.group(1))
+        return float(delta)
     except ValueError:
         raise StataExprError(
-            f"delta({m.group(1)}) is not implemented; a number of time units is"
+            f"delta({delta}) is not implemented; a number of time units is"
         ) from None
+
+
+def _apply_report_level(result: Any, alpha: float, line: str) -> None:
+    """``level(#)`` on a command whose sp function takes no ``alpha``.
+
+    The level does not change the fit, only the intervals reported. A fit
+    whose intervals are estimate -/+ critical value x SE (EconometricResults)
+    takes the level here, so ``conf_int()`` / ``summary()`` report it as Stata
+    does. Any other result keeps the intervals it was built with, and the
+    caller is told so instead of reading 95% intervals as the level asked for.
+    """
+    from ...core.results import EconometricResults
+
+    level = round(100 * (1 - alpha), 8)
+    stored = (
+        (getattr(result, "data_info", None) or {}).get("stored_ci")
+        if isinstance(result, EconometricResults)
+        else None
+    )
+    if isinstance(result, EconometricResults) and not stored:
+        result.alpha = alpha
+        result.model_info["alpha"] = alpha
+        # conf_int_lower / conf_int_upper are cached at the fit-time level
+        result._compute_statistics()
+        return
+    current = getattr(result, "alpha", None)
+    shown = (
+        f"{100 * (1 - float(current)):g}%"
+        if isinstance(current, (int, float))
+        else "the default level"
+    )
+    message = (
+        f"sp.stata: {line.strip()!r} asked for level({level:g}), but this "
+        f"result's intervals were computed at {shown} and cannot be "
+        "rescaled; they are returned unchanged."
+    )
+    warnings.warn(message, UserWarning, stacklevel=4)
+    diagnostics = getattr(result, "diagnostics", None)
+    if isinstance(diagnostics, dict):
+        diagnostics["level_not_applied"] = message
 
 
 def _weighted_sample(data: pd.DataFrame, weights: Any) -> pd.DataFrame:
@@ -1215,6 +1260,11 @@ class StataSession:
                      "rho": float(np.corrcoef(values.T)[0, 1])}  # fmt: skip
         elif tool in _CLASSIC_R:
             r = _CLASSIC_R[tool](out)
+        elif tool == "cronbach_alpha" and hasattr(out, "average_interitem"):
+            # alpha: r(cov), or r(rho) with std
+            what = "rho" if out.standardized else "cov"
+            r = {"alpha": float(out.alpha), "k": float(out.n_items),
+                 what: float(out.average_interitem)}  # fmt: skip
         elif tool == "estat" and isinstance(out, dict) and "statistic" in out:
             label = str(out.get("statistic_label") or "")
             key = "F" if label.startswith("F") else "chi2"
@@ -1881,6 +1931,8 @@ class StataSession:
                 ) from exc
             run_data = _factor_columns(run_data, arguments)
             self.output = fn(data=run_data, **arguments)
+            if out.get("report_alpha") is not None:
+                _apply_report_level(self.output, float(out["report_alpha"]), line)
             if out["tool"] == "pscore":
                 pscore_after(self, line)
             if out["tool"] not in _DESCRIPTIVE_TOOLS:

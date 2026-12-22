@@ -13,7 +13,9 @@ implements: ``lhs ~ x1 + ... | fe1 + ...`` with numeric regressors,
 ``i(factor[, var], ref=...)`` dummies, ``C(factor)`` /
 ``C(factor, Treatment(ref))`` terms and their interaction with one numeric
 column (``C(factor):x`` / ``x:C(factor)``), and plain fixed-effect columns, ``vcov`` in iid / hetero / one-way CRV1, no
-``ssc=``, no extra pyfixest keywords. Rows with a missing value in a used
+``ssc=`` except a dict one (see :func:`_normalize_ssc`) with iid / hetero /
+one-way CRV1 on ``sp.feols`` (not the IV form) and ``sp.fepois``
+(``plan(ssc_ok=True)``), no extra pyfixest keywords. Rows with a missing value in a used
 column are dropped first, as fixest does. Anything else, and a design
 whose regressors are absorbed or collinear (fixest drops those columns;
 the native fit refuses them), goes to pyfixest; :func:`plan` says why.
@@ -30,6 +32,7 @@ import numpy as np
 import pandas as pd
 
 from ..core.results import EconometricResults
+from ._panel_hac import PanelHAC, covariance, is_panel_hac, read_request
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 
@@ -127,6 +130,12 @@ class Plan:
     #: IV: endogenous regressors and their excluded instruments
     endog: List[str] = field(default_factory=list)
     instr: List[str] = field(default_factory=list)
+    #: fixest small-sample switches (``sp.feols`` OLS and ``sp.fepois``);
+    #: None = defaults
+    ssc: Optional[Dict[str, Any]] = None
+    #: Driscoll-Kraay / Newey-West (``vcov`` is then 'iid', the variance the
+    #: engine computes before :mod:`._panel_hac` replaces it)
+    hac: Optional[PanelHAC] = None
 
     @property
     def formula(self) -> str:
@@ -137,10 +146,14 @@ class Plan:
 
     @property
     def vcov_label(self) -> str:
+        if self.hac is not None:
+            return "HAC"
         return {"iid": "iid", "hc1": "hetero", "cr1": "CRV"}[self.vcov]
 
     @property
     def vcov_detail(self) -> str:
+        if self.hac is not None:
+            return self.hac.label
         return {"iid": "iid", "hc1": "hetero", "cr1": "CRV1"}[self.vcov]
 
 
@@ -468,6 +481,92 @@ def _resolve_vcov(
     return None
 
 
+_SSC_DEFAULT: Dict[str, Any] = {
+    "k_adj": True,
+    "k_fixef": "nonnested",
+    "G_adj": True,
+    "G_df": "min",
+}
+# pyfixest 0.60's spellings of the same four switches
+_SSC_OLD_NAMES = {
+    "adj": "k_adj",
+    "fixef_k": "k_fixef",
+    "cluster_adj": "G_adj",
+    "cluster_df": "G_df",
+}
+
+
+def _normalize_ssc(ssc: Any) -> Union[Dict[str, Any], str]:
+    """fixest's ``ssc`` switches as a full dict, or why they are not native.
+
+    Accepts a dict (``sp.ssc(...)`` output, or any subset of ``k_adj`` /
+    ``k_fixef`` / ``G_adj`` / ``G_df``, also pyfixest 0.60's ``adj`` /
+    ``fixef_k`` / ``cluster_adj`` / ``cluster_df``) or a pyfixest ``Ssc``
+    dataclass.
+    """
+    import dataclasses
+
+    if dataclasses.is_dataclass(ssc) and not isinstance(ssc, type):
+        ssc = dataclasses.asdict(ssc)
+    if not isinstance(ssc, dict):
+        return f"ssc={ssc!r} is not a dict"
+    out = dict(_SSC_DEFAULT)
+    for key, value in ssc.items():
+        name = _SSC_OLD_NAMES.get(str(key), str(key))
+        if name not in out:
+            return f"ssc key {key!r}"
+        out[name] = value
+    if not isinstance(out["k_adj"], (bool, np.bool_)) or not isinstance(
+        out["G_adj"], (bool, np.bool_)
+    ):
+        return "ssc k_adj / G_adj are not True / False"
+    if out["k_fixef"] not in ("nonnested", "full", "none"):
+        return f"ssc k_fixef={out['k_fixef']!r}"
+    if out["G_df"] not in ("min", "conventional"):
+        return f"ssc G_df={out['G_df']!r}"
+    return out
+
+
+def _ssc_k(cfg: Dict[str, Any], vcov: str, p: int, df_k: int, df_k_cluster: int) -> int:
+    """The parameter count ``K`` of fixest's small-sample factor (also the
+    ``N - K`` of its t tests after iid / hetero), see :func:`_ssc_factor`."""
+    if cfg["k_fixef"] == "none":
+        return int(p)
+    if cfg["k_fixef"] == "full" or vcov != "cr1":
+        return int(df_k)
+    return int(df_k_cluster)
+
+
+def _ssc_factor(
+    cfg: Dict[str, Any],
+    vcov: str,
+    n: int,
+    p: int,
+    df_k: int,
+    df_k_cluster: int,
+    G: int,
+) -> float:
+    """fixest's finite-sample factor of an iid / hetero / one-way CRV1
+    variance under the switches ``cfg``.
+
+    ``K`` is ``p`` with ``k_fixef='none'``, ``df_k`` (every absorbed
+    level) with ``'full'`` and, with ``'nonnested'``, ``df_k_cluster``
+    for a clustered variance (levels nested in the cluster left out) and
+    ``df_k`` otherwise. ``k_adj`` gives ``(n - 1) / (n - K)`` after iid
+    and CRV1 and ``n / (n - K)`` after hetero; ``G_adj`` gives ``G / (G -
+    1)`` after CRV1 and does nothing after hetero (fixest 0.14, read off
+    its output). With the defaults this is the factor
+    ``sp.fast.feols`` / ``sp.fast.fepois`` apply.
+    """
+    K = _ssc_k(cfg, vcov, p, df_k, df_k_cluster)
+    f = 1.0
+    if cfg["k_adj"] and n > K:
+        f = (n if vcov == "hc1" else n - 1.0) / (n - K)
+    if cfg["G_adj"] and vcov == "cr1":
+        f *= G / (G - 1.0)
+    return float(f)
+
+
 def _numeric(s: pd.Series) -> bool:
     return pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s)
 
@@ -486,12 +585,33 @@ def plan(
     binomial: bool = False,
     multiway_ok: bool = False,
     iv_ok: bool = False,
+    ssc_ok: bool = False,
 ) -> Union[Plan, str]:
-    """A :class:`Plan` for this call, or the reason it goes to pyfixest."""
+    """A :class:`Plan` for this call, or the reason it goes to pyfixest.
+
+    A dict ``ssc=`` stays native on the least-squares entry point
+    (``sp.feols``: neither ``poisson`` nor ``binomial``; :func:`fit_feols`
+    applies it, the IV form excepted) and with ``ssc_ok=True`` (the
+    ``sp.fepois`` entry point; :func:`fit_fepois` applies it). The GLM
+    entry points leave ``ssc=`` to pyfixest.
+    """
     if not isinstance(data, pd.DataFrame):
         return "data is not a pandas DataFrame"
+    ssc_cfg: Optional[Dict[str, Any]] = None
     if ssc is not None:
-        return "ssc= is a pyfixest object"
+        # sp.feols (fit_feols) and sp.fepois (fit_fepois) apply fixest's
+        # four switches themselves; the GLM estimators leave ssc= to pyfixest.
+        if not (ssc_ok or not (poisson or binomial)):
+            return "ssc= is a pyfixest object"
+        normalized = _normalize_ssc(ssc)
+        if isinstance(normalized, str):
+            return normalized
+        ssc_cfg = normalized
+    hac: Optional[PanelHAC] = None
+    if is_panel_hac(vcov) and cluster is None and not (poisson or binomial):
+        options = dict(extra)
+        hac = read_request(vcov, options.pop("vcov_kwargs", None) or {})
+        extra, vcov = options, "iid"
     if extra:
         return f"pyfixest keywords {sorted(extra)}"
     if fixef_rm not in ("none", "singleton"):
@@ -501,6 +621,8 @@ def plan(
     instr: List[str] = []
     rhs: List[_Term]
     if iv is not None:
+        if ssc_cfg is not None:
+            return "ssc= with the IV form"
         lhs, exog_names, fe, endog, instr = iv
         rhs = list(exog_names)
     else:
@@ -514,12 +636,19 @@ def plan(
     kind, cl = resolved
     if isinstance(cl, list) and not multiway_ok:
         return "two-way clustering (native for sp.feols only)"
+    if ssc_cfg is not None and isinstance(cl, list):
+        return "ssc= with two-way clustering"
     cl_cols = [] if cl is None else [cl] if isinstance(cl, str) else list(cl)
     base = _base_columns(rhs) + endog + instr
     used = [lhs] + [c for c in base if c != lhs] + fe
     used += [
         c for c in ([weights] if weights is not None else []) + cl_cols if c not in used
     ]
+    # The panel ids of a HAC variance are read after the fit, on its rows:
+    # a missing one is an error there, not a dropped row.
+    hac_cols = [] if hac is None else [c for c in (hac.time, hac.unit) if c is not None]
+    if any(c not in data.columns for c in hac_cols):
+        return "a column is missing"
     if any(c not in data.columns for c in used):
         return "a column is missing"  # pyfixest reports it by name
     if data.columns.duplicated().any():
@@ -553,7 +682,8 @@ def plan(
                 return f"cluster column {c!r} has missing values"
             missing |= col.isna().to_numpy()
     n_missing = int(missing.sum())
-    work = data.loc[~missing, used] if n_missing else data
+    held = used + [c for c in hac_cols if c not in used]
+    work = data.loc[~missing, held] if n_missing else data
     if len(work) == 0:
         return "no complete rows"
     if weights is not None and (work[weights].to_numpy() <= 0).any():
@@ -572,8 +702,8 @@ def plan(
         if isinstance(expanded, str):
             return expanded
         rhs_names, dummies, renames = expanded
-        keep_cols = set(fe) | set(cl_cols) | {lhs, weights}
-        frame = {c: work[c] for c in used if c not in factors or c in keep_cols}
+        keep_cols = set(fe) | set(cl_cols) | set(hac_cols) | {lhs, weights}
+        frame = {c: work[c] for c in held if c not in factors or c in keep_cols}
         frame.update(dummies)
         work = pd.DataFrame(frame, index=work.index, copy=False)
     else:
@@ -591,6 +721,8 @@ def plan(
         renames=renames,
         endog=endog,
         instr=instr,
+        ssc=ssc_cfg,
+        hac=hac,
     )
 
 
@@ -736,6 +868,28 @@ def _attach_fe(
     attach(out, p.data, keep, p.fe, np.asarray(eta, dtype=float), X, beta)
 
 
+def _record_hac(
+    p: Plan,
+    model_info: Dict[str, Any],
+    data_info: Dict[str, Any],
+    T: int,
+    n_negative: int,
+) -> None:
+    """What a Driscoll-Kraay / Newey-West variance used, on the result."""
+    if p.hac is None or not T:
+        return
+    model_info["hac"] = {
+        "kind": p.hac.kind,
+        "kernel": "bartlett",
+        "lag": p.hac.lag,
+        "time_id": p.hac.time,
+        "panel_id": p.hac.unit,
+        "n_periods": T,
+        "negative_eigenvalues": n_negative,
+    }
+    data_info["df_inference"] = T - 1
+
+
 @_names_user_columns
 def fit_feols(
     p: Plan, fml: str, *, lean: bool = False, coef_only: bool = False
@@ -793,6 +947,30 @@ def fit_feols(
                 "df_resid": df_resid,
             },
         )
+    if p.ssc is not None:
+        # The fast fit applied fixest's default factor; swap it for the
+        # requested one. ssc={'k_fixef': 'full'} counts every absorbed level,
+        # nested in the cluster or not: Stata ``areg ..., vce(cluster c)``.
+        args = (p.vcov, N, k, int(a["df_k"]), int(a["df_k_cluster"]), G)
+        V = V * (_ssc_factor(p.ssc, *args) / _ssc_factor(dict(_SSC_DEFAULT), *args))
+        if p.vcov != "cr1":
+            # fixest's t tests use N - K with the same K (k_fixef='none':
+            # the slopes only), whether or not k_adj applies it to V
+            df_t = N - _ssc_k(p.ssc, p.vcov, k, int(a["df_k"]), int(a["df_k_cluster"]))
+    n_hac = n_negative_hac = 0
+    if p.hac is not None and not coef_only:
+        root = np.sqrt(w)
+        Xs = np.asarray(a["X_dem"], dtype=float) * root[:, None]
+        V, n_hac, n_negative_hac = covariance(
+            Xs,
+            np.asarray(a["resid"], dtype=float) * root,
+            np.linalg.inv(Xs.T @ Xs),
+            p.data.loc[np.asarray(a["keep_mask"], dtype=bool)],
+            p.hac,
+            ssc=p.ssc,
+            df_k=int(a["df_k"]),
+        )
+        df_t = n_hac - 1
     if coef_only:
         V = np.full((k, k), np.nan)
     se, t, pv = _inference(params, V, p, df_t, normal=False)
@@ -834,6 +1012,8 @@ def fit_feols(
         diagnostics["Log-likelihood"] = float(ll)
 
     model_info = _model_info(p, "OLS", res.fe_kernel, fml)
+    if p.ssc is not None:
+        model_info["ssc"] = dict(p.ssc)
     if p.fe:
         model_info["fe_solver"] = a.get("fe_solver")
     if p.fe and not p.drop_singletons:
@@ -859,6 +1039,7 @@ def fit_feols(
     }
     if G:
         data_info["df_inference"] = G - 1
+    _record_hac(p, model_info, data_info, n_hac, n_negative_hac)
     if not lean:
         sw = np.sqrt(w)[:, None] if weighted else None
         X = np.asarray(a["X_dem"], dtype=float)
@@ -962,7 +1143,14 @@ def fit_feols_iv(p: Plan, fml: str, *, lean: bool = False) -> EconometricResults
     df_k = k + fe_dof
     dims: List[Tuple[np.ndarray, int]] = list(a["cl_dims"])
     G = int(a["n_clusters"]) if p.vcov == "cr1" else 0
-    if p.vcov == "iid":
+    n_hac = n_negative_hac = 0
+    rows = None
+    if p.hac is not None:
+        rows = p.data.loc[np.asarray(a["keep_mask"], dtype=bool)]
+        V, n_hac, n_negative_hac = covariance(
+            Xhat, u_s, bread, rows, p.hac, ssc=None, df_k=df_k
+        )
+    elif p.vcov == "iid":
         V = bread * float(u_s @ u_s) / max(n - df_k, 1)
     elif p.vcov == "hc1":
         S = u_s[:, None] * Xhat
@@ -974,13 +1162,21 @@ def fit_feols_iv(p: Plan, fml: str, *, lean: bool = False) -> EconometricResults
         V *= (G / (G - 1.0)) * ((n - 1.0) / max(n - df_k, 1))
     names = list(p.rhs) + p.endog
     params = pd.Series(beta, index=names)
-    df_t = (G - 1) if G else n - df_k
+    df_t = (G - 1) if G else (n_hac - 1) if n_hac else n - df_k
     n_negative = 0
     if isinstance(p.cluster, list):
         from ..inference.jackknife import psd_adjust
 
         V, n_negative = psd_adjust(V)
     se, t, pv = _inference(params, V, p, df_t, normal=False)
+    # Reported as Intercept, endogenous, exogenous (R fixest's fit_ order);
+    # ``data_info['iv']``, the diagnostics and the stored effects keep the
+    # estimation layout [exog | endog] and its names.
+    from ..regression.iv import _iv_report_order
+
+    order = _iv_report_order(list(p.rhs), list(p.endog))
+    params, se, t, pv = (s_.iloc[order] for s_ in (params, se, t, pv))
+    V_shown = np.asarray(V)[np.ix_(order, order)]
 
     # First stage of the single endogenous regressor, under the model's
     # variance (first clustering dimension only).
@@ -988,7 +1184,11 @@ def fit_feols_iv(p: Plan, fml: str, *, lean: bool = False) -> EconometricResults
     if k_en == 1:
         v_s = En[:, 0] - Z @ Pi[:, 0]
         kz = Z.shape[1]
-        if p.vcov == "iid":
+        if p.hac is not None and rows is not None:
+            V1, _, _ = covariance(
+                Z, v_s, ZtZ_inv, rows, p.hac, ssc=None, df_k=kz + fe_dof
+            )
+        elif p.vcov == "iid":
             V1 = ZtZ_inv * float(v_s @ v_s) / max(n - (kz + fe_dof), 1)
         elif p.vcov == "hc1":
             S1 = v_s[:, None] * Z
@@ -1057,7 +1257,7 @@ def fit_feols_iv(p: Plan, fml: str, *, lean: bool = False) -> EconometricResults
         "nobs": N,
         "df_resid": N - max(k, df_k),
         "n_params": k,
-        "var_cov": V,
+        "var_cov": V_shown,
         "residuals": u,
     }
     if "y" in a:
@@ -1065,6 +1265,7 @@ def fit_feols_iv(p: Plan, fml: str, *, lean: bool = False) -> EconometricResults
         data_info["fitted_values"] = np.asarray(a["y"], dtype=float) - u
     if G:
         data_info["df_inference"] = G - 1
+    _record_hac(p, model_info, data_info, n_hac, n_negative_hac)
     if not lean:
         # The 2SLS structure on the residualised columns, under the ``iv``
         # namespace sp.ivreg uses: the WRE wild bootstrap reads it there.
@@ -1155,6 +1356,11 @@ def fit_fepois(p: Plan, fml: str, *, tol: float, maxiter: int) -> EconometricRes
     else:
         G = 0
         df_k = a["df_k"]
+    if p.ssc is not None:
+        # The fast fit applied fixest's default factor; swap it for the
+        # requested one (ssc={'k_adj': False} is xtpoisson, fe).
+        args = (p.vcov, N, k, int(a["df_k"]), int(a["df_k_cluster"]), G)
+        V = V * (_ssc_factor(p.ssc, *args) / _ssc_factor(dict(_SSC_DEFAULT), *args))
     V, n_negative = _psd_two_way(p, V)
     se, t, pv = _inference(params, V, p, N - df_k, normal=True)
     y = np.asarray(a["y"], dtype=float)
@@ -1187,6 +1393,8 @@ def fit_fepois(p: Plan, fml: str, *, tol: float, maxiter: int) -> EconometricRes
         if ll_null != 0:
             diagnostics["Pseudo R-squared"] = 1.0 - float(res.log_likelihood) / ll_null
     model_info = _model_info(p, "Poisson", res.fe_kernel, fml)
+    if p.ssc is not None:
+        model_info["ssc"] = dict(p.ssc)
     if p.fe and not p.drop_singletons:
         model_info["fe_singleton_obs"] = _singleton_obs(a["fe_codes"], a["fe_card"])
     model_info["converged"] = bool(res.converged)

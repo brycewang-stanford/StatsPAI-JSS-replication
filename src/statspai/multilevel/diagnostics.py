@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 import numpy as np
 from scipy import special, stats
@@ -38,7 +38,13 @@ class ICCResult(ResultProtocolMixin):
         return float(self.estimate)
 
 
-_LATENT_LOGIT_VAR = float(np.pi**2 / 3.0)
+#: variance of the latent error of binary and ordered models by link, as in
+#: Stata ``estat icc``
+_LATENT_VAR = {
+    "logit": float(np.pi**2 / 3.0),
+    "probit": 1.0,
+    "cloglog": float(np.pi**2 / 6.0),
+}
 
 
 def _log_var_factor(cov_type: str) -> float:
@@ -51,6 +57,8 @@ def _log_var_factor(cov_type: str) -> float:
 
 
 def _pack_intercept_theta(var_u: float, cov_type: str) -> float:
+    if var_u <= 0:
+        return -np.inf  # on the boundary: there is no Hessian to take
     return float(np.log(var_u) / _log_var_factor(cov_type))
 
 
@@ -76,6 +84,8 @@ def _mixed_vc_cov(result: Any) -> Optional[np.ndarray]:
             np.log(float(result._sigma2)),
         ]
     )
+    if not np.isfinite(theta).all():
+        return None
     reml = str(result._method).lower() == "reml"
     # Reduce the blocks once; the Hessian evaluates the criterion many times.
     reduced = _lmm_reduce_blocks(blocks)
@@ -103,6 +113,74 @@ def _logit_ci(rho: float, se: float, alpha: float) -> tuple:
     return float(special.expit(lg - half)), float(special.expit(lg + half))
 
 
+def _nested_glmm_icc(result: Any, component: str, alpha: float) -> ICCResult:
+    """Level ICCs of a nested GLMM: ``sum of variances down to the level``
+    over the total (Stata ``estat icc`` after ``melogit ... || a: || b:``)."""
+    from ..exceptions import MethodIncompatibility
+
+    levels = list(result._nested_groups)
+    vc = result.variance_components
+    names = [k for k in vc if k.startswith(("var(", "cov(")) and "|" in k]
+    if result._crossed or names != [f"var(_cons|{lv})" for lv in levels]:
+        raise MethodIncompatibility(
+            "icc() after a several-level GLMM needs nested levels with random "
+            f"intercepts only; this fit has {names}.",
+            recovery_hint="Refit without random slopes or crossed factors.",
+        )
+    if result.scale_effects is not None:
+        raise MethodIncompatibility(
+            "icc() is not defined with scale_covariates=: the latent error "
+            "variance differs between observations.",
+            recovery_hint="Refit without scale_covariates=.",
+        )
+    if component == "_cons":
+        component = levels[0]
+    if component not in levels:
+        raise KeyError(
+            f"level {component!r} not found; available: {levels} (outer level first)"
+        )
+    s2 = np.array([float(vc[f"var(_cons|{lv})"]) for lv in levels])
+    gaussian = result.family == "gaussian"
+    if gaussian:
+        var_e = float(vc["var(Residual)"])
+    elif result.family in ("binomial", "ordinal"):
+        var_e = _LATENT_VAR[result.link]
+    else:
+        raise MethodIncompatibility(
+            f"icc() is not defined for a {result.family!r} GLMM: there is no "
+            "residual variance on the linear-predictor scale.",
+            recovery_hint="Use a Gaussian, binary or ordered model.",
+        )
+    total = float(s2.sum()) + var_e
+    k = levels.index(component) + 1
+    rho = float(s2[:k].sum() / total)
+    se = np.nan
+    if result._cov_full is not None:
+        p = len(result.fixed_effects)
+        cov_type = result._cov_type
+        factor = [
+            _log_var_factor(
+                cov_type if not cov_type.startswith("{") else _stored_dict(cov_type)[lv]
+            )
+            for lv in levels
+        ]
+        g = np.zeros(result._cov_full.shape[0])
+        inside = np.arange(len(levels)) < k
+        g[p : p + len(levels)] = np.asarray(factor) * s2 * (inside - rho) / total
+        if gaussian:
+            g[-1] = -rho * var_e / total
+        se = float(np.sqrt(g @ result._cov_full @ g))
+    lo, hi = _logit_ci(rho, se, alpha)
+    return ICCResult(rho, se, lo, hi, alpha)
+
+
+def _stored_dict(text: str) -> Dict[str, str]:
+    """The per-level covariance dict a fit stores as text."""
+    import ast
+
+    return dict(ast.literal_eval(text))
+
+
 def icc(
     result: Any,
     component: str = "_cons",
@@ -118,10 +196,12 @@ def icc(
     * after :func:`statspai.mixed` (and ``meglm(family='gaussian')``)
       ``ρ = σ²_u / (σ²_u + σ²_e)``;
     * after :func:`statspai.melogit` / :func:`statspai.meologit` the latent
-      -variable ICC ``ρ = σ²_u / (σ²_u + π²/3)``;
+      -variable ICC ``ρ = σ²_u / (σ²_u + π²/3)`` (probit link: 1, cloglog:
+      π²/6 in place of π²/3);
     * after a three-level nested :func:`statspai.mixed` fit, the level ICCs
-      ``σ²_s / total`` (``component`` = outer level) and
-      ``(σ²_s + σ²_c) / total`` (inner level).
+      ``σ²_s / total`` (``component`` = outer level, also the default) and
+      ``(σ²_s + σ²_c) / total`` (inner level); likewise after nested
+      binary, ordered and Gaussian GLMMs.
 
     The standard error is the delta method on the observed-information
     covariance of the variance parameters (the inverse Hessian of the
@@ -137,7 +217,8 @@ def icc(
         ``meglm(family='gaussian')``, with a random intercept only.
     component
         Random-intercept name (``"_cons"``); for a three-level fit the
-        grouping column of the level whose ICC is wanted.
+        grouping column of the level whose ICC is wanted (``"_cons"`` there
+        means the outer level).
     alpha
         Significance level for the confidence interval.  Default 0.05.
     n_boot
@@ -186,21 +267,41 @@ def icc(
     # ---- three-level nested mixed() ---------------------------------------
     if getattr(result, "_cov_type", None) == "three-level-nested":
         levels = [k[len("var(_cons|") : -1] for k in vc if k.startswith("var(_cons|")]
+        if component == "_cons":
+            # The default names no level: report the outer one, the first
+            # row of Stata's ``estat icc`` table.
+            component = levels[0]
         if component not in levels:
             raise KeyError(
                 f"level {component!r} not found; available: {levels} "
                 "(outer level first)"
             )
-        s2 = [float(vc[f"var(_cons|{lv})"]) for lv in levels]
-        total = sum(s2) + float(vc["var(Residual)"])
-        rho = sum(s2[: levels.index(component) + 1]) / total
-        warnings.warn(
-            "icc(): standard errors are not available for three-level fits; "
-            "se and the confidence interval are NaN.",
-            RuntimeWarning,
-            stacklevel=2,
+        s2 = np.array(
+            [float(vc[f"var(_cons|{lv})"]) for lv in levels]
+            + [float(vc["var(Residual)"])]
         )
-        return ICCResult(float(rho), np.nan, np.nan, np.nan, alpha)
+        k = levels.index(component) + 1
+        total = float(s2.sum())
+        rho = float(s2[:k].sum() / total)
+        se = np.nan
+        C3 = getattr(result, "_theta_cov", None)
+        if C3 is not None and np.shape(C3) == (len(s2), len(s2)):
+            # d rho / d log s2_i = s2_i (1{i <= k} - rho) / total
+            g = s2 * ((np.arange(len(s2)) < k) - rho) / total
+            se = float(np.sqrt(max(float(g @ np.asarray(C3) @ g), 0.0)))
+        if not np.isfinite(se):
+            warnings.warn(
+                "icc(): the observed-information Hessian of the variance "
+                "parameters is not positive definite (boundary fit?); se and "
+                "the confidence interval are NaN.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        lo, hi = _logit_ci(rho, se, alpha)
+        return ICCResult(rho, se, lo, hi, alpha)
+
+    if getattr(result, "_nested_groups", None):
+        return _nested_glmm_icc(result, component, alpha)
 
     key = f"var({component})"
     if key not in vc:
@@ -221,13 +322,7 @@ def icc(
     family = getattr(result, "family", None)
     is_glmm = hasattr(result, "_cov_full")
     if is_glmm and family in ("binomial", "ordinal"):
-        if getattr(result, "link", "logit") != "logit":
-            raise MethodIncompatibility(
-                "icc() latent-scale residual variance is defined here for the "
-                "logit link only.",
-                diagnostics={"link": getattr(result, "link", None)},
-            )
-        var_e = _LATENT_LOGIT_VAR
+        var_e = _LATENT_VAR[getattr(result, "link", "logit")]
     elif "var(Residual)" in vc:
         var_e = float(vc["var(Residual)"])
     else:

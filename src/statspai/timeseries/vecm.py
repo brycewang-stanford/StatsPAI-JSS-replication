@@ -16,15 +16,14 @@ coefficients per equation), fit statistics use the maximum-likelihood one.
 
 from __future__ import annotations
 
-from typing import Any, ClassVar, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
-from scipy import stats
 
 from .._input_validation import check_columns
-from .._result_serialize import ResultProtocolMixin
 from ..exceptions import DataInsufficient, MethodIncompatibility
+from ._vecm_result import VECResult
 from .ardl import _check_alpha
 from .var import _consecutive_rows, _require_independent_series
 
@@ -37,383 +36,6 @@ _TREND_ALIASES = {
     "rt": "rt", "rtrend": "rt",
     "ct": "ct", "trend": "ct",
 }  # fmt: skip
-
-
-class VECResult(ResultProtocolMixin):
-    """Fitted vector error-correction model.
-
-    Attributes
-    ----------
-    alpha : pandas.DataFrame
-        Adjustment coefficients, one row per equation and one column per
-        cointegrating relation.
-    beta : pandas.DataFrame
-        Cointegrating vectors (columns ``_ce1`` ...), normalised so that the
-        first ``rank`` rows are the identity. Rows ``_cons`` / ``_trend``
-        hold the deterministic terms inside the relation.
-    beta_se : pandas.DataFrame
-        Standard errors of ``beta``; ``NaN`` for the normalised entries and
-        for a constant that is identified only through the equations.
-    coefs : dict of DataFrame
-        For each equation ``D_<name>``: ``coef`` and ``se`` of the lagged
-        cointegrating relation(s) (``L._ce1``), the lagged differences
-        (``LD.<name>``, ``L2D.<name>`` ...) and the deterministic terms.
-    sigma_ml : pandas.DataFrame
-        Maximum-likelihood residual covariance.
-
-    Examples
-    --------
-    >>> import numpy as np, pandas as pd
-    >>> import statspai as sp
-    >>> rng = np.random.default_rng(0)
-    >>> common = np.cumsum(rng.normal(size=300))
-    >>> df = pd.DataFrame({
-    ...     "y": common + rng.normal(scale=0.5, size=300),
-    ...     "x": 0.5 * common + rng.normal(scale=0.5, size=300),
-    ... })
-    >>> fit = sp.vec(df, ["y", "x"], lags=1, rank=1)
-    >>> type(fit).__name__
-    'VECResult'
-    >>> list(fit.beta.index)
-    ['y', 'x', '_cons']
-    >>> list(fit.coefs)
-    ['D_y', 'D_x']
-    >>> fit.lm_test(2).shape
-    (2, 4)
-    """
-
-    _citation_keys: ClassVar[Tuple[str, ...]] = ("johansen1991estimation",)
-
-    def __init__(self, **fields: Any) -> None:
-        self.var_names: List[str] = fields["var_names"]
-        self.rank: int = fields["rank"]
-        self.lags: int = fields["lags"]
-        self.trend: str = fields["trend"]
-        self.n_obs: int = fields["n_obs"]
-        self.alpha: pd.DataFrame = fields["alpha"]
-        self.beta: pd.DataFrame = fields["beta"]
-        self.beta_se: pd.DataFrame = fields["beta_se"]
-        self.coefs: Dict[str, pd.DataFrame] = fields["coefs"]
-        self.residuals: pd.DataFrame = fields["residuals"]
-        self.sigma_ml: pd.DataFrame = fields["sigma_ml"]
-        self.log_likelihood: float = fields["log_likelihood"]
-        self.det_sigma: float = fields["det_sigma"]
-        self.aic: float = fields["aic"]
-        self.hqic: float = fields["hqic"]
-        self.bic: float = fields["bic"]
-        self.n_params: int = fields["n_params"]
-        self.eigenvalues: np.ndarray = fields["eigenvalues"]
-        self._X: np.ndarray = fields["X"]
-        self._dY: np.ndarray = fields["dY"]
-        self._levels: np.ndarray = fields["levels"]
-        self._B: np.ndarray = fields["B"]
-        self._omega: np.ndarray = fields["omega"]
-        self._bread: np.ndarray = fields["bread"]
-
-    # ------------------------------------------------------------- tables
-    def equation_table(self) -> pd.DataFrame:
-        """Per equation: number of coefficients, root MSE (divisor ``T -
-        d``), R-squared about zero, and the Wald chi-squared that every
-        coefficient of the equation is zero."""
-        T, d = self._X.shape
-        resid = self.residuals.to_numpy()
-        inverse = np.linalg.inv(self._bread)
-        rows = []
-        for i, name in enumerate(self.var_names):
-            rss = float(resid[:, i] @ resid[:, i])
-            y = self._dY[:, i]
-            b = self._B[:, i]
-            chi2 = float(b @ inverse @ b) / self._omega[i, i]
-            rows.append(
-                {
-                    "equation": f"D_{name}",
-                    "parms": d,
-                    "rmse": float(np.sqrt(rss / (T - d))),
-                    "r2": 1.0 - rss / float(y @ y),
-                    "chi2": chi2,
-                    "p": float(stats.chi2.sf(chi2, d)),
-                }
-            )
-        return pd.DataFrame(rows).set_index("equation")
-
-    def companion(self) -> np.ndarray:
-        """Companion matrix of the VAR in levels the model implies."""
-        k, r, m = len(self.var_names), self.rank, self.lags
-        alpha = self.alpha.to_numpy()
-        beta = self.beta.to_numpy()[:k, :]
-        gammas = [self._B[r + j * k : r + (j + 1) * k, :].T for j in range(m)]
-        A = []
-        for i in range(1, m + 2):
-            a = np.zeros((k, k))
-            if i == 1:
-                a += np.eye(k) + alpha @ beta.T
-            if i <= m:
-                a += gammas[i - 1]
-            if i >= 2:
-                a -= gammas[i - 2]
-            A.append(a)
-        p = m + 1
-        comp = np.zeros((k * p, k * p))
-        comp[:k, :] = np.hstack(A)
-        if p > 1:
-            comp[k:, :-k] = np.eye(k * (p - 1))
-        return comp
-
-    # ------------------------------------------------- dynamics, forecasts
-    def _ma_weights(self, periods: int) -> np.ndarray:
-        """Responses of the levels to a unit forecast error, ``Phi[s]``
-        for ``s = 0 .. periods``, from the VAR in levels the model implies."""
-        k = len(self.var_names)
-        p = self.lags + 1
-        top = self.companion()[:k, :]
-        A = [top[:, i * k : (i + 1) * k] for i in range(p)]
-        phi = np.zeros((periods + 1, k, k))
-        phi[0] = np.eye(k)
-        for s in range(1, periods + 1):
-            for i in range(1, min(s, p) + 1):
-                phi[s] += A[i - 1] @ phi[s - i]
-        return phi
-
-    def irf(
-        self,
-        periods: int = 20,
-        impulse: Optional[str] = None,
-        response: Optional[str] = None,
-        orthogonal: bool = True,
-        *,
-        sigma_df: str = "ml",
-    ) -> Dict[str, Any]:
-        """Impulse responses of the levels.
-
-        Because the system has ``K - r`` unit roots, a shock can move the
-        levels for good: the responses settle at a constant that need not
-        be zero, where those of a stationary VAR die out.
-
-        Parameters
-        ----------
-        periods : int, default 20
-            Horizon; responses are returned for periods ``0 .. periods``.
-        impulse, response : str, optional
-            Restrict to one shock or one responding variable.
-        orthogonal : bool, default True
-            Responses to one-standard-deviation orthogonalised shocks, by
-            the Cholesky factor of the residual covariance in the order
-            of the variables. With ``False``, responses to a unit
-            forecast error in one equation.
-        sigma_df : {'ml', 'unbiased'}, default 'ml'
-            Divisor of that residual covariance. ``'ml'``: ``T``, the
-            maximum-likelihood estimate (``sigma_ml``). ``'unbiased'``:
-            ``T - d`` with ``d`` the coefficients of one equation, the
-            covariance behind the coefficient standard errors; this is
-            what Stata's ``irf create`` and ``fcast compute`` use after
-            ``vec``, so its orthogonalised responses are those of
-            ``'ml'`` times ``sqrt(T / (T - d))``.
-
-        Returns
-        -------
-        dict
-            ``'irf'``: ``{"<impulse> -> <response>": array}``;
-            ``'periods'``: ``0 .. periods``. The layout of
-            :func:`statspai.irf`.
-
-        Notes
-        -----
-        No confidence bands are computed. The ordering matters for the
-        orthogonalised responses exactly as in a VAR.
-        """
-        names = self.var_names
-        for label, value in (("impulse", impulse), ("response", response)):
-            if value is not None and value not in names:
-                raise MethodIncompatibility(
-                    f"vec.irf: {label} {value!r} is not a variable of the model.",
-                    recovery_hint=f"Choose one of {names}.",
-                )
-        periods = int(periods)
-        if periods < 0:
-            raise MethodIncompatibility("vec.irf: periods must be non-negative.")
-        phi = self._ma_weights(periods)
-        if orthogonal:
-            phi = phi @ np.linalg.cholesky(self._sigma(sigma_df, "vec.irf"))
-        out = {}
-        for j, shock in enumerate(names):
-            if impulse is not None and shock != impulse:
-                continue
-            for i, resp in enumerate(names):
-                if response is not None and resp != response:
-                    continue
-                out[f"{shock} -> {resp}"] = phi[:, i, j].copy()
-        return {"irf": out, "periods": list(range(periods + 1))}
-
-    def _sigma(self, sigma_df: str, who: str) -> np.ndarray:
-        """Residual covariance with divisor ``T`` or ``T - d``."""
-        if sigma_df == "ml":
-            return np.asarray(self.sigma_ml.to_numpy(), dtype=float)
-        if sigma_df == "unbiased":
-            return np.asarray(self._omega, dtype=float)
-        raise MethodIncompatibility(
-            f"{who}: sigma_df must be 'ml' or 'unbiased', got {sigma_df!r}.",
-            recovery_hint="'unbiased' reproduces Stata's irf / fcast after vec.",
-        )
-
-    def fevd(self, periods: int = 20) -> pd.DataFrame:
-        """Forecast-error variance decomposition of the levels under the
-        Cholesky ordering of the variables.
-
-        One row per shock, response and period: the share of the
-        ``period``-step forecast-error variance of ``response`` due to the
-        orthogonalised innovation of ``shock`` (zero at ``period = 0``, as
-        in Stata's ``irf table fevd``). The shares do not depend on the
-        divisor of the residual covariance.
-        """
-        from .svar import fevd_shares
-
-        names = self.var_names
-        theta = self._ma_weights(int(periods)) @ np.linalg.cholesky(
-            self.sigma_ml.to_numpy()
-        )
-        shares = fevd_shares(theta)
-        rows = [
-            {"shock": shock, "response": resp, "period": s,
-             "fevd": float(shares[s, i, j])}
-            for j, shock in enumerate(names)
-            for i, resp in enumerate(names)
-            for s in range(int(periods) + 1)
-        ]  # fmt: skip
-        return pd.DataFrame(rows)
-
-    def forecast(
-        self, steps: int = 1, alpha: float = 0.05, *, sigma_df: str = "ml"
-    ) -> pd.DataFrame:
-        """Dynamic forecasts of the levels ``steps`` periods past the sample.
-
-        Each forecast feeds the next through the error-correction
-        equations, deterministic terms included. The standard error is the
-        root of ``sum_i Phi_i Sigma Phi_i'``; it treats the coefficients as
-        known, so it understates the uncertainty in short samples, and it
-        grows without bound with the horizon because the levels are
-        integrated. ``Sigma`` is the maximum-likelihood residual covariance
-        (``sigma_df='ml'``, divisor ``T``) or, with
-        ``sigma_df='unbiased'``, the one with divisor ``T - d`` that
-        Stata's ``fcast compute`` uses after ``vec`` (see :meth:`irf`).
-
-        Returns
-        -------
-        pandas.DataFrame
-            Indexed by horizon ``1 .. steps`` with, for each variable, the
-            columns ``<name>``, ``<name>_se``, ``<name>_lower`` and
-            ``<name>_upper``.
-        """
-        steps = int(steps)
-        if steps < 1:
-            raise MethodIncompatibility(
-                "vec.forecast: steps must be at least 1.", recovery_hint="Use steps=1."
-            )
-        names = self.var_names
-        k, m, T = len(names), self.lags, self.n_obs
-        beta = self.beta
-        beta_y = beta.loc[names].to_numpy()
-        cons = beta.loc["_cons"].to_numpy() if "_cons" in beta.index else 0.0
-        slope = beta.loc["_trend"].to_numpy() if "_trend" in beta.index else 0.0
-        levels = [row for row in self._levels[-(m + 1) :]]  # oldest first
-        phi = self._ma_weights(steps)
-        sigma = self._sigma(sigma_df, "vec.forecast")
-        mse = np.zeros((k, k))
-        z = float(stats.norm.ppf(1.0 - alpha / 2.0))
-        rows = []
-        for h in range(1, steps + 1):
-            clock = float(T + h)
-            # the relation is dated t - 1, and so is its trend
-            ce = levels[-1] @ beta_y + cons + slope * (clock - 1.0)
-            parts = [np.atleast_1d(ce)]
-            parts += [levels[-j] - levels[-j - 1] for j in range(1, m + 1)]
-            if self.trend in ("c", "rt", "ct"):
-                parts.append(np.ones(1))
-            if self.trend == "ct":
-                parts.append(np.array([clock]))
-            point = levels[-1] + np.concatenate(parts) @ self._B
-            levels.append(point)
-            mse = mse + phi[h - 1] @ sigma @ phi[h - 1].T
-            se = np.sqrt(np.diag(mse))
-            row: Dict[str, float] = {}
-            for i, name in enumerate(names):
-                row[name] = float(point[i])
-                row[f"{name}_se"] = float(se[i])
-                row[f"{name}_lower"] = float(point[i] - z * se[i])
-                row[f"{name}_upper"] = float(point[i] + z * se[i])
-            rows.append(row)
-        return pd.DataFrame(rows, index=pd.RangeIndex(1, steps + 1, name="horizon"))
-
-    def stability(self) -> pd.DataFrame:
-        """Eigenvalues of the companion matrix (Stata ``vecstable``).
-
-        A VECM with ``K`` series and rank ``r`` has ``K - r`` eigenvalues
-        equal to one by construction (``attrs['unit_moduli']``); the model
-        is stable when the others lie inside the unit circle
-        (``attrs['stable']``).
-        """
-        eig = np.linalg.eigvals(self.companion())
-        eig = eig[np.argsort(-np.abs(eig), kind="stable")]
-        table = pd.DataFrame(
-            {"real": eig.real, "imaginary": eig.imag, "modulus": np.abs(eig)}
-        )
-        imposed = len(self.var_names) - self.rank
-        table.attrs["unit_moduli"] = imposed
-        table.attrs["stable"] = bool(np.all(np.abs(eig[imposed:]) < 1.0 - 1e-8))
-        return table
-
-    def lm_test(self, lags: int = 2) -> pd.DataFrame:
-        """LM test for residual autocorrelation at each lag order (Stata
-        ``veclmar``): ``(T - d - 0.5) log(|Sigma| / |Sigma_s|)`` from the
-        equations re-estimated, at the fitted cointegrating relation, with
-        the residuals lagged ``s`` periods added (zeros where the lag does
-        not exist); ``d`` counts the coefficients of one augmented
-        equation. Chi-squared with ``K^2`` degrees of freedom."""
-        resid = self.residuals.to_numpy()
-        T, k = resid.shape
-        det0 = float(np.linalg.det(resid.T @ resid / T))
-        rows = []
-        for s in range(1, lags + 1):
-            if s >= T:
-                raise DataInsufficient(
-                    f"lag {s} is not available with {T} observations.",
-                    recovery_hint="Lower the number of lags.",
-                )
-            lagged = np.zeros_like(resid)
-            lagged[s:] = resid[:-s]
-            aug = np.column_stack([self._X, lagged])
-            u = self._dY - aug @ np.linalg.lstsq(aug, self._dY, rcond=None)[0]
-            det_s = float(np.linalg.det(u.T @ u / T))
-            chi2 = (T - aug.shape[1] - 0.5) * np.log(det0 / det_s)
-            rows.append((s, chi2, k * k, float(stats.chi2.sf(chi2, k * k))))
-        return pd.DataFrame(rows, columns=["lag", "chi2", "df", "p"])
-
-    def summary(self) -> str:
-        lines = [
-            "Vector error-correction model",
-            "=" * 66,
-            f"Rank: {self.rank:<6d} Lagged differences: {self.lags:<6d} "
-            f"N obs: {self.n_obs}",
-            f"Log-lik: {self.log_likelihood:.4f}   AIC: {self.aic:.4f}   "
-            f"HQIC: {self.hqic:.4f}   SBIC: {self.bic:.4f}",
-            "=" * 66,
-        ]
-        from .cointegration import _TREND_CASES
-
-        case = _TREND_CASES.get(str(getattr(self, "trend", None)))
-        if case is not None:
-            lines.insert(4, f"Deterministic terms: {case}")
-        for eq, table in self.coefs.items():
-            lines += ["", f"Equation: {eq}", "-" * 66]
-            lines.append(f"{'':<16s}{'Coef':>12s}{'SE':>12s}{'z':>9s}{'P>|z|':>9s}")
-            for name, row in table.iterrows():
-                z = row["coef"] / row["se"] if row["se"] > 0 else np.nan
-                lines.append(
-                    f"{name:<16s}{row['coef']:>12.6f}{row['se']:>12.6f}"
-                    f"{z:>9.2f}{2 * stats.norm.sf(abs(z)):>9.3f}"
-                )
-        lines += ["", "Cointegrating equations (beta)", "-" * 66]
-        lines.append(self.beta.to_string(float_format=lambda v: f"{v:.6f}"))
-        return "\n".join(lines)
 
 
 def _residualise(A: np.ndarray, Z: np.ndarray) -> np.ndarray:
@@ -431,6 +53,10 @@ def vec(
     rank: int = 1,
     trend: str = "c",
     alpha: float = 0.05,
+    alpha_constraints: Optional[Any] = None,
+    beta_constraints: Optional[Any] = None,
+    exog: Optional[Sequence[str]] = None,
+    season: Optional[int] = None,
 ) -> VECResult:
     """Vector error-correction model (Johansen maximum likelihood).
 
@@ -457,6 +83,36 @@ def vec(
         ``rconstant`` / ``none`` / ``rtrend`` / ``trend`` are accepted.
     alpha : float, default 0.05
         One minus the confidence level (kept on the result for reporting).
+    alpha_constraints : str, list of str or dict, optional
+        Linear restrictions on the adjustment coefficients (Stata's ``vec
+        ..., aconstraints()``), written ``"[D_<variable>]L._ce<j> = value"``
+        or ``"D_<variable>:L1._ce<j> = value"``; linear combinations such as
+        ``"[D_y]L._ce1 - [D_x]L._ce1 = 0"`` are allowed.
+    beta_constraints : str, list of str or dict, optional
+        Linear restrictions on the cointegrating vectors (Stata's
+        ``bconstraints()``), written ``"[_ce<j>]<variable> = value"`` (rows
+        ``_cons`` / ``_trend`` with ``trend='rc'`` / ``'rt'``). They
+        replace the default normalisation, so they must identify ``beta``
+        (``r`` restrictions per relation, e.g. a 1 and ``r - 1`` zeros).
+        With either kind of restriction the model is estimated by restricted
+        maximum likelihood (the switching algorithm), the short-run
+        coefficients by seemingly unrelated regression under the alpha
+        restrictions, and ``restriction_test`` holds the likelihood-ratio
+        test against the unrestricted model when there are
+        over-identifying restrictions.
+    exog : sequence of str, optional
+        Columns of ``data`` that enter every equation unrestricted, dated
+        like the differences (Stata's ``vec, sindicators()``, the
+        ``dumvar=`` of ``urca::ca.jo``): seasonal or intervention dummies.
+        They are partialled out before the reduced-rank regression and
+        reported in ``coefs`` after the lagged differences.
+    season : int, optional
+        Add ``season - 1`` centred seasonal dummies (``sd1`` ...), as
+        ``urca::ca.jo(season=)``; the first row of ``data`` is the first
+        season. With a constant they span the same space as Stata's 0/1
+        indicators (``vec, sindicators()``), so ``alpha``, ``beta``, the
+        short-run coefficients and the likelihood are the same and only
+        the constant and the dummy coefficients differ.
 
     Returns
     -------
@@ -473,6 +129,12 @@ def vec(
     the constant of the cointegrating relation (no standard error, it is
     not separately estimated) and ``gamma`` as the constant of each
     equation.
+
+    The coefficient standard errors use the residual covariance over ``T -
+    d`` with ``d = floor(n_params / K)``, the parameters of the whole model
+    (short-run coefficients, ``alpha`` and the free elements of ``beta``)
+    averaged over the equations, rounded down: Stata's ``vec`` convention.
+    ``n_params`` is reported on the result.
 
     The cointegrating vector is super-consistent, but its normalisation is a
     choice: a relation that is insignificant in the first variable cannot be
@@ -497,7 +159,7 @@ def vec(
 
     References
     ----------
-    johansen1991estimation; lutkepohl2005new
+    johansen1991estimation; lutkepohl2005new; boswijk2004identifying
     """
     case = _TREND_ALIASES.get(str(trend).lower())
     if case is None:
@@ -526,11 +188,19 @@ def vec(
             "differences).",
         )
     _check_alpha(alpha, "sp.vec")
-    levels = _consecutive_rows(data[names], "sp.vec").to_numpy(dtype=float)
+    from ._coint_exog import check_full_rank, levels_and_exog
+
+    levels, extra, extra_names, phase = levels_and_exog(
+        data, names, exog, season, "sp.vec"
+    )
+    n_dummies = phase[0] - 1 if phase else 0
+    used = names + extra_names[: len(extra_names) - n_dummies]
+    sample_index = _consecutive_rows(data[used], "sp.vec").index
     _require_independent_series(levels, names, "sp.vec", constant=case != "n")
     n = levels.shape[0]
     T = n - lags - 1
-    d = rank + k * lags + {"n": 0, "rc": 0, "c": 1, "rt": 1, "ct": 2}[case]
+    n_ex = len(extra_names)
+    d = rank + k * lags + n_ex + {"n": 0, "rc": 0, "c": 1, "rt": 1, "ct": 2}[case]
     if T <= d + k:
         raise DataInsufficient(
             f"sp.vec: {n} observations are too few for {lags} lagged "
@@ -543,6 +213,9 @@ def vec(
     lagged_levels = levels[lags:-1]
     blocks = [dY[lags - j : len(dY) - j] for j in range(1, lags + 1)]
     Z = np.hstack(blocks) if blocks else np.empty((T, 0))
+    if n_ex:
+        # dated like the differences they explain
+        Z = np.column_stack([Z, extra[lags + 1 :]])
     # the trend counts the estimation sample: 1 at its first observation
     # (Stata's convention; it fixes the constants, not the slopes)
     clock = np.arange(1, T + 1, dtype=float)
@@ -556,6 +229,8 @@ def vec(
         # the relation is dated t - 1, and so is its trend
         lagged_levels = np.column_stack([lagged_levels, clock - 1.0])
     k1 = lagged_levels.shape[1]
+    if n_ex:
+        check_full_rank(Z, extra_names, "sp.vec")
 
     R0, R1 = _residualise(target, Z), _residualise(lagged_levels, Z)
     S00, S11, S01 = R0.T @ R0 / T, R1.T @ R1 / T, R0.T @ R1 / T
@@ -576,18 +251,68 @@ def vec(
         )
     beta = V[:, :rank] @ np.linalg.inv(head)
 
+    inside = {"rc": ["_cons"], "rt": ["_trend"]}.get(case, [])
+    restricted = alpha_constraints is not None or beta_constraints is not None
+    cns_fit: Dict[str, Any] = {}
+    if restricted:
+        from ._vec_constrained import free_dimension, parse_vec_constraints, switching
+
+        acns, bcns, a_text, b_text = parse_vec_constraints(
+            alpha_constraints, beta_constraints, names, names + inside, rank
+        )
+        ll_unrestricted = (
+            -0.5
+            * T
+            * (
+                k * (1.0 + np.log(2.0 * np.pi))
+                + np.linalg.slogdet(S00)[1]
+                + np.sum(np.log(1.0 - eigvals[:rank]))
+            )
+        )
+        sw = switching(S00, S01, S11, T, rank, beta, acns, bcns)
+        beta = sw["beta"]
+        cns_fit = {
+            "sw": sw,
+            "acns": acns,
+            "a_text": a_text,
+            "b_text": b_text,
+            "ll_unrestricted": float(ll_unrestricted),
+            "free": free_dimension(sw["alpha"], beta, sw["a_par"], sw["b_par"]),
+        }
+
+    def fit_equations(X: np.ndarray) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+        if not restricted or cns_fit["acns"] is None:
+            return np.linalg.lstsq(X, target, rcond=None)[0], None
+        from ._var_constrained import fit_constrained
+        from ._vec_constrained import alpha_cns_on_equations
+
+        C_a, q_a = cns_fit["acns"]
+        C = alpha_cns_on_equations(C_a, k, rank, X.shape[1])
+        out = fit_constrained(X, target, C, q_a, isure=True)
+        return out["B"], out["vcov"]
+
     ce = lagged_levels @ beta
     X = np.column_stack([ce, Z])
-    B = np.linalg.lstsq(X, target, rcond=None)[0]
+    B, V_sur = fit_equations(X)
     resid = target - X @ B
     sigma_ml = resid.T @ resid / T
-    # degrees of freedom of the coefficient covariance: the coefficients of
-    # one equation, plus the constant when it sits inside the relation
-    d_omega = d + (1 if case in ("rc", "rt") else 0)
+    # Stata's vec: every parameter of the model (short-run coefficients,
+    # alpha, the free elements of beta; with restrictions, the rank of
+    # their Jacobian) over K, rounded down
+    n_params = (
+        k * rank
+        + (k1 - rank) * rank
+        + k * k * lags
+        + k * n_ex
+        + k * {"n": 0, "rc": 0, "c": 1, "rt": 1, "ct": 2}[case]
+    )
+    n_unrestricted = int(n_params)
+    if restricted:
+        n_params = n_unrestricted - (k * rank + (k1 - rank) * rank) + cns_fit["free"]
+    d_omega = int(n_params) // k
     omega = resid.T @ resid / (T - d_omega)
     a = B[:rank].T  # K x r
 
-    inside = {"rc": ["_cons"], "rt": ["_trend"]}.get(case, [])
     beta_full = pd.DataFrame(
         beta,
         index=names + inside,
@@ -625,32 +350,47 @@ def vec(
         beta_full.loc["_cons"] = mu
         beta_se.loc["_cons"] = np.nan
         X = np.column_stack([ce + mu + shift, Z])
-        B = np.linalg.lstsq(X, target, rcond=None)[0]
+        B, V_sur = fit_equations(X)
     bread = np.linalg.inv(X.T @ X)
 
     labels = [f"L._ce{j + 1}" for j in range(rank)]
     for j in range(1, lags + 1):
         prefix = "LD." if j == 1 else f"L{j}D."
         labels += [prefix + name for name in names]
+    labels += extra_names
     if case in ("c", "rt", "ct"):
         labels.append("_cons")
     if case == "ct":
         labels.append("_trend")
     coefs = {}
+    m_eq = X.shape[1]
     for i, name in enumerate(names):
-        coefs[f"D_{name}"] = pd.DataFrame(
-            {"coef": B[:, i], "se": np.sqrt(omega[i, i] * np.diag(bread))},
-            index=labels,
-        )
+        if V_sur is not None:
+            # Stata's vec: Omega over T - d here too
+            block = np.diag(V_sur)[i * m_eq : (i + 1) * m_eq] * T / (T - d_omega)
+            se_eq = np.sqrt(np.clip(block, 0.0, None))
+        else:
+            se_eq = np.sqrt(omega[i, i] * np.diag(bread))
+        coefs[f"D_{name}"] = pd.DataFrame({"coef": B[:, i], "se": se_eq}, index=labels)
 
     det = float(np.linalg.det(sigma_ml))
     ll = -0.5 * T * k * (1.0 + np.log(2.0 * np.pi)) - 0.5 * T * np.log(det)
-    n_params = (
-        k * rank
-        + (k1 - rank) * rank
-        + k * k * lags
-        + k * {"n": 0, "rc": 0, "c": 1, "rt": 1, "ct": 2}[case]
-    )
+    fields: Dict[str, Any] = {}
+    if restricted:
+        from ._vec_constrained import finish_restricted
+
+        fields = finish_restricted(
+            cns_fit,
+            beta_full,
+            beta_se,
+            S11,
+            T,
+            float(ll),
+            n_unrestricted,
+            int(n_params),
+            V_sur,
+            T / (T - d_omega),
+        )
     return VECResult(
         var_names=names,
         rank=rank,
@@ -678,4 +418,9 @@ def vec(
         B=B,
         omega=omega,
         bread=bread,
+        beta_cov=cov_beta,
+        exog_names=extra_names,
+        season=phase,
+        index=sample_index,
+        **fields,
     )

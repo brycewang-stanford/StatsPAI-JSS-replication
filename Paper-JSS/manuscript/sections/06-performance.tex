@@ -1,54 +1,57 @@
 \section{Computational performance}\label{sec:performance}
 
-The timing study asks one narrow question about four suite estimators: on
-routine work, on identical inputs and tasks, are these entry points slower
-than their references? It is not a claim of general speed superiority.
+We compare elapsed time for four estimators on matched tasks. Each
+comparison holds the input, requested outputs, and thread count fixed.
 
 \subsection{Benchmark protocol}
 
-A speed ratio compares two implementations only if both perform the same
-task on the same input. Every input is drawn once, in \proglang{Python},
-written as CSV at round-trip precision, and read by \emph{both} sides. Each
-side records the SHA-256 of the file it read, and the comparator refuses a
-row whose two sides read different data or come from different runs. Outside the timed call each side records its target
-quantity, so the table can show that the two solved the same problem. Both
-sides run on one thread (\pkg{fixest}, \pkg{data.table}
-\citep{barrett2026datatable}, BLAS, and \pkg{Numba} pinned), on one machine
-(Apple Silicon arm64, 8 physical cores, 24~GB, macOS~26), with \statspai{}
-\StatsPAIVersion{} and \pkg{did} 2.5.1. Times are medians over repetitions
-after a warmup, so they exclude import and compilation time, and each step
-ran only while the machine's load stayed below a stated bound.
+We generate each input once in \proglang{Python} and save it as a CSV file
+at round-trip precision. Both implementations read that file and record its
+SHA-256 hash. The comparison script rejects mismatched hashes or run
+identifiers. Outside the timed call, each implementation records its target
+statistic so that we can verify agreement.
 
-The four tasks are these. \emph{HDFE} is OLS of \(y\) on two regressors with
-firm and year effects absorbed and iid standard errors,
-\(N \in \{10^4,10^5,10^6\}\), for \code{sp.fast.feols} and
-\pkg{fixest::feols}~\citep{berge2018efficient}. \emph{CS-DiD} is a balanced
-staggered panel of five periods and three cohorts with 1{,}000 to 25{,}000
-units: group-time ATTs by outcome regression against the never-treated,
-analytic standard errors, the joint pre-test, and the simple and dynamic
-aggregations, which \code{sp.callaway\_santanna} returns in one call and the
-reference in one \pkg{did::att\_gt} and two \pkg{did::aggte} calls.
-\emph{SCM} is a two-factor, 30-period panel with 20, 50, or 100 donors under
-the specification of \citet{abadie2010synthetic}, weights and gap only, for
-\code{sp.synth(method="classic")} and \pkg{Synth::synth} with
-\code{optimxmethod = "BFGS"} (that package's default also runs Nelder--Mead).
-The package's \emph{default} call is a different task and is reported
-separately in the archive.
-\emph{DML} is partially linear DML with linear nuisance learners and five
-folds, public-workflow construction included, \(N\) from 1{,}000 to 10{,}000, for \code{sp.dml(model="plr")} and
-\pkg{DoubleML} for \proglang{Python} in the same process. These are small,
-well-conditioned tasks. Clustered errors, many fixed-effect dimensions,
-several threads, and flexible learners were not timed.
+We report median elapsed times
+after warmup, excluding imports and compilation. Each step runs only below a
+specified system load. We use one Apple Silicon arm64 machine (8 physical
+cores, 24~GB, macOS~26) with \statspai{} \StatsPAIVersion{} and \pkg{did}
+2.5.1. We restrict \pkg{fixest}, \pkg{data.table}
+\citep{barrett2026datatable}, BLAS, and \pkg{Numba} to one thread.
+
+\emph{HDFE.} We regress \(y\) on two covariates, absorb firm and year
+effects, and compute iid SEs with \code{sp.fast.feols} and
+\pkg{fixest::feols} \citep{berge2018efficient}. Sample sizes are \(10^4\),
+\(10^5\), and \(10^6\).
+
+\emph{CS-DiD.} A balanced panel follows
+1{,}000--25{,}000 units in three cohorts over five periods. We estimate
+group-time ATTs by outcome regression with never-treated controls and
+compute analytic SEs, the joint pre-test, and simple and dynamic aggregates.
+One call to \code{sp.callaway\_santanna} corresponds to one
+\pkg{did::att\_gt} and two \pkg{did::aggte} calls.
+
+\emph{SCM.} For a
+two-factor panel with 30 periods and 20, 50, or 100 donors, we compute only
+weights and the gap under the specification of \citet{abadie2010synthetic}.
+We compare \code{sp.synth(method="classic")} with \pkg{Synth::synth} using
+\code{optimxmethod = "BFGS"}. The archive reports the default \pkg{Synth}
+call separately because it also runs Nelder--Mead.
+
+\emph{DML.} We fit
+partially linear models with linear nuisance learners and five folds on
+1{,}000--10{,}000 observations. We time \code{sp.dml(model="plr")} and
+\proglang{Python} \pkg{DoubleML} in the same process, including construction
+of the model through each public interface. The benchmarks exclude clustered
+errors, many fixed-effect dimensions, multithreading, and flexible learners.
 
 \subsection{Measured performance results}
 
-Table~\ref{tab:track-c-perf} reports the largest size of each benchmark
-and Figure~\ref{fig:track-c-loglog} all measured sizes. In every row the
-two sides agree on the target quantity: to \(2\times10^{-14}\) or better for
-the HDFE coefficient, to \(4\times10^{-13}\) for the simple ATT, to at most
-\(5\times10^{-5}\) for the SCM gap, where two non-convex solvers land on the
-same solution, and to the printed digits of a standard error for DML, whose
-folds coincide under the shared seed.
+Table~\ref{tab:track-c-perf} reports the largest task in each family.
+Figure~\ref{fig:track-c-loglog} shows all sizes. Differences between
+implementations are at most \(2\times10^{-14}\) for the HDFE coefficient,
+\(4\times10^{-13}\) for the simple ATT, and \(5\times10^{-5}\) for the SCM
+gap. With a shared seed, DML uses identical folds and agrees to the reported
+SE precision.
 
 \input{tables/track_c_perf.tex}
 
@@ -63,28 +66,25 @@ enough to establish an asymptotic order.}
 \label{fig:track-c-loglog}
 \end{figure}
 
-For \emph{HDFE}, \statspai{} is faster at every size, by \(5.9\times\) at
-\(N=10^4\), \(3.3\times\) at \(10^5\), and \(2.4\times\) at \(10^6\) (0.031
-against 0.075 seconds). This result depends on the compiled Rust kernel
-(Section~\ref{sec:perfbackbone}). Without it, on release 1.39.0, \pkg{fixest}
-was \(1.6\times\) faster at \(10^6\), and it remains the reference to beat
-for users on a platform with no wheel. For \emph{Callaway--Sant'Anna},
-the two are level at 5{,}000 observations (\(1.1\times\)) and \statspai{} is
-\(2.2\times\) faster at 125{,}000 (0.036 against 0.079 seconds). For
-\emph{classical SCM} the two are level at 20 and 50 donors and \statspai{}
-is \(3.5\times\) faster at 100 (1.3 against 4.5 seconds). For \emph{DML PLR}
-with linear learners \statspai{} is slightly faster, by \(1.06\times\) to
-\(1.13\times\), which the table calls a tie, as it does any ratio below
-\(1.5\times\).
+With the Rust kernel (Section~\ref{sec:perfbackbone}), the ratios of
+\pkg{fixest} time to \statspai{} time are \(7.3\times\), \(3.3\times\), and \(2.4\times\) in
+order of increasing sample size. At one million observations the respective
+times are 0.074 and 0.031 seconds. Without the kernel, \pkg{fixest} was
+\(1.6\times\) faster than release 1.39.0 at that size. Users on platforms
+without a wheel should take this distinction into account.
 
-No comparison favours the reference at the largest size, and DML is a
-tie. The study supports a narrow claim. On the shared tasks measured
-here, these entry points are no slower than their references. It does not
-support a general claim that \proglang{Python} is faster. The overhead of
-the unified interface was not measured separately. Such ratios also date
-quickly. Across the releases of this package and its references, three of
-the four moved by a factor of about 4 to about 200 when one side shipped a
-faster implementation: under \pkg{did} 2.3.0 the Callaway--Sant'Anna
-reference took 0.457 seconds at the largest size, and before an exact inner
-solver, on release 1.34.0, the SCM task took \statspai{} 264 seconds at 100
-donors, against which \pkg{Synth} was \(58\) times faster.
+For
+Callaway--Sant'Anna the ratio rises from \(1.8\times\) at 5{,}000 observations to
+\(2.6\times\) at 125{,}000 (0.081 versus 0.031 seconds). For classical SCM, times
+are similar at 20 and 50 donors. At 100 donors, \pkg{Synth} takes 4.6
+seconds and \statspai{} takes 1.3, a ratio of \(3.5\times\). DML ratios range from
+\(1.02\times\) to \(1.08\times\). We classify ratios below \(1.5\times\) as ties.
+
+At the largest sizes, the measured calls are at least as fast as their
+references under these settings. The experiment does not isolate interface
+overhead or support a general ranking of languages. Changes to either
+implementation can reverse a comparison. Across releases, three ratios
+changed by factors of roughly 4 to 200. For example, \pkg{did} 2.3.0 took
+0.457 seconds on the largest panel. Before the exact inner solver,
+\statspai{} 1.34.0 took 264 seconds for 100 donors, giving \pkg{Synth} a
+\(58\)-fold advantage.

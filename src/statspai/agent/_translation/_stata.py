@@ -188,6 +188,9 @@ def _h_regress(cmd: StataCommand) -> Dict[str, Any]:
             args["robust"] = "hc2"
         if vce_sub_words:
             args["dfadjust"] = True
+            if len(vce_words) == 1 and cmd.weight and cmd.weight[0] == "pw":
+                # the degrees of freedom of [pw=] depend on the weights' unit
+                args["weights_as"] = "sampling"
         semantics.append(
             "vce(hc2 clustvar) -> vce='cr2', cluster=: the bias-reduced "
             "cluster variance with t(G - 1); dfadjust -> dfadjust=True, each "
@@ -347,12 +350,15 @@ def _h_xtgee(cmd: StataCommand) -> Dict[str, Any]:
         words = str(raw).lower().split()
         if words and words[0] in ("ar", "ar1") and words[1:] in ([], ["1"]):
             corstr = "ar1"
+        elif words[:1] == ["ar"] and len(words) == 2 and words[1].isdigit():
+            # corr(ar k), k >= 2: Stata's AR(k) estimator, sp.gee corstr='ark'
+            corstr = f"ar{int(words[1])}"
         else:
             hit = _stata_word(words[0], _XTGEE_CORR) if len(words) == 1 else None
             if hit is None:
                 return _emit_error(
                     f"xtgee: corr({raw}) has no sp.gee counterpart "
-                    "(independent, exchangeable, ar 1, unstructured)",
+                    "(independent, exchangeable, ar #, unstructured)",
                     command="xtgee",
                 )
             corstr = _XTGEE_CORR[hit][0]
@@ -360,6 +366,12 @@ def _h_xtgee(cmd: StataCommand) -> Dict[str, Any]:
         args["corstr"] = corstr
 
     semantics: List[str] = []
+    if corstr.startswith("ar") and corstr[2:].isdigit() and int(corstr[2:]) > 1:
+        semantics.append(
+            f"xtgee, corr(ar {corstr[2:]}) leaves out the panels with "
+            f"{corstr[2:]} or fewer rows and sp.gee keeps them: on panels "
+            "that short, drop them first to get Stata's numbers."
+        )
     robust = "robust" in cmd.options or _opt_matches(cmd.options.get("vce"), "robust")
     cluster = _vce_cluster(cmd)
     vce_raw = cmd.options.get("vce")
@@ -377,10 +389,10 @@ def _h_xtgee(cmd: StataCommand) -> Dict[str, Any]:
         )
     if robust or cluster:
         args["vce"] = "robust"
+        args["ssc"] = "stata"
         semantics.append(
-            "xtgee, vce(robust) multiplies the sandwich by G/(G-1); sp.gee "
-            "reports it without the factor (as R gee), so Stata's robust "
-            "standard errors are these times sqrt(G/(G-1))."
+            "xtgee, vce(robust) multiplies the sandwich by G/(G-1); written "
+            "as ssc='stata' (the default ssc='r' is R gee's, without it)."
         )
     else:
         args["vce"] = "model"
@@ -501,13 +513,24 @@ def _h_xtreg(cmd: StataCommand) -> Dict[str, Any]:
     y, xs = _split_varlist_y_x(cmd.varlist)
     if y is None:
         return _emit_error("xtreg requires an outcome variable", command="xtreg")
-    for model in ("fd", "pa"):
-        if model in cmd.options:
-            return _emit_error(
-                f"xtreg, {model} is not translated"
-                + (" — call sp.panel(method='fd') directly." if model == "fd" else "."),
-                command="xtreg",
+    if "fd" in cmd.options:
+        return _emit_error(
+            "xtreg, fd is not translated — call sp.panel(method='fd') directly.",
+            command="xtreg",
+        )
+    if "pa" in cmd.options:
+        # [XT] xtreg: the population-averaged model is xtgee with the
+        # Gaussian family and the identity link (exchangeable by default)
+        import dataclasses
+
+        out = _h_xtgee(dataclasses.replace(cmd, command="xtgee"))
+        if out.get("ok"):
+            out.setdefault("semantics", []).insert(
+                0,
+                "xtreg, pa is xtgee, family(gaussian) link(identity): the "
+                "same estimator and standard errors.",
             )
+        return out
     if "fe" not in cmd.options:
         # xtreg without `fe` is the random-effects estimator
         from ._stata_panel import xtreg_random
@@ -1174,14 +1197,14 @@ _UNTRANSLATED_GUIDANCE: Dict[str, Tuple[str, List[str]]] = {
         "`coefplot` plots stored estimates; use sp.coefplot(result).",
         ["coefplot"],
     ),
-    "dfgls": (
-        "`dfgls` prints the statistic for every lag up to maxlag() on one "
-        "common sample; call sp.unitroot(df, y, test='dfgls', trend='ct', "
-        "lags=k) for a given lag order (trend is dfgls's default; "
-        "`notrend` is trend='c'). sp.unitroot uses every observation the "
-        "lag order allows, so its statistic differs from dfgls's unless "
-        "k equals maxlag.",
-        ["unitroot"],
+    "xttest0": (
+        "`xttest0` reads the random-effects fit before it: call "
+        ".bp_lm_test() on the result of sp.panel(..., method='re') (the "
+        "Breusch-Pagan Lagrange multiplier test for random effects; its "
+        "'statistic' is xttest0's chibar2(01), its 'pvalue' is the "
+        "two-sided chi2(1) one, twice the Prob > chibar2 xttest0 prints). "
+        "sp.stata runs `xttest0` after `xtreg, re` in a session.",
+        ["panel"],
     ),
     "ritest": (
         "`ritest` wraps another estimation command; use sp.ri_test(data, y=, "
@@ -1531,7 +1554,7 @@ def _gmm_matrix_type(value: Optional[str]) -> Optional[Tuple[str, Optional[str]]
 
 
 def _ivregress_gmm(cmd: StataCommand, formula: str) -> Dict[str, Any]:
-    """``ivregress gmm`` -> ``sp.iv(method='gmm')``.
+    """``ivregress gmm`` -> ``sp.iv(method='gmm')``, or ``'igmm'``.
 
     The weight matrix is ``wmatrix()``, else the type of ``vce()`` when
     that is a cluster, else ``robust``; the variance is ``vce()``, else
@@ -1564,7 +1587,14 @@ def _ivregress_gmm(cmd: StataCommand, formula: str) -> Dict[str, Any]:
         vce = weight
     small = "small" in opts
 
-    args: Dict[str, Any] = {"formula": formula, "method": "gmm"}
+    method = "igmm" if "igmm" in opts else "gmm"
+    if method == "igmm":
+        notes = [
+            "Mapped `ivregress gmm, igmm` to sp.iv(..., method='igmm'), iterated "
+            "until no coefficient moves by 1e-10 standard errors; Stata stops "
+            "at a relative change of 1e-6 (eps() / weps() tighten it)."
+        ]
+    args: Dict[str, Any] = {"formula": formula, "method": method}
     if weight is not None and vce is not None:
         pair = (weight[0], vce[0])
         if pair == ("robust", "robust"):
@@ -1709,18 +1739,6 @@ def _h_ivreghdfe_fit(cmd: StataCommand) -> Dict[str, Any]:
     return _emit("hdfe_ols", args, python, notes)
 
 
-#: csdid ``method()`` -> ``sp.callaway_santanna(estimator=)``; the table in
-#: docs/guides/callaway_santanna.md. ``method(ipw)`` is Abadie's IPW, which
-#: StatsPAI (following R ``did``) calls ``'ipw_abadie'``.
-_CSDID_METHODS = {
-    "dripw": "dr",
-    "drimp": "drimp",
-    "reg": "reg",
-    "stdipw": "stdipw",
-    "ipw": "ipw_abadie",
-}
-
-
 def _h_csdid(cmd: StataCommand) -> Dict[str, Any]:
     """``csdid y [x], ivar(id) time(t) gvar(g)`` → ``sp.callaway_santanna``.
 
@@ -1728,6 +1746,11 @@ def _h_csdid(cmd: StataCommand) -> Dict[str, Any]:
     ``base_period='varying'`` unless ``long2``, and with ``notyet`` the
     cohort cutoff ``notyet_cutoff='cohort'`` unless ``asinr``.
     """
+    # csdid method() -> estimator=; the table in docs/guides/
+    # callaway_santanna.md, shared with sp.callaway_santanna(method=).
+    # method(ipw) is Abadie's IPW, StatsPAI's 'ipw_abadie'.
+    from ...did.callaway_santanna import CSDID_METHODS as _CSDID_METHODS
+
     if not cmd.varlist:
         return _emit_error("csdid requires an outcome variable", command="csdid")
     opts = cmd.options
@@ -2907,17 +2930,20 @@ _STREG_DISTS = {
     "loglogistic": "loglogistic",
     "llogistic": "loglogistic",
     "ll": "loglogistic",
+    "gompertz": "gompertz",
+    "gom": "gompertz",
+    "ggamma": "ggamma",
+    "gg": "ggamma",
 }
 
 
 def _h_streg(cmd: StataCommand) -> Dict[str, Any]:
-    """``streg x, dist(weibull) time`` (after ``stset``) → ``sp.survreg``.
+    """``streg x, dist(weibull) [time]`` (after ``stset``) → ``sp.survreg``.
 
-    ``sp.survreg`` is in the accelerated failure-time metric. That is the
-    only metric of the log-normal and log-logistic models; for the Weibull
-    and the exponential it is Stata's ``time`` option, and without it Stata
-    reports the proportional-hazards form, which is refused here rather
-    than returned under another name.
+    The log-normal and log-logistic models have the accelerated failure-time
+    metric only. For the Weibull and the exponential that is Stata's ``time``
+    option; without it Stata fits the proportional-hazards form, which is
+    ``metric='ph'``, and so is the Gompertz model.
     """
     xs = list(cmd.varlist)
     raw = (cmd.options.get("distribution") or "").strip().lower()
@@ -2925,24 +2951,18 @@ def _h_streg(cmd: StataCommand) -> Dict[str, Any]:
     if dist is None:
         return _emit_error(
             f"streg distribution({raw or '<none>'}) has no sp.survreg "
-            "counterpart; weibull, exponential, lognormal and loglogistic do.",
+            "counterpart; weibull, exponential, gompertz, lognormal, "
+            "loglogistic and ggamma do.",
             command="streg",
         )
     aft = "time" in cmd.options or "tratio" in cmd.options
-    if dist in ("weibull", "exponential") and not aft:
+    if dist == "gompertz" and aft:
         return _emit_error(
-            f"streg, dist({dist}) without `time` is the proportional-hazards "
-            "metric. sp.survreg estimates the accelerated failure-time form: "
-            "add the `time` option (a PH coefficient is minus the AFT "
-            "coefficient divided by sigma).",
+            "streg, dist(gompertz) has no accelerated failure-time form: "
+            "`time` / `tratio` is an error in Stata too.",
             command="streg",
         )
-    if "shared" in cmd.options:
-        return _emit_error(
-            "streg, shared() (frailty shared within groups) has no "
-            "sp.survreg counterpart; frailty(gamma) alone does.",
-            command="streg",
-        )
+    ph = not aft and dist in ("weibull", "exponential", "gompertz")
     duration = cmd.options.get("stset_time") or "<stset time>"
     event = cmd.options.get("stset_failure") or "<stset failure>"
     args: Dict[str, Any] = {
@@ -2952,6 +2972,14 @@ def _h_streg(cmd: StataCommand) -> Dict[str, Any]:
         "dist": dist,
     }
     notes: List[str] = []
+    if ph:
+        args["metric"] = "ph"
+        if "nohr" not in cmd.options:
+            notes.append(
+                "streg prints hazard ratios unless `nohr` is given; the "
+                "coefficients here are log hazard ratios (the ratio is "
+                "exp(b))."
+            )
     if "frailty" in cmd.options:
         fr = (cmd.options.get("frailty") or "").strip().lower()
         if fr not in ("gamma", "g"):
@@ -2961,11 +2989,34 @@ def _h_streg(cmd: StataCommand) -> Dict[str, Any]:
                 command="streg",
             )
         args["frailty"] = "gamma"
+    group = (cmd.options.get("shared") or "").strip()
+    if group:
+        args["shared"] = group
+    # covariates of the shape (ln_p, ln_sigma, ln_gamma) and of kappa
+    for option, key in (("ancillary", "ancillary"), ("anc2", "ancillary2")):
+        names = (cmd.options.get(option) or "").split()
+        if names:
+            args[key] = names
+    if "ancillary2" in args and dist != "ggamma":
+        return _emit_error(
+            "streg: anc2() is the second ancillary parameter of "
+            "distribution(ggamma) only.",
+            command="streg",
+        )
+    if dist == "exponential" and "ancillary" in args:
+        return _emit_error(
+            "streg: the exponential has no ancillary parameter.",
+            command="streg",
+        )
     cluster = _vce_cluster(cmd)
     if cluster:
         args["cluster"] = cluster
     elif _robust_kind(cmd) == "hc1":
         args["robust"] = "robust"
+    elif group and ph and dist in ("weibull", "gompertz") and "ancillary" not in args:
+        # the standard errors streg prints for a shared frailty in the
+        # hazard metric (sp.survreg's robust='streg'; see its Notes)
+        args["robust"] = "streg"
     if duration.startswith("<"):
         notes.append(
             "streg reads the duration and the event indicator from `stset`. "
@@ -2973,8 +3024,11 @@ def _h_streg(cmd: StataCommand) -> Dict[str, Any]:
             "or replace the <stset ...> placeholders."
         )
     notes.append(
-        "sp.survreg lists _cons first and reports log(sigma): Stata's ln_p "
-        "for the Weibull is minus log(sigma), and its log likelihood is "
+        "sp.survreg lists _cons first; streg's log likelihood is "
+        "model_info['ll_log_time']."
+        if ph
+        else "sp.survreg lists _cons first and reports log(sigma): Stata's "
+        "ln_p for the Weibull is minus log(sigma), and its log likelihood is "
         "model_info['ll_log_time']."
     )
     code = ", ".join(["data=df"] + [f"{k}={v!r}" for k, v in args.items()])
@@ -3084,6 +3138,10 @@ def _glm_keyword(raw: str, table: Tuple[Tuple[str, int, str], ...]) -> Optional[
     return None
 
 
+#: Stata's vce(hac kernel #) kernels for glm, as sp.glm reads them
+_GLM_HAC = ("nwest", "gallant", "anderson")
+
+
 def _h_glm(cmd: StataCommand) -> Dict[str, Any]:
     """``glm y x, family(poisson) link(log) scale(x2)`` -> ``sp.glm``."""
     y, xs = _split_varlist_y_x(cmd.varlist)
@@ -3143,20 +3201,54 @@ def _h_glm(cmd: StataCommand) -> Dict[str, Any]:
             )
         args["scale"] = scale
         code_pairs.append(f"scale={scale!r}")
-    if cluster:
+    hac = str(cmd.options.get("vce") or "").lower().split()
+    semantics: List[str] = []
+    if hac[:1] == ["hac"]:
+        if len(hac) != 3 or hac[1] not in _GLM_HAC or not hac[2].isdigit():
+            return _emit_error(
+                f"glm: vce({cmd.options.get('vce')}) is translated with a "
+                "kernel (nwest, gallant, anderson) and a lag number; Stata's "
+                "default lag (N - 2) and `opt` are not sp.glm's",
+                command="glm",
+                suggestions=[],
+            )
+        if raw_scale is not None:
+            return _emit_error(
+                "glm: scale() with vce(hac) is not translated", command="glm"
+            )
+        args["vce"] = " ".join(hac)
+        code_pairs.append(f"vce={args['vce']!r}")
+        semantics.append(
+            "vce(hac) needs tsset data in Stata; sp.glm takes the rows in "
+            "their order, so sort df by panel and time first."
+        )
+    elif cluster:
         args["cluster"] = cluster
         code_pairs.append(f"cluster={cluster!r}")
     elif robust == "hc1":
         # Stata's vce(robust) for glm carries N/(N-1): sp's robust='robust'
         args["robust"] = "robust"
         code_pairs.append("robust='robust'")
+    raw_cns = cmd.options.get("constraints")
+    if raw_cns is not None:
+        if re.fullmatch(r"[\d\s/-]+", str(raw_cns)):
+            return _emit_error(
+                f"glm: constraints({raw_cns}) refers to `constraint define` "
+                "lines that are not part of this command; sp.stata reads them "
+                "when they come first",
+                command="glm",
+                suggestions=[],
+            )
+        cns = [c.strip() for c in str(raw_cns).split("|") if c.strip()]
+        args["constraints"] = cns
+        code_pairs.append(f"constraints={cns!r}")
     for opt in ("exposure", "offset"):
         val = cmd.options.get(opt)
         if val:
             args[opt] = val.split()[0]
             code_pairs.append(f"{opt}={args[opt]!r}")
     python = f"sp.glm({formula!r}, " + ", ".join(code_pairs) + ")"
-    return _emit("glm", args, python)
+    return _emit("glm", args, python, semantics=semantics)
 
 
 def _h_rdplot(cmd: StataCommand) -> Dict[str, Any]:
@@ -3755,22 +3847,37 @@ def _h_psmatch2(cmd: StataCommand) -> Dict[str, Any]:
 
 
 #: ``margins`` options with a faithful ``sp.margins`` counterpart. Anything
-#: else (``eyex``, ``over()``, ``predict()``, ``vce(unconditional)`` ...) asks
-#: for a different quantity, so it is refused rather than dropped.
-_MARGINS_OPTIONS = frozenset({"dydx", "atmeans", "at", "post", "noatlegend"})
+#: else (``over()``, ``predict()``, ``vce(unconditional)`` ...) asks for a
+#: different quantity, so it is refused rather than dropped.
+_MARGINS_OPTIONS = frozenset(
+    {"dydx", "eyex", "eydx", "dyex", "expression", "atmeans", "at", "post",
+     "noatlegend"}
+)  # fmt: skip
+_MARGINS_SLOPES = ("dydx", "eyex", "eydx", "dyex")
 
 
 def _h_margins(cmd: StataCommand) -> Dict[str, Any]:
-    """Stata ``margins, dydx(...) [atmeans] [at(v=#)]`` → ``sp.margins``.
+    """Stata ``margins, dydx(...) | eyex() | eydx() | dyex() [expression()]
+    [atmeans] [at(v=#)]`` -> ``sp.margins``; ``margins, expression()`` ->
+    ``sp.margins_at``.
 
-    Only marginal effects translate: bare ``margins`` / ``margins <factor>``
-    are predictive margins, a different quantity from ``sp.margins``'s
-    average marginal effects.
+    Marginal effects translate, and the average of an ``expression()``.
+    Bare ``margins`` / ``margins <factor>`` are predictive margins, a
+    different quantity from ``sp.margins``'s average marginal effects
+    (``sp.stata`` runs them on the data).
     """
-    dydx = (cmd.options.get("dydx") or "").split()
-    if not dydx:
+    given = [s for s in _MARGINS_SLOPES if cmd.options.get(s)]
+    expression = cmd.options.get("expression")
+    if len(given) > 1:
         return _emit_error(
-            "only `margins, dydx(...)` translates; predictive margins "
+            f"margins: only one of {given} at a time translates; write one "
+            "margins line for each.",
+            command="margins",
+        )
+    if not given and not expression:
+        return _emit_error(
+            "only `margins, dydx(...)` (or eyex / eydx / dyex, or "
+            "expression()) translates; predictive margins "
             "(`margins` / `margins <factor>`) map to sp.margins_at(result, "
             "data=df, at={...}) or sp.contrast.",
             command="margins",
@@ -3783,8 +3890,21 @@ def _h_margins(cmd: StataCommand) -> Dict[str, Any]:
             command="margins",
         )
     args: Dict[str, Any] = {}
-    if not {"*", "_all"} & set(dydx):
-        args["variables"] = dydx
+    if given:
+        slope = given[0]
+        wanted = (cmd.options.get(slope) or "").split()
+        if not {"*", "_all"} & set(wanted):
+            args["variables"] = wanted
+        if slope != "dydx":
+            args["slope"] = slope
+    elif "atmeans" in cmd.options:
+        return _emit_error(
+            "margins, expression() atmeans is not translated; drop atmeans or "
+            "call sp.margins_at(result, data=df, at={<means>}, expression=...).",
+            command="margins",
+        )
+    if expression:
+        args["expression"] = str(expression).strip()
     if "atmeans" in cmd.options:
         args["method"] = "mem"
     at_opt = cmd.options.get("at")
@@ -3805,6 +3925,11 @@ def _h_margins(cmd: StataCommand) -> Dict[str, Any]:
         "sp.margins takes a fitted result, not data — pipe the "
         "previous estimator's result_id (or fit a model first)."
     ]
+    if not given:
+        # the average of the expression over the estimation sample
+        at_args = {"at": args.pop("at", {}), **args}
+        pairs = ["result", "data=df"] + [f"{k}={v!r}" for k, v in at_args.items()]
+        return _emit("margins_at", at_args, f"sp.margins_at({', '.join(pairs)})", notes)
     pairs = ["result"] + [f"{k}={v!r}" for k, v in args.items()]
     return _emit("margins", args, f"sp.margins({', '.join(pairs)})", notes)
 
@@ -3849,9 +3974,11 @@ def _h_test(cmd: StataCommand) -> Dict[str, Any]:
             command="test",
         )
     hypothesis = _FV_COEFFICIENT.sub(_fv_coefficient, " ".join(cmd.varlist))
-    args: Dict[str, Any] = {"hypothesis": hypothesis}
+    # Stata drops a restriction on an omitted (collinear) term and tests
+    # the rest ("constraint 1 dropped"); sp.test refuses it unless asked.
+    args: Dict[str, Any] = {"hypothesis": hypothesis, "omitted": "skip"}
     notes = ["sp.test takes a fitted result; pipe the previous estimator's result_id."]
-    python = f"sp.test(result, hypothesis={args['hypothesis']!r})"
+    python = f"sp.test(result, hypothesis={args['hypothesis']!r}, omitted='skip')"
     return _emit("test", args, python, notes)
 
 
@@ -3905,8 +4032,12 @@ def _h_testparm(cmd: StataCommand) -> Dict[str, Any]:
             "list the variables.",
             command="testparm",
         )
-    args: Dict[str, Any] = {"hypothesis": " ".join(cmd.varlist)}
-    return _emit("test", args, f"sp.test(result, hypothesis={args['hypothesis']!r})")
+    args: Dict[str, Any] = {"hypothesis": " ".join(cmd.varlist), "omitted": "skip"}
+    return _emit(
+        "test",
+        args,
+        f"sp.test(result, hypothesis={args['hypothesis']!r}, omitted='skip')",
+    )
 
 
 _B_OPERATOR = re.compile(r"_b\[\s*([^\]]+?)\s*\]")
@@ -4061,20 +4192,52 @@ def _h_mlogit(cmd: StataCommand) -> Dict[str, Any]:
     StatsPAI ships a dedicated multinomial-logit estimator; target it directly
     (sp.glm has no 'multinomial' family and would reject ``base_outcome`` — the
     old glm fallback was a dead on-ramp).
+
+    The base outcome is Stata's: ``baseoutcome(#)`` names a *value* of the
+    outcome (``base_value=#``; ``sp.mlogit``'s ``base=`` is a position), and
+    without the option ``mlogit`` takes the most frequent outcome
+    (``base='most_frequent'``; ``sp.mlogit``'s own default is the first).
     """
     y, xs = _split_varlist_y_x(cmd.varlist)
     if y is None:
         return _emit_error("mlogit requires an outcome variable", command="mlogit")
     formula = _build_formula(y, xs)
     args: Dict[str, Any] = {"formula": formula}
+    notes: List[str] = []
+    untranslated: List[str] = []
     base = cmd.options.get("baseoutcome")
-    if base is not None:
-        args["base"] = _coerce_scalar(base)
-    code_kwargs = ", ".join(
-        ["data=df"] + ([f"base={args['base']!r}"] if "base" in args else [])
-    )
+    if base is None:
+        args["base"] = "most_frequent"
+        notes.append(
+            "base='most_frequent': without baseoutcome() Stata's mlogit takes "
+            "the outcome with the most observations as the base; sp.mlogit's "
+            "own default is the first category."
+        )
+        base_code = "base='most_frequent'"
+    else:
+        value = _coerce_scalar(base)
+        if isinstance(value, str):
+            # a value label: the data are not at hand to map it to a value
+            untranslated.append("baseoutcome")
+            notes.append(
+                f"baseoutcome({base}) is not a number; give the value of the "
+                "outcome (sp.mlogit(..., base_value=<value>))."
+            )
+            base_code = ""
+        else:
+            args["base_value"] = value
+            notes.append(
+                f"base_value={value!r}: baseoutcome() names the value of the "
+                "outcome; sp.mlogit's base= is a position among the sorted "
+                "categories."
+            )
+            base_code = f"base_value={value!r}"
+    code_kwargs = ", ".join(["data=df"] + ([base_code] if base_code else []))
     python = f"sp.mlogit({formula!r}, {code_kwargs})"
-    return _emit("mlogit", args, python)
+    out = _emit("mlogit", args, python, notes)
+    if untranslated:
+        out["untranslated_options"] = untranslated
+    return out
 
 
 def _h_oprobit(cmd: StataCommand) -> Dict[str, Any]:
@@ -4877,6 +5040,14 @@ def _tokenise_head(text: str) -> List[str]:
     cur: List[str] = []
     eq_depth = 0
     i, n = 0, len(text)
+    # where each parenthesis closes (the end of the text when it does not)
+    closes: Dict[int, int] = {}
+    opened: List[int] = []
+    for k, ch in enumerate(text):
+        if ch == "(":
+            opened.append(k)
+        elif ch == ")" and opened:
+            closes[opened.pop()] = k
 
     def flush() -> None:
         if cur:
@@ -4888,19 +5059,11 @@ def _tokenise_head(text: str) -> List[str]:
         if ch.isspace():
             flush()
         elif ch == "(":
-            depth, j = 0, i
-            while j < n:
-                if text[j] == "(":
-                    depth += 1
-                elif text[j] == ")":
-                    depth -= 1
-                    if depth == 0:
-                        break
-                j += 1
+            j = closes.get(i, n)
             # A parenthesis glued to a name is still an equation when it
             # holds an `=` (``x(d=z)``) or another one follows it directly
             # (``psmatch(y)(treat x)``).
-            glued_equation = "=" in text[i:j] or text[j + 1 : j + 2] == "("
+            glued_equation = text.find("=", i, j) >= 0 or text[j + 1 : j + 2] == "("
             if cur and not glued_equation:
                 # attached: copy through the matching parenthesis
                 cur.append(text[i : j + 1])
@@ -5506,6 +5669,8 @@ def _pweight_variance(
         return None
     if command == "xtreg" and not dict.__contains__(options, "fe"):
         return None  # xtreg, re does not take pweights; refused below
+    if command == "ivregress" and dict.__contains__(options, "wmatrix"):
+        return None  # ivregress gmm: the variance follows wmatrix()
     return "robust"
 
 
@@ -5521,6 +5686,32 @@ def _with_kwarg(code: str, text: str) -> str:
     if code.endswith(")"):
         return f"{code[:-1]}, {text})"
     return code
+
+
+#: Tools whose ``weights_as='frequency'`` is Stata's ``[fw=]`` in full.
+_FW_AS_FREQUENCY = frozenset(
+    {"regress", "logit", "probit", "cloglog", "glm", "poisson", "nbreg", "iv", "ivreg"}
+)
+
+
+def _reads_frequency_weights(payload: Dict[str, Any]) -> bool:
+    """Whether the translated call can carry ``[fw=]`` as an argument."""
+    tool = payload.get("tool")
+    if tool not in _FW_AS_FREQUENCY:
+        return False
+    args = payload.get("arguments") or {}
+    if tool == "glm":
+        # the gaussian family reads weights= as analytic and refuses the
+        # frequency reading (sp.regress has it)
+        family = str(args.get("family") or "gaussian").lower()
+        return family not in ("gaussian", "normal")
+    if tool in ("regress", "iv", "ivreg"):
+        # HAC / EWC variances have no meaning on repeated rows (sp.iv with
+        # weights_as='frequency' equals the expanded rows for 2sls, liml,
+        # gmm and their robust / cluster variances)
+        kind = str(args.get("robust") or args.get("vce") or "").lower()
+        return not kind.startswith(("hac", "newey", "ewc"))
+    return True
 
 
 def _apply_weight(payload: Dict[str, Any], weight: Tuple[str, str]) -> Dict[str, Any]:
@@ -5551,7 +5742,17 @@ def _apply_weight(payload: Dict[str, Any], weight: Tuple[str, str]) -> Dict[str,
             command=payload.get("tool"),
             suggestions=[],
         )
-    if kind == "fw":
+    if kind == "fw" and _reads_frequency_weights(payload):
+        # weights_as='frequency' is Stata's [fw=]: N, the degrees of freedom
+        # and every variance are those of the expanded rows.
+        payload["arguments"]["weights"] = var
+        payload["arguments"]["weights_as"] = "frequency"
+        code = _with_kwarg(code, f"weights={var!r}, weights_as='frequency'")
+        sem.append(
+            f"[fw={var}] -> weights={var!r}, weights_as='frequency' "
+            "(frequency weights: the fit on the expanded rows)."
+        )
+    elif kind == "fw":
         # Frequency weights: each row stands for w identical rows. weights=
         # would treat them as analytic weights (other SEs / df), and a tool
         # call's arguments cannot carry a row expansion, so refuse with the
@@ -5588,11 +5789,13 @@ from . import _stata_ivinfer as _ivinfer  # noqa: E402
 from . import _stata_matching as _matching  # noqa: E402
 from . import _stata_mht as _mht  # noqa: E402
 from . import _stata_models as _models  # noqa: E402
+from . import _stata_more_models as _more_models  # noqa: E402
 from . import _stata_panel as _panel  # noqa: E402
 from . import _stata_postest as _postest  # noqa: E402
 from . import _stata_rd as _rd  # noqa: E402
 from . import _stata_sensitivity as _sensitivity  # noqa: E402
 from . import _stata_survival as _survival  # noqa: E402
+from . import _stata_systems as _systems  # noqa: E402
 from . import _stata_ts as _ts  # noqa: E402
 
 STATA_COMMAND_MAP.update(_postest.HANDLERS)
@@ -5611,6 +5814,8 @@ STATA_COMMAND_MAP.update(_gs.HANDLERS)
 STATA_COMMAND_MAP.update(_mht.HANDLERS)
 STATA_COMMAND_MAP.update(_ivinfer.HANDLERS)
 STATA_COMMAND_MAP.update(_akm.HANDLERS)
+STATA_COMMAND_MAP.update(_systems.HANDLERS)  # type: ignore[has-type]
+STATA_COMMAND_MAP.update(_more_models.HANDLERS)  # type: ignore[has-type]
 
 _POSTEST_HANDLERS = frozenset(
     {
@@ -5765,6 +5970,7 @@ def from_stata(line: str, columns: Optional[Sequence[str]] = None) -> Dict[str, 
         or handler in _gs.LITERAL
         or handler in _mht.LITERAL
         or handler in _ivinfer.LITERAL
+        or handler in _systems.LITERAL
     ):
         # postestimation commands take variable names / expressions, which
         # their handlers interpret themselves (``contrast i.g`` -> ``g``);
@@ -5841,6 +6047,9 @@ def _carry_level(payload: Dict[str, Any], level: Optional[str]) -> str:
         payload["arguments"]["alpha"] = alpha
         payload["python_code"] = f"{code[:-1]}, alpha={alpha})"
         return f"level({level}) -> alpha={alpha}."
+    # sp.stata sets this level on the fit it returns, or warns that it could
+    # not; returning 95% intervals in silence was the bug.
+    payload["report_alpha"] = alpha
     return (
         f"level({level}) only sets the confidence level of the printed "
         f"intervals; request alpha={alpha} when reporting them."

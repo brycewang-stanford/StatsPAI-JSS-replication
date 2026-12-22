@@ -283,6 +283,31 @@ _SERVER_HANDLED_ARGS = frozenset(
 )
 
 
+#: Functions that state what the analyst decided. An agent that is being
+#: checked must not answer for the person who checks it, so ``tools/call``
+#: and ``call_function`` refuse them; Python and the command line run them.
+ANALYST_ONLY: Dict[str, str] = {
+    "approve_step": "statspai protocol approve <folder> <step> --by <name>",
+    "ledger_plan": "sp.ledger_plan(ledger, plan)",
+    "ledger_seal": "sp.ledger_seal(ledger)",
+}
+
+
+def _analyst_only(name: str) -> Dict[str, Any]:
+    return {
+        "error": (
+            f"{name} records a decision of the analyst and cannot be called "
+            "through the MCP server."
+        ),
+        "error_kind": "analyst_only",
+        "tool": name,
+        "remediation": {
+            "category": "analyst_decision",
+            "fix": "Ask the analyst to run it: " + ANALYST_ONLY[name],
+        },
+    }
+
+
 def known_tool_names() -> List[str]:
     """Every name ``tools/call`` / ``call_function`` can dispatch."""
     names = {t["name"] for t in TOOL_REGISTRY}
@@ -365,6 +390,14 @@ def execute_tool(
         'remediation': <dict>}`` — the agent can use ``remediation``
         to repair its next call.
     """
+    if name in ANALYST_ONLY:
+        return _analyst_only(name)
+    if name == "run_protocol" and not arguments.get("actor"):
+        # the run's ledger says who made the estimates
+        from .._ledger import _actor
+
+        arguments = {**arguments, "actor": _actor()}
+
     # Workflow / result-handle tools live outside the curated
     # TOOL_REGISTRY (they're synthesised) but must be dispatched here so
     # the MCP layer never needs to know about a separate registry.
@@ -585,6 +618,11 @@ def execute_tool(
                     "message": str(e),
                 }
         return envelope
+
+    # The specification ledger reads the fitted object (no-op when off).
+    from .._ledger import note_result
+
+    note_result(result)
 
     # The filled seed is reported only if the estimator seeded a generator
     # with it; otherwise it leaves the recorded arguments (and the replay).

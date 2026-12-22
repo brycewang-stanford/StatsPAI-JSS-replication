@@ -36,7 +36,7 @@ EXPECTED_STATA_REPRO_MODULES = _expected_stata()
 # Same-byte R/Stata fixture CSVs is a data-provenance count, not a module
 # count: modules 76 (matrix inputs, no CSV) and 78 (two CSVs) break the
 # one-CSV-per-module assumption, so this is tracked separately.
-EXPECTED_R_STATA_FIXTURE_CSV_COUNT = 96
+EXPECTED_R_STATA_FIXTURE_CSV_COUNT = 97
 MANUAL_VISUAL_SPOT_CHECK_STATUS = "PENDING_MANUAL_REVIEW"
 EXPECTED_FINAL_TAGGED_RELEASE_BLOCKER_IDS = [
     "clean_combined_worktree",
@@ -160,9 +160,11 @@ def _is_ordered_expected_subset(observed: list[str], expected: list[str]) -> boo
 
 PDF_BOUNDARY_SNIPPETS = (
     "certified/validated",
-    "API-stable",
-    "not parity-backed",
-    f"This article describes StatsPAI {RELEASE}",
+    # Wording of the 2026-12-15 prose rewrite (as in
+    # jss_formal_compliance_audit.PDF_BOUNDARY_SNIPPETS).
+    "api_stable",
+    "without parity evidence",
+    f"All results refer to StatsPAI {RELEASE}",
     f"tag v{RELEASE}",
     "matched arms, task families",
     # Trimmed to the clause that cannot straddle a float: the full
@@ -226,6 +228,10 @@ MANUSCRIPT_README_REVIEWER_COMMANDS = (
 )
 
 REQUIRED_MEMBERS = {
+    # pytest loads tests/conftest.py, which imports ._heavy_tests.
+    "tests/conftest.py",
+    "tests/__init__.py",
+    "tests/_heavy_tests.py",
     "Paper-JSS/manuscript/main.tex",
     "Paper-JSS/manuscript/main.pdf",
     "Paper-JSS/manuscript/jss-bib.bib",
@@ -338,6 +344,10 @@ REQUIRED_MEMBERS = {
     "tests/stata_parity/verify_reproduce_stata.py",
     "tests/stata_parity/results/REPRODUCIBILITY_REPORT_STATA.md",
     "tests/reference_parity/test_scm_recovery.py",
+    # The download instructions JSS asks for in place of an over-limit file.
+    "Paper-JSS/replication/EXTERNAL-FIXTURES.md",
+    "Paper-JSS/replication/external_fixtures.json",
+    "Paper-JSS/replication/fetch_external_fixtures.py",
 }
 
 FORBIDDEN_PATTERNS = (
@@ -628,14 +638,16 @@ REQUIRED_JSS_FRONT_MATTER = (
 
 ASCII_SOURCE_SUFFIXES = {".py", ".R", ".do", ".sh", ".toml"}
 ASCII_DATA_SUFFIXES = {".csv", ".json", ".lock"}
-SCHEMA_BUNDLE_FILES = {
-    "index.json",
+SCHEMA_PAYLOAD_FILES = {
     "tools.json",
     "functions.json",
     "agent_cards.json",
     "result.schema.json",
 }
-SCHEMA_PAYLOAD_FILES = SCHEMA_BUNDLE_FILES - {"index.json"}
+# index.json lists the payloads. registry_views.json (since 1.48.0) is the
+# registry snapshot that sp.help and the MCP hot paths read at import; it is
+# derived from the same registry but not listed in the index.
+SCHEMA_BUNDLE_FILES = SCHEMA_PAYLOAD_FILES | {"index.json", "registry_views.json"}
 ACTIVE_MANUSCRIPT_SECTION_MEMBERS = {
     f"Paper-JSS/manuscript/sections/{name}"
     for name in (
@@ -675,7 +687,7 @@ ACTIVE_COMPARATIVE_SCOPE_SNIPPETS = (
     "T4",
 )
 ACTIVE_SOURCE_SNAPSHOT_SCOPE_SNIPPETS = (
-    "This article describes \\statspai{} \\StatsPAIVersion{}",
+    "All results refer to \\statspai{} \\StatsPAIVersion{}",
     "The unification itself has costs",
     # 1.29.0 ported the fect/interflex CV selectors; their folds are random,
     # so the manuscript reports a stochastic screen, not a T3 equivalence test.
@@ -1107,6 +1119,56 @@ def _source_snapshot_archive_required(rel: str) -> bool:
     return not any(pattern.search(rel) for pattern in FORBIDDEN_PATTERNS)
 
 
+def _unresolved_test_imports(zf: zipfile.ZipFile, names: set[str]) -> list[str]:
+    """Shipped tests whose imports from ``tests/`` are not in the archive.
+
+    A test that cannot be imported fails to collect, and the collect-count
+    floor of the headline guard does not notice a few lost modules.
+    """
+    import ast
+
+    unresolved = []
+    for name in sorted(names):
+        if not (name.startswith("tests/") and name.endswith(".py")):
+            continue
+        try:
+            tree = ast.parse(zf.read(name).decode("utf-8"))
+        except (SyntaxError, UnicodeDecodeError):
+            continue
+        package = Path(name).parent
+        targets = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                if node.level:
+                    base = package
+                    for _ in range(node.level - 1):
+                        base = base.parent
+                elif node.module and node.module.split(".")[0] == "tests":
+                    base = Path()
+                else:
+                    continue
+                parts = node.module.split(".") if node.module else []
+                # "from tests.x import y" may import a module y or a name y.
+                targets.append((base.joinpath(*parts), True))
+                targets.extend(
+                    (base.joinpath(*parts, alias.name), False) for alias in node.names
+                )
+            elif isinstance(node, ast.Import):
+                targets.extend(
+                    (Path(*alias.name.split(".")), True)
+                    for alias in node.names
+                    if alias.name.split(".")[0] == "tests"
+                )
+        for target, required in targets:
+            found = any(
+                c.as_posix() in names
+                for c in (target.with_suffix(".py"), target / "__init__.py")
+            )
+            if required and not found and target.as_posix() != ".":
+                unresolved.append(f"{name} -> {target.as_posix()}")
+    return unresolved
+
+
 def main() -> int:
     if not ARCHIVE.exists():
         return _fail(f"archive not found: {ARCHIVE}")
@@ -1138,6 +1200,12 @@ def main() -> int:
         missing = sorted(REQUIRED_MEMBERS - names)
         if missing:
             return _fail("required archive members missing: " + ", ".join(missing))
+        unresolved_imports = _unresolved_test_imports(zf, names)
+        if unresolved_imports:
+            return _fail(
+                "archived tests import tests/ modules the archive lacks: "
+                + ", ".join(unresolved_imports[:12])
+            )
 
         evidence_files = manifest.get("registry_evidence_files", [])
         if not evidence_files:
@@ -1165,7 +1233,8 @@ def main() -> int:
             *(f"{prefix}{name}"
               for prefix in ("src/statspai/schemas/",)
               for name in ("agent_cards.json", "functions.json", "index.json",
-                           "result.schema.json", "tools.json")),
+                           "result.schema.json", "tools.json",
+                           "registry_views.json")),
         }
         if set(manifest.get("jss_archive_generated_files", [])) != expected_archive_generated:
             return _fail(
@@ -1316,9 +1385,25 @@ def main() -> int:
             "replication/reproduce.py --tier 1",
             "cd Paper-JSS",
             "make reproduce-jss PYTHON=../.venv/bin/python",
+            "replication/fetch_external_fixtures.py",
         ):
             if snippet not in archive_readme_search_text:
                 return _fail(f"archive root README lacks JSS boundary note: {snippet}")
+
+        # Linked fixtures: listed with a hash, absent from the zip, and the
+        # same list as the tree's, so the fetch script restores exactly them.
+        linked = json.loads(_read_member(zf, "Paper-JSS/replication/external_fixtures.json"))
+        tree_manifest = PAPER_DIR / "replication" / "external_fixtures.json"
+        if linked != json.loads(tree_manifest.read_text(encoding="utf-8")):
+            return _fail("archive external_fixtures.json differs from the tree's")
+        linked_paths = {item["path"] for item in linked["files"]}
+        shipped = sorted(linked_paths & names)
+        if shipped:
+            return _fail("linked fixtures are also in the archive: " + ", ".join(shipped[:5]))
+        if linked["linked_file_count"] != len(linked_paths) or any(
+            len(item.get("sha256", "")) != 64 for item in linked["files"]
+        ):
+            return _fail("external_fixtures.json count or hashes are malformed")
 
         license_text = _read_member(zf, "LICENSE")
         if "MIT License" not in license_text or "Permission is hereby granted" not in license_text:
@@ -1738,10 +1823,14 @@ def main() -> int:
             "reference_fixture_csv_count": sum(
                 1
                 for name in zf.namelist()
-                if name.startswith(
-                    ("tests/reference_parity/_fixtures/", "tests/stata_translation_holdout/")
+                if (
+                    name.startswith(
+                        ("tests/reference_parity/_fixtures/", "tests/stata_translation_holdout/")
+                    )
+                    and name.endswith(".csv")
                 )
-                and name.endswith(".csv")
+                # MatchIt's propensity scores for the LaLonde original-data row.
+                or name == "tests/orig_parity/data/04_lalonde_matchit_distance.csv"
             ),
             "forbidden_raw_member_count": 0,
             "high_risk_path_hit_count": 0,
@@ -4117,14 +4206,19 @@ def main() -> int:
         )
         # The manuscript also serves as the arXiv preprint, so it frames the
         # Tier-1 time against an hour without naming the journal's rule.
-        if "well inside an hour" not in comp_details:
+        # The 2026-12-15 rewrite says "takes a few minutes" instead.
+        if not any(
+            phrase in " ".join(comp_details.split())
+            for phrase in ("well inside an hour", "takes a few minutes")
+        ):
             return _fail(
                 "computational details do not frame Tier-1 timing against "
                 "the one-hour reproduction budget"
             )
         if not _has_snippet(
             comp_details,
-            "The test suite runs on Linux, macOS, and Windows in",
+            # Wording of the 2026-12-15 rewrite.
+            "Continuous integration runs the tests on Linux, macOS, and",
         ):
             return _fail(
                 "computational details do not separate broad pytest sweeps "
@@ -4182,8 +4276,11 @@ def main() -> int:
                 "Track B B=1000 nominal artifact has an unexpected row count: "
                 f"{len(track_b_nominal)}"
             )
-        if not _has_snippet(
-            active_manuscript, f"{track_b_word} \\(B=1{{,}}000\\) rows"
+        # The 2026-12-15 rewrite: "... in \(B=1{,}000\) independent
+        # samples ... Eleven of fifteen rows cover ...".
+        if not (
+            _has_snippet(active_manuscript, f"of {track_b_word} rows")
+            and _has_snippet(active_manuscript, "\\(B=1{,}000\\) independent samples")
         ):
             return _fail(
                 f"active manuscript does not state the {track_b_word}-row "
@@ -4449,7 +4546,7 @@ def main() -> int:
                 "header wording"
             )
         for snippet in (
-            "Last updated: 2026-09-23",
+            "Last updated: 2026-12-22",
             f"describes the tagged {RELEASE} release",
         ):
             if snippet not in hardening_audit:

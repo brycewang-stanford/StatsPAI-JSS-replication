@@ -25,7 +25,13 @@ import numpy as np
 import pandas as pd
 
 from ...utils.egen import stata_percentile
-from ._stata_datastep import DataSteps, _generate_option, _is_tabulate, row_mask
+from ._stata_datastep import (
+    DataSteps,
+    _generate_option,
+    _is_tabulate,
+    _numlist,
+    row_mask,
+)
 from ._stata_describe import by_groups, run_describe
 from ._stata_expr import StataExprError, evaluate
 from ._stata_lexer import StataParseError
@@ -317,12 +323,8 @@ def _pctile(session: "StataSession", rest: str, line: str) -> bool:
     name = cmd.varlist[0]
     if name not in data.columns:
         raise StataExprError(f"variable {name!r} is not in the data")
-    try:
-        wanted = [float(t) for t in (spec or "50").replace(",", " ").split()]
-    except ValueError:
-        raise StataExprError(
-            f"percentiles({spec}): a list of numbers is expected"
-        ) from None
+    # a numlist: `5 50 95`, `10(10)90`, `5/10`
+    wanted = _numlist(spec or "50", f"percentiles({spec})")
     mask = row_mask(data, cmd.if_cond, cmd.in_range, session.stored)
     x = data.loc[mask, name].dropna().to_numpy(dtype=float)
     values = [stata_percentile(x, q) for q in wanted]
@@ -1039,9 +1041,9 @@ def teffects_before(
 def teffects_after(
     session: "StataSession", line: str, call: Dict[str, Any], data: pd.DataFrame
 ) -> None:
-    """``generate(stub)``: for each treated unit, the observation numbers of
-    its nearest controls as ``stub1``, ``stub2`` ... (ties beyond the
-    requested number are not listed)."""
+    """``generate(stub)``: for each matched unit, the observation numbers of
+    its matches as ``stub1``, ``stub2`` ..., nearest first; tied matches
+    are all listed, so there can be more columns than matches requested."""
     options = _teffects_options(line)
     stub = (options.get("generate") or "").strip()
     if not stub or session._steps is None:

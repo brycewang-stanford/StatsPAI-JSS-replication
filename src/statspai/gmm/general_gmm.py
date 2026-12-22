@@ -54,12 +54,13 @@ from typing import Any, Callable, List, Optional
 import numpy as np
 import pandas as pd
 from scipy import stats
+from scipy.linalg import solve_triangular
 from scipy.optimize import minimize
 
 from .._aliases import accepts_aliases
 from ..core._call_record import records_call
 from ..core.results import EconometricResults
-from ..exceptions import MethodIncompatibility
+from ..exceptions import ConvergenceWarning, MethodIncompatibility
 
 _VALID_METHODS = ("onestep", "twostep", "iterative", "cue")
 _VALID_SE = ("robust", "unadjusted")
@@ -148,6 +149,90 @@ def _safe_inv(A: np.ndarray) -> np.ndarray:
         return np.linalg.pinv(A)
 
 
+def _weight_root(W: np.ndarray) -> Optional[np.ndarray]:
+    """Upper-triangular ``R`` with ``R'R = W``, or ``None`` if ``W`` is not PD.
+
+    Working with ``R D`` instead of ``D'WD`` keeps the condition number of
+    the Jacobian rather than its square.
+    """
+    W = np.asarray(W, dtype=float)
+    if W.ndim != 2 or W.shape[0] != W.shape[1] or not np.all(np.isfinite(W)):
+        return None
+    try:
+        root: np.ndarray = np.linalg.cholesky((W + W.T) / 2.0).T
+    except np.linalg.LinAlgError:
+        return None
+    return root
+
+
+def _inverse_root(S: np.ndarray) -> Optional[np.ndarray]:
+    """``R`` with ``R'R = S^{-1}`` from the Cholesky factor of ``S`` itself.
+
+    ``S = L L'`` gives ``R = L^{-1}``; the inverse of ``S`` is never formed.
+    """
+    try:
+        L = np.linalg.cholesky((S + S.T) / 2.0)
+    except np.linalg.LinAlgError:
+        return None
+    root: np.ndarray = solve_triangular(L, np.eye(L.shape[0]), lower=True)
+    return root
+
+
+def _qr_full_rank(A: np.ndarray) -> Optional[tuple]:
+    """Thin QR of ``A`` (q x k), or ``None`` when ``A`` is rank deficient."""
+    if not np.all(np.isfinite(A)):
+        return None
+    Q, R = np.linalg.qr(A)
+    d = np.abs(np.diag(R))
+    if d.size == 0 or d.min() <= d.max() * max(A.shape) * np.finfo(float).eps:
+        return None
+    return Q, R
+
+
+def _exact_solver(D: np.ndarray) -> Optional[Callable[[np.ndarray], np.ndarray]]:
+    """``x -> D^{-1} x`` for a square, numerically nonsingular Jacobian.
+
+    Returns ``None`` when ``D`` is not square or is singular to working
+    precision, so the caller falls back to the weighted least-squares form.
+    """
+    if D.ndim != 2 or D.shape[0] != D.shape[1] or not np.all(np.isfinite(D)):
+        return None
+    qr = _qr_full_rank(D)
+    if qr is None:
+        return None
+    Q, R = qr
+
+    def solve_D(x: np.ndarray) -> np.ndarray:
+        out: np.ndarray = solve_triangular(R, Q.T @ x)
+        return out
+
+    return solve_D
+
+
+def _gn_step(D: np.ndarray, W_mat: np.ndarray, gb: np.ndarray) -> np.ndarray:
+    """Gauss-Newton step ``-(D'WD)^{-1} D'W gbar`` without the cross-product.
+
+    Exactly identified with a nonsingular Jacobian: ``-D^{-1} gbar``, which
+    does not involve ``W``. Otherwise the least-squares solution of
+    ``R D step = -R gbar`` (``R'R = W``) by QR. The explicit normal-equation
+    form is kept only as the fallback for a weight that is not positive
+    definite or a rank-deficient Jacobian.
+    """
+    solve_D = _exact_solver(D)
+    if solve_D is not None:
+        return -solve_D(gb)
+    root = _weight_root(W_mat)
+    if root is not None:
+        qr = _qr_full_rank(root @ D)
+        if qr is not None:
+            Q, R = qr
+            step: np.ndarray = -solve_triangular(R, Q.T @ (root @ gb))
+            return step
+    DtW = D.T @ W_mat
+    legacy: np.ndarray = -_safe_inv(DtW @ D) @ (DtW @ gb)
+    return legacy
+
+
 @records_call("gmm")
 @accepts_aliases(vce="vcov")
 def gmm(
@@ -168,6 +253,7 @@ def gmm(
     center: bool = False,
     sandwich_weight: str = "reestimated",
     small: bool = True,
+    weight_is_efficient: bool = False,
 ) -> EconometricResults:
     """
     General GMM estimator for arbitrary moment conditions.
@@ -188,13 +274,13 @@ def gmm(
     W : np.ndarray, optional
         Weighting matrix ``(q, q)`` for the first step. Defaults to the
         identity. Supplying one and asking for ``se='unadjusted'`` warns
-        unless it happens to be efficient.
+        unless ``weight_is_efficient=True`` declares it efficient.
     method : {'onestep', 'twostep', 'iterative', 'cue'}, default 'twostep'
     se : {'robust', 'unadjusted'}, default 'robust'
         ``'robust'`` returns the sandwich, valid for any ``W``.
         ``'unadjusted'`` returns the efficient-GMM variance
         ``(D'WD)^{-1}/n``, which describes the estimator *only* at the
-        efficient weight; otherwise it warns.
+        efficient weight; otherwise it warns (see ``weight_is_efficient``).
     maxiter : int, default 200
     tol : float, default 1e-8
     param_names : list of str, optional
@@ -234,6 +320,16 @@ def gmm(
         :func:`sp.iv` with ``small=True``). ``False``: the normal, as Stata
         ``gmm`` and R ``gmm::summary`` report. The variance is the same;
         ``result.inference_rule()`` states which applies.
+    weight_is_efficient : bool, default False
+        Declare that the ``W`` you pass is a consistent estimate of
+        ``S^{-1}``, the inverse of the covariance of the moments. SUR and
+        3SLS written as one-step GMM are the usual case: under conditional
+        homoskedasticity the weight ``inv(Sigma kron Z'Z/n)`` is efficient
+        although it is not the heteroskedasticity-robust ``S^{-1}``, and
+        ``(D'WD)^{-1}/n`` is the textbook variance. With
+        ``method='onestep', se='unadjusted'`` the warning is then dropped
+        and Hansen's J is reported, at that weight. It is a statement about
+        your weight that nothing checks; ``W`` must be given.
 
     Returns
     -------
@@ -242,7 +338,15 @@ def gmm(
         ``converged``, and ``n_iter`` (0 when the closed form was used).
         ``J_stat`` / ``J_p`` are ``None`` after ``method='onestep'`` (with
         ``J_note``): J is chi2 only at the efficient weight, and Stata's
-        ``estat overid`` is not available after one-step estimation.
+        ``estat overid`` is not available after one-step estimation;
+        ``weight_is_efficient=True`` brings it back.
+        ``J_stat`` uses the weight the final round was minimised with
+        (Stata ``estat overid``); ``J_stat_reestimated`` / ``J_p_reestimated``
+        re-evaluate ``S`` at the final estimate (the QuantEcon lectures'
+        version; R ``gmm``'s ``specTest`` uses the estimation weight, like
+        Stata). The two differ at order 1/n after ``'twostep'``.
+        ``converged`` is False, with a ``ConvergenceWarning``, when the
+        optimiser stopped before the objective stopped improving.
 
     Examples
     --------
@@ -287,6 +391,25 @@ def gmm(
         raise MethodIncompatibility(
             f"gmm: small must be True or False, got {small!r}.",
             recovery_hint="small=True: t(n - k); small=False: z (Stata gmm).",
+        )
+
+    if not isinstance(weight_is_efficient, (bool, np.bool_)):
+        raise MethodIncompatibility(
+            "gmm: weight_is_efficient must be True or False, got "
+            f"{weight_is_efficient!r}.",
+            recovery_hint="It declares that the W you pass estimates S^-1.",
+        )
+    if weight_is_efficient and (W is None or method != "onestep"):
+        raise MethodIncompatibility(
+            "gmm: weight_is_efficient=True describes a weight you pass for "
+            "method='onestep'; "
+            + (
+                "W= was not given."
+                if W is None
+                else f"method={method!r} replaces W after the first step."
+            ),
+            recovery_hint="Pass W= with method='onestep', or drop "
+            "weight_is_efficient (the updating methods weight by S^-1).",
         )
 
     theta0 = np.asarray(theta0, dtype=float).ravel()
@@ -370,8 +493,7 @@ def gmm(
         """Return ``(theta_hat, n_iter, converged)`` for weight ``W_mat``."""
         if is_affine:
             g0 = g_bar(start)
-            DtW = D0.T @ W_mat
-            step = -_safe_inv(DtW @ D0) @ (DtW @ g0)
+            step = _gn_step(D0, W_mat, g0)
             return start + step, 0, True
         res = minimize(
             lambda t: objective(t, W_mat),
@@ -394,11 +516,18 @@ def gmm(
         """
         theta = np.asarray(theta, dtype=float).copy()
         f0 = objective(theta, W_mat)
+        flat = False
         for it in range(1, 101):
             gb = g_bar(theta)
             D = D_at(theta)
-            DtW = D.T @ W_mat
-            step = -_safe_inv(DtW @ D) @ (DtW @ gb)
+            step = _gn_step(D, W_mat, gb)
+            # The Gauss-Newton decrement gbar'WD (D'WD)^-1 D'W gbar: the
+            # most a step can lower the objective. Once it is below the
+            # objective's own rounding, no step can improve the fit, even
+            # if the steps (linear convergence on a small-residual
+            # problem) have not shrunk to 1e-14.
+            dec = -float(step @ (D.T @ (W_mat @ gb)))
+            flat = bool(np.isfinite(dec) and dec <= 1e-12 * max(f0, 1e-300))
             t = 1.0
             for _ in range(40):
                 cand = theta + t * step
@@ -407,14 +536,15 @@ def gmm(
                     break
                 t *= 0.5
             else:
-                return theta, it, bool(np.max(np.abs(step)) < 1e-8)
+                return theta, it, bool(np.max(np.abs(step)) < 1e-8 or flat)
             theta, f0 = cand, f1
             if float(np.max(np.abs(t * step) / (1.0 + np.abs(theta)))) < 1e-14:
                 return theta, it, True
-        return theta, 100, False
+        return theta, 100, flat
 
     n_iter_total = 0
     converged = True
+    declared_efficient = bool(weight_is_efficient)
 
     if method == "cue":
 
@@ -438,7 +568,8 @@ def gmm(
         n_iter_total += it
         converged = converged and ok
         W_opt = W1
-        weight_is_efficient = W is None and False  # identity is not efficient
+        # the identity is not efficient; a user weight is when declared so
+        weight_is_efficient = declared_efficient
 
         if method in ("twostep", "iterative"):
             W_opt = _safe_inv(S_at(theta_hat))
@@ -457,6 +588,15 @@ def gmm(
                     if np.max(np.abs(theta_hat - theta_old)) < tol:
                         break
 
+    if not converged:
+        warnings.warn(
+            f"gmm(method={method!r}): the optimiser did not converge; the "
+            "estimates may not minimise the GMM objective "
+            "(diagnostics['converged'] is False).",
+            ConvergenceWarning,
+            stacklevel=2,
+        )
+
     # ---- Variance ---------------------------------------------------------
     S_hat = S_at(theta_hat)
     D = D_at(theta_hat)
@@ -467,16 +607,58 @@ def gmm(
     # evaluated at the same S, so the variance re-anchors S at the final
     # estimate while J keeps the weight that was actually minimised.
     W_est = W_opt
-    if weight_is_efficient and sandwich_weight == "reestimated":
-        W_var = _safe_inv(S_hat)
-    else:
-        W_var = W_opt
+    # A declared weight is the S^-1 of the user's assumptions: it is not
+    # re-estimated.
+    reanchored = (
+        weight_is_efficient
+        and not declared_efficient
+        and sandwich_weight == "reestimated"
+    )
 
-    DtW = D.T @ W_var
-    DtWD_inv = _safe_inv(DtW @ D)
+    # Three numerically distinct routes to the same variance, tried in
+    # order of accuracy:
+    #
+    # 1. Exactly identified (square, nonsingular D). The estimator solves
+    #    gbar(theta) = 0 whatever the weight, so its variance is
+    #    D^{-1} S D^{-T} / n and W drops out. Computing it in the D'WD form
+    #    squares the condition number of D: on the 15-moment control
+    #    function GMM of Cameron & Trivedi's section 13.4 (cond(D) ~ 6e6)
+    #    that lost 3 to 4 digits of the standard errors.
+    # 2. Over-identified, W = R'R positive definite. With A = R D = Q T
+    #    (thin QR), (D'WD)^{-1} D'W = T^{-1} Q' R, and no cross-product or
+    #    explicit inverse is formed. At the efficient weight R comes from
+    #    the Cholesky factor of S itself rather than from inv(S).
+    # 3. Anything else (W not positive definite, rank-deficient D): the
+    #    explicit normal-equation form, as before.
+    bread: Optional[np.ndarray] = None  # (D'WD)^{-1} D'W, shape (k, q)
+    dwd_inv: Optional[np.ndarray] = None  # (D'WD)^{-1}
+    variance_route = "normal_equations"
+
+    solve_D = _exact_solver(D) if q == k else None
+    if solve_D is not None:
+        bread = solve_D(np.eye(q))
+        variance_route = "exactly_identified"
+    root = _inverse_root(S_hat) if reanchored else _weight_root(W_opt)
+    if root is not None:
+        qr = _qr_full_rank(root @ D)
+        if qr is not None:
+            Qa, Ta = qr
+            Ta_inv = solve_triangular(Ta, np.eye(k))
+            dwd_inv = Ta_inv @ Ta_inv.T
+            if bread is None:
+                bread = Ta_inv @ (Qa.T @ root)
+                variance_route = "qr"
+    if bread is None or dwd_inv is None:
+        W_var = _safe_inv(S_hat) if reanchored else W_opt
+        DtW = D.T @ W_var
+        legacy_inv = _safe_inv(DtW @ D)
+        if dwd_inv is None:
+            dwd_inv = legacy_inv
+        if bread is None:
+            bread = legacy_inv @ DtW
 
     if se == "robust":
-        V = DtWD_inv @ DtW @ S_hat @ DtW.T @ DtWD_inv / n
+        V = bread @ S_hat @ bread.T / n
     else:
         if not weight_is_efficient:
             warnings.warn(
@@ -484,11 +666,14 @@ def gmm(
                 "(W != S^-1), so (D'WD)^-1/n is not the variance of the "
                 "estimator that was computed and understates it. Use "
                 "se='robust' for the sandwich, or a weight-updating method "
-                "('twostep', 'iterative', 'cue').",
+                "('twostep', 'iterative', 'cue'). If your W is the efficient "
+                "weight under assumptions you maintain (SUR / 3SLS under "
+                "homoskedasticity), pass weight_is_efficient=True.",
                 UserWarning,
                 stacklevel=2,
             )
-        V = DtWD_inv / n
+        V = dwd_inv / n
+    V = (V + V.T) / 2.0
 
     se_hat = np.sqrt(np.abs(np.diag(V)))
 
@@ -497,7 +682,7 @@ def gmm(
     J_stat: Optional[float]
     J_p: Optional[float]
     J_note: Optional[str] = None
-    if method == "onestep":
+    if method == "onestep" and not declared_efficient:
         # n gbar'W gbar is chi2(q - k) only at the efficient weight; Stata's
         # `estat overid` is "not available after one-step estimation".
         # Until 1.40.2 it was reported with a chi2 p-value at any weight.
@@ -510,6 +695,17 @@ def gmm(
     else:
         J_stat = float(n * objective(theta_hat, W_est))
         J_p = float(stats.chi2.sf(J_stat, J_df)) if J_df > 0 else float("nan")
+    # J with S re-evaluated at the final estimate, the variant the
+    # QuantEcon lectures compute. Stata's estat overid and R gmm's
+    # specTest both use the estimation weight (J_stat). The two differ at
+    # order 1/n after the two-step estimator and coincide for CUE.
+    J_stat_re: Optional[float] = None
+    J_p_re: Optional[float] = None
+    if method == "cue":
+        J_stat_re, J_p_re = J_stat, J_p
+    elif method in ("twostep", "iterative"):
+        J_stat_re = float(n * objective(theta_hat, _safe_inv(S_hat)))
+        J_p_re = float(stats.chi2.sf(J_stat_re, J_df)) if J_df > 0 else float("nan")
 
     if param_names is None:
         param_names = [f"theta_{i}" for i in range(k)]
@@ -523,7 +719,14 @@ def gmm(
     se_label = (
         f"GMM {'sandwich' if se == 'robust' else 'efficient'} variance, " f"{vcov_text}"
     )
-    data_info: dict = {"n_obs": n, "df_resid": n - k}
+    # the covariance whose diagonal gives the standard errors, labelled:
+    # vcov(), lincom, nlcom and test read it (Stata e(V) after gmm)
+    data_info: dict = {
+        "n_obs": n,
+        "df_resid": n - k,
+        "var_cov": V,
+        "var_names": list(param_names),
+    }
     if not small:
         # Stata gmm / R gmm::summary: z statistics and normal intervals
         data_info["inference"] = "z"
@@ -540,12 +743,14 @@ def gmm(
             "vcov": vcov,
             "center": center,
             "sandwich_weight": sandwich_weight,
+            "weight_declared_efficient": declared_efficient,
             "affine": is_affine,
             "analytic_jacobian": jacobian is not None,
             "se_type": se_label,
             "hac_lags": hac_lags,
             "hac_bandwidth": None if vcov != "hac" else int(hac_bandwidth or 1),
             "gmm_small": bool(small),
+            "variance_route": variance_route,
         },
         data_info=data_info,
         diagnostics={
@@ -553,6 +758,8 @@ def gmm(
             "J_df": J_df,
             "J_p": J_p,
             "J_note": J_note,
+            "J_stat_reestimated": J_stat_re,
+            "J_p_reestimated": J_p_re,
             "gmm_objective": float(objective(theta_hat, W_est)),
             "converged": bool(converged),
             "n_iter": int(n_iter_total),

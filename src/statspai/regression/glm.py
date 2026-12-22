@@ -12,9 +12,10 @@ References
 - Cameron, A.C. and Trivedi, P.K. (2005). Microeconometrics: Methods and Applications. [@mccullagh1989generalized]
 """
 
+import copy
 import re
 import warnings
-from typing import Any, Dict, List, Optional, Type, Union
+from typing import Any, Dict, List, Optional, Sequence, Type, Union
 
 import numpy as np
 import pandas as pd
@@ -30,6 +31,9 @@ from ..core.results import EconometricResults
 from ..core.utils import _coerce_string_extension_dtypes, create_design_matrices
 from ..exceptions import ColumnNotFound, DataInsufficient, MethodIncompatibility
 from ..output._lineage import records_provenance
+from ._design_rows import design_frame, design_rows
+from ._glm_fit import glm_log_likelihood, irls, nb_alpha_newton, null_mean, opg_glm_cov
+from ._glm_residuals import GLMResults
 
 
 def _require_string(value: Any, name: str) -> str:
@@ -147,6 +151,11 @@ class LinkFunction:
         """d eta / d mu"""
         raise NotImplementedError
 
+    def valid_eta(self, eta: np.ndarray) -> bool:
+        """Whether a linear predictor lies in the domain of the link
+        (R ``family$valideta``). IRLS halves a step that leaves it."""
+        return bool(np.all(np.isfinite(eta)))
+
 
 class IdentityLink(LinkFunction):
     name = "identity"
@@ -217,6 +226,10 @@ class InverseLink(LinkFunction):
     def deriv(self, mu: np.ndarray) -> np.ndarray:
         return _as_float_array(-1.0 / np.clip(mu**2, 1e-40, None))
 
+    def valid_eta(self, eta: np.ndarray) -> bool:
+        # the mean of every family this link serves here is positive
+        return bool(np.all(np.isfinite(eta)) and np.all(eta > 0))
+
 
 class CLogLogLink(LinkFunction):
     name = "cloglog"
@@ -232,6 +245,26 @@ class CLogLogLink(LinkFunction):
     def deriv(self, mu: np.ndarray) -> np.ndarray:
         mu = np.clip(mu, 1e-15, 1 - 1e-15)
         return _as_float_array(1.0 / ((1 - mu) * (-np.log(1 - mu))))
+
+
+class LogLogLink(LinkFunction):
+    """Log-log link, ``eta = -log(-log(mu))``, ``mu = exp(-exp(-eta))``
+    (Stata ``glm, link(loglog)``): the mirror image of the complementary
+    log-log link, with the long tail towards zero."""
+
+    name = "loglog"
+
+    def link(self, mu: np.ndarray) -> np.ndarray:
+        mu = np.clip(mu, 1e-15, 1 - 1e-15)
+        return _as_float_array(-np.log(-np.log(mu)))
+
+    def inverse(self, eta: np.ndarray) -> np.ndarray:
+        eta = np.clip(eta, -500, 500)
+        return _as_float_array(np.exp(-np.exp(-eta)))
+
+    def deriv(self, mu: np.ndarray) -> np.ndarray:
+        mu = np.clip(mu, 1e-15, 1 - 1e-15)
+        return _as_float_array(-1.0 / (mu * np.log(mu)))
 
 
 class CauchitLink(LinkFunction):
@@ -305,10 +338,18 @@ class RobitLink(LinkFunction):
 
 
 class PowerLink(LinkFunction):
+    """Power link ``eta = mu**power`` (``power=0`` is the log link).
+
+    ``link="power(p)"`` (or Stata's ``"power p"``) builds one; the
+    canonical link of the inverse-Gaussian family is ``power(-2)``.
+    """
+
     name = "power"
 
     def __init__(self, power: float = 1.0):
-        self.power = power
+        self.power = float(power)
+        if self.power != 1.0:
+            self.name = f"power({self.power:g})"
 
     def link(self, mu: np.ndarray) -> np.ndarray:
         if self.power == 0:
@@ -327,6 +368,11 @@ class PowerLink(LinkFunction):
             self.power * np.clip(mu, 1e-20, None) ** (self.power - 1)
         )
 
+    def valid_eta(self, eta: np.ndarray) -> bool:
+        if self.power in (0.0, 1.0):
+            return bool(np.all(np.isfinite(eta)))
+        return bool(np.all(np.isfinite(eta)) and np.all(eta > 0))
+
 
 class SqrtLink(LinkFunction):
     name = "sqrt"
@@ -340,6 +386,36 @@ class SqrtLink(LinkFunction):
     def deriv(self, mu: np.ndarray) -> np.ndarray:
         return _as_float_array(0.5 / np.sqrt(np.clip(mu, 1e-20, None)))
 
+    def valid_eta(self, eta: np.ndarray) -> bool:
+        return bool(np.all(np.isfinite(eta)) and np.all(eta > 0))
+
+
+class NBinomialLink(LinkFunction):
+    """Canonical link of the negative binomial with a known ``alpha``,
+    ``eta = log(alpha mu / (1 + alpha mu))`` (Stata ``glm,
+    family(nbinomial #) link(nbinomial)``). The linear predictor is
+    negative."""
+
+    name = "nbinomial"
+
+    def __init__(self, alpha: float = 1.0):
+        self.alpha = float(alpha)
+
+    def link(self, mu: np.ndarray) -> np.ndarray:
+        am = self.alpha * np.clip(mu, 1e-20, None)
+        return _as_float_array(np.log(am / (1.0 + am)))
+
+    def inverse(self, eta: np.ndarray) -> np.ndarray:
+        e = np.exp(np.clip(eta, -500, -1e-15))
+        return _as_float_array(e / (self.alpha * (1.0 - e)))
+
+    def deriv(self, mu: np.ndarray) -> np.ndarray:
+        mu = np.clip(mu, 1e-20, None)
+        return _as_float_array(1.0 / (mu * (1.0 + self.alpha * mu)))
+
+    def valid_eta(self, eta: np.ndarray) -> bool:
+        return bool(np.all(np.isfinite(eta)) and np.all(eta < 0))
+
 
 LINK_FUNCTIONS: Dict[str, Type[LinkFunction]] = {
     "identity": IdentityLink,
@@ -348,6 +424,7 @@ LINK_FUNCTIONS: Dict[str, Type[LinkFunction]] = {
     "probit": ProbitLink,
     "inverse": InverseLink,
     "cloglog": CLogLogLink,
+    "loglog": LogLogLink,
     "cauchit": CauchitLink,
     "power": PowerLink,
     "sqrt": SqrtLink,
@@ -364,6 +441,8 @@ class Family:
 
     name: str = "family"
     canonical_link: str = "identity"
+    # link used when none is given; the canonical one unless set
+    default_link: Optional[str] = None
 
     def variance(self, mu: np.ndarray) -> np.ndarray:
         """Variance function V(mu)."""
@@ -562,7 +641,9 @@ class Gamma(Family):
 
 class InverseGaussian(Family):
     name = "inverse_gaussian"
-    canonical_link = "inverse"
+    # 1 / mu^2: R ``inverse.gaussian()`` and Stata ``glm, family(igaussian)``.
+    # Through 1.47 the default was 1 / mu, which is not canonical here.
+    canonical_link = "power(-2)"
 
     def variance(self, mu: np.ndarray) -> np.ndarray:
         return np.clip(mu, 1e-20, None) ** 3
@@ -610,10 +691,18 @@ class NegativeBinomial(Family):
     """
 
     name = "negative_binomial"
-    canonical_link = "log"
+    # The canonical link needs a known alpha; the log link is the default.
+    # Through 1.47 "log" was flagged canonical, so the fit stopped on the
+    # deviance rule alone and the default variance used the expected
+    # information where Stata's glm uses the observed one.
+    canonical_link = "nbinomial"
+    default_link = "log"
 
-    def __init__(self, alpha: float = 1.0):
+    def __init__(self, alpha: float = 1.0, fixed: bool = False):
         self.alpha = alpha
+        # fixed=True: alpha is known (Stata ``family(nbinomial #)``), so
+        # the fit does not estimate it.
+        self.fixed = fixed
 
     def variance(self, mu: np.ndarray) -> np.ndarray:
         mu = np.clip(mu, 1e-20, None)
@@ -703,6 +792,14 @@ def require_outcome_in_support(
     elif isinstance(family, Binomial):
         _n_bad = int(np.sum((_y < 0) | (_y > 1)))
         _support = "in [0, 1] (a 0/1 outcome or a proportion)"
+    elif family.name == "tweedie":
+        _strict = getattr(family, "power", 1.5) >= 2.0
+        _n_bad = int(np.sum(_y <= 0 if _strict else _y < 0))
+        _support = "positive" if _strict else "non-negative"
+    elif hasattr(family, "mean_ok"):  # sp.custom_family(bounds=)
+        _lo, _hi = getattr(family, "bounds")
+        _n_bad = int(np.sum((_y < _lo) | (_y > _hi)))
+        _support = f"in [{_lo:g}, {_hi:g}], the bounds= of the family"
     else:
         _n_bad = 0
     if _n_bad:
@@ -724,17 +821,28 @@ def require_outcome_in_support(
         )
 
 
-def _get_family(family: str) -> Family:
+def _get_family(family: Any) -> Family:
+    if isinstance(family, Family):  # sp.custom_family
+        out = copy.copy(family)
+        if hasattr(out, "deviance_exists"):
+            out.deviance_exists = True
+        return out
     family = _require_string(family, "family")
     key = family.lower().replace("-", "_").replace(" ", "_")
+    if key == "tweedie":
+        from ._glm_families import Tweedie
+
+        return Tweedie()
     if key not in FAMILIES:
         raise MethodIncompatibility(
-            f"Unknown family '{family}'. Choose from: {', '.join(FAMILIES.keys())}",
+            f"Unknown family '{family}'. Choose from: "
+            f"{', '.join([*FAMILIES, 'tweedie'])}",
             recovery_hint=(
                 "Use family='gaussian', 'binomial', 'poisson', 'gamma', "
-                "'inverse_gaussian', or 'negative_binomial'."
+                "'inverse_gaussian', 'negative_binomial' or 'tweedie', or an "
+                "object from sp.custom_family()."
             ),
-            diagnostics={"family": family, "valid": sorted(FAMILIES)},
+            diagnostics={"family": family, "valid": sorted([*FAMILIES, "tweedie"])},
         )
     return FAMILIES[key]()
 
@@ -743,7 +851,13 @@ _CBIND_LHS = re.compile(r"^\s*cbind\(\s*([^,()]+?)\s*,\s*([^()]+?)\s*\)\s*~")
 
 
 def _grouped_binomial(
-    match: Any, formula: str, data: pd.DataFrame, family: str, weights: Any
+    match: Any,
+    formula: str,
+    data: pd.DataFrame,
+    family: str,
+    weights: Any,
+    robust: Any = "nonrobust",
+    cluster: Any = None,
 ) -> tuple:
     """``cbind(successes, failures) ~ x`` as a share weighted by trials.
 
@@ -751,6 +865,12 @@ def _grouped_binomial(
     likelihood of ``successes`` out of ``successes + failures`` trials is
     the Bernoulli likelihood of the share with the number of trials as a
     frequency weight, which is how the fit is carried out.
+
+    User ``weights`` are frequency weights on the groups (Stata ``glm s x
+    [fw=w], family(binomial n)``: each row stands for ``w`` identical
+    groups), so the fit weight is ``w * trials``. Only the model-based
+    variance is offered with them: a robust or clustered variance of
+    replicated groups is not the sandwich of the weighted rows.
     """
     if "binomial" not in str(family).lower():
         raise MethodIncompatibility(
@@ -758,13 +878,32 @@ def _grouped_binomial(
             recovery_hint="Pass family='binomial'.",
             diagnostics={"family": family},
         )
+    user_w: Optional[np.ndarray] = None
     if weights is not None:
-        raise MethodIncompatibility(
-            "With a cbind(successes, failures) outcome the number of trials "
-            "is the weight; weights= cannot be combined with it.",
-            recovery_hint="Drop weights=, or fit the share with your own weights.",
-            diagnostics={"weights": weights},
-        )
+        if str(robust).lower() not in ("nonrobust", "oim") or cluster is not None:
+            raise MethodIncompatibility(
+                "With a cbind(successes, failures) outcome, weights= is read "
+                "as frequency weights on the groups and only the model-based "
+                "variance is available.",
+                recovery_hint=(
+                    "Drop robust= / cluster=, or expand the rows by the "
+                    "weights and fit without weights=."
+                ),
+                diagnostics={"weights": weights, "robust": str(robust)},
+            )
+        if not isinstance(weights, str) or weights not in data.columns:
+            raise MethodIncompatibility(
+                f"weights={weights!r} is not a column of the data.",
+                recovery_hint="Pass the name of the weight column.",
+                diagnostics={"weights": repr(weights)},
+            )
+        user_w = np.asarray(data[weights], dtype=float)
+        if np.any(user_w[np.isfinite(user_w)] < 0):
+            raise MethodIncompatibility(
+                "Frequency weights must be non-negative.",
+                recovery_hint="Check the weight column.",
+                diagnostics={"weights": weights},
+            )
     try:
         successes = np.asarray(data.eval(match.group(1)), dtype=float)
         failures = np.asarray(data.eval(match.group(2)), dtype=float)
@@ -784,6 +923,19 @@ def _grouped_binomial(
             diagnostics={"formula": formula},
         ) from exc
     trials = successes + failures
+    if user_w is not None:
+        both = np.isfinite(trials) & np.isfinite(user_w)
+        if both.any() and np.array_equal(user_w[both], trials[both]):
+            raise MethodIncompatibility(
+                "With a cbind(successes, failures) outcome the number of "
+                "trials is the weight already; weights= equal to the trials "
+                "would count every trial twice.",
+                recovery_hint=(
+                    "Drop weights=. weights= here are frequency weights on "
+                    "the groups (Stata [fw=w], family(binomial n))."
+                ),
+                diagnostics={"weights": weights},
+            )
     bad = (successes < 0) | (failures < 0)
     if np.any(bad[np.isfinite(trials)]):
         raise MethodIncompatibility(
@@ -794,20 +946,58 @@ def _grouped_binomial(
     with np.errstate(divide="ignore", invalid="ignore"):
         share = np.where(trials > 0, successes / trials, np.nan)
     label = f"cbind({match.group(1)}, {match.group(2)})"
-    frame = data.assign(**{label: share, "_trials": trials})
-    frame = frame.loc[trials > 0]
+    fit_w = trials if user_w is None else trials * user_w
+    frame = data.assign(**{label: share, "_trials": fit_w})
+    if user_w is not None:
+        frame["_group_fw"] = user_w
+    keep = trials > 0
+    if user_w is not None:
+        # a group with weight 0 stands for no group (Stata drops it)
+        keep = keep & (user_w != 0)
+    frame = frame.loc[keep]
     rhs = formula.split("~", 1)[1]
     return f'Q("{label}") ~{rhs}', frame, "_trials"
 
 
 _ROBIT_SPEC = re.compile(r"^robit(?:\(([0-9.eE+]+)(,unit)?\))?$")
+_POWER_SPEC = re.compile(r"^power\s*(?:\(\s*([-+0-9.eE]+)\s*\)|\s([-+0-9.eE]+))$")
 
 
-def _get_link(link: Optional[str], family: Family) -> LinkFunction:
+def _get_link(link: Any, family: Family) -> LinkFunction:
+    if isinstance(link, LinkFunction):  # sp.custom_link
+        return link
     if link is None:
-        link = family.canonical_link
+        link = family.default_link or family.canonical_link
     link = _require_string(link, "link")
-    key = link.lower()
+    key = link.lower().strip()
+    if key in ("1/mu^2", "inverse_squared", "inverse squared"):
+        key = "power(-2)"
+    power = _POWER_SPEC.match(key)
+    if power is not None:
+        text = power.group(1) or power.group(2)
+        try:
+            exponent = float(text)
+        except ValueError as exc:
+            raise MethodIncompatibility(
+                f"link={link!r}: the power is not a number.",
+                recovery_hint="Write link='power(-2)' or link='power(0.5)'.",
+                diagnostics={"link": link},
+            ) from exc
+        if not np.isfinite(exponent):
+            raise MethodIncompatibility(
+                f"link={link!r}: the power must be finite.",
+                diagnostics={"link": link},
+            )
+        return PowerLink(exponent)
+    if key == "nbinomial":
+        if not isinstance(family, NegativeBinomial):
+            raise MethodIncompatibility(
+                "link='nbinomial' is the canonical link of the negative "
+                "binomial; it needs family='negative_binomial'.",
+                recovery_hint="Pass family='negative_binomial' or link='log'.",
+                diagnostics={"link": link, "family": family.name},
+            )
+        return NBinomialLink(family.alpha)
     robit = _ROBIT_SPEC.match(key.replace(" ", ""))
     if robit is not None:
         if not isinstance(family, Binomial):
@@ -826,7 +1016,10 @@ def _get_link(link: Optional[str], family: Family) -> LinkFunction:
                 "Use one of the supported GLM link functions or omit link "
                 "to use the family default."
             ),
-            diagnostics={"link": link, "valid": sorted(LINK_FUNCTIONS)},
+            diagnostics={
+                "link": link,
+                "valid": sorted(LINK_FUNCTIONS) + ["power(p)", "nbinomial"],
+            },
         )
     return LINK_FUNCTIONS[key]()
 
@@ -894,7 +1087,8 @@ class GLMEstimator(BaseEstimator):
         link : LinkFunction
             Link function instance.
         robust : str
-            Standard-error type ('nonrobust', 'hc0', 'hc1', 'hc2', 'hc3', 'hac').
+            Standard-error type ('nonrobust', 'robust', 'hc0', 'hc1', 'hc2',
+            'hc3', 'hac', 'opg').
         cluster : pd.Series, optional
             Cluster variable.
         weights : np.ndarray, optional
@@ -924,103 +1118,89 @@ class GLMEstimator(BaseEstimator):
                 },
             )
         n, k = X.shape
+        # Stata [fw=]: whole-number weights declared as frequencies. The fit
+        # is the one on the expanded rows, so N is the sum of the weights.
+        frequency = bool(kwargs.pop("frequency", False)) and weights is not None
+        has_weights = weights is not None
         if weights is None:
             weights = np.ones(n)
+        n_obs = int(round(float(np.sum(weights)))) if frequency else n
         if offset is None:
             offset = np.zeros(n)
 
-        # --- initialise mu and eta ---
-        mu = family.initialize_mu(y)
-        eta = link.link(mu) + offset
+        joint_nb = None
+        if not (isinstance(link, NBinomialLink) and not getattr(family, "fixed", 1)):
+            fit = irls(y, X, family, link, weights, offset, maxiter, tol)
+        if getattr(family, "estimated", False):  # Tweedie power
+            from ._glm_tweedie import estimate_tweedie_power
 
-        dev_old = np.inf
-        params_old = None
-        converged = False
-
-        for iteration in range(maxiter):
-            # Variance and link derivative
-            V = family.variance(mu)
-            g_prime = link.deriv(mu)  # d eta / d mu
-
-            # Working weight and working response (IRLS)
-            W = weights / (V * g_prime**2)
-            W = np.clip(W, 1e-20, 1e20)
-            z = (eta - offset) + (y - mu) * g_prime  # working / pseudo response
-
-            # Weighted least squares: solve (X' W X) beta = X' W z
-            sqrt_W = np.sqrt(W)
-            Xw = X * sqrt_W[:, np.newaxis]
-            zw = z * sqrt_W
-
-            try:
-                # QR decomposition for numerical stability
-                Q, R = np.linalg.qr(Xw, mode="reduced")
-                params = np.linalg.solve(R, Q.T @ zw)
-            except np.linalg.LinAlgError:
-                warnings.warn("Singular matrix in IRLS; using pseudo-inverse")
-                params = np.linalg.lstsq(Xw, zw, rcond=None)[0]
-
-            # Update eta, mu
-            eta = X @ params + offset
-            mu = link.inverse(eta)
-
-            # Bound mu for safety (family-dependent)
-            if isinstance(family, Binomial):
-                mu = np.clip(mu, 1e-15, 1 - 1e-15)
-            elif isinstance(family, Gaussian):
-                pass  # Gaussian mu can be any real number
-            else:
-                # Poisson, Gamma, InverseGaussian, NB: mu must be positive
-                mu = np.clip(mu, 1e-15, 1e15)
-
-            dev_new = family.deviance(y, mu, weights)
-
-            # Check convergence: deviance criterion or parameter criterion
-            if np.isfinite(dev_old):
-                dev_small = np.abs(dev_new - dev_old) / (np.abs(dev_old) + 0.1) < tol
-                # For a canonical link IRLS is Newton's method and converges
-                # quadratically, so the deviance rule leaves no visible error.
-                # For any other link it is Fisher scoring, which converges
-                # linearly: the deviance rule stopped with coefficients ~1e-4
-                # short of the MLE (gaussian/log). Also require the parameter
-                # step to have collapsed there.
-                if dev_small and (
-                    link.name == family.canonical_link
-                    or params_old is None
-                    or np.max(np.abs(params - params_old))
-                    < 1e-10 * (1.0 + np.max(np.abs(params)))
-                ):
-                    converged = True
-                    break
-            elif params_old is not None:
-                # Fallback: parameter convergence (useful when first deviance is inf)
-                param_change = np.max(np.abs(params - params_old)) / (
-                    np.max(np.abs(params)) + 1e-10
+            def _refit(power: float) -> np.ndarray:
+                setattr(family, "power", power)
+                return np.asarray(
+                    irls(y, X, family, link, weights, offset, maxiter, tol)["mu"]
                 )
-                if param_change < tol:
-                    converged = True
+
+            power, _ = estimate_tweedie_power(_refit, y, weights)
+            setattr(family, "power", power)
+            fit = irls(y, X, family, link, weights, offset, maxiter, tol)
+        if (
+            isinstance(family, NegativeBinomial)
+            and not family.fixed
+            and isinstance(link, NBinomialLink)
+        ):
+            from ._glm_extras import nb_canonical_fit
+
+            joint_nb, family.alpha = nb_canonical_fit(y, X, weights, offset, maxiter)
+            link.alpha = family.alpha
+            fit = irls(
+                y,
+                X,
+                family,
+                link,
+                weights,
+                offset,
+                maxiter,
+                tol,
+                start=joint_nb.theta[:-1],
+            )
+        elif isinstance(family, NegativeBinomial) and not family.fixed:
+            # Joint ML of (beta, alpha): alternate the profile alpha and
+            # IRLS at that alpha until alpha settles, so the reported
+            # coefficients maximise the likelihood at the reported alpha
+            # (Stata ``glm, family(nbinomial ml)`` = ``nbreg``). Through
+            # 1.47 alpha moved every fifth IRLS step and once more after
+            # convergence, leaving beta short of the maximum.
+            for _outer in range(200):
+                new_alpha = self._estimate_nb_alpha(y, fit["mu"], weights, family.alpha)
+                change = abs(np.log(new_alpha) - np.log(family.alpha))
+                family.alpha = new_alpha
+                fit = irls(
+                    y,
+                    X,
+                    family,
+                    link,
+                    weights,
+                    offset,
+                    maxiter,
+                    tol,
+                    start=fit["params"],
+                )
+                if change < 1e-10:
                     break
-
-            dev_old = dev_new
-            params_old = params.copy()
-
-            # --- NB2: update alpha via MLE profile ---
-            if (
-                isinstance(family, NegativeBinomial)
-                and iteration > 0
-                and iteration % 5 == 0
-            ):
-                family.alpha = self._estimate_nb_alpha(y, mu, weights, family.alpha)
+            else:
+                warnings.warn(
+                    "glm: the negative binomial alpha did not settle in 200 "
+                    "alternations of IRLS and the profile likelihood."
+                )
+        params, mu, converged = fit["params"], fit["mu"], fit["converged"]
+        iteration = fit["n_iter"] - 1
+        dev_new, dev_old = fit["dev_new"], fit["dev_old"]
 
         if not converged:
             warnings.warn(
                 f"IRLS did not converge after {maxiter} iterations. "
                 f"Last deviance change: {np.abs(dev_new - dev_old):.2e}"
             )
-
-        # Final NB alpha update
-        if isinstance(family, NegativeBinomial):
-            family.alpha = self._estimate_nb_alpha(y, mu, weights, family.alpha)
 
         # The reported probabilities / means are the inverse link of the
         # final linear predictor. The clamp above only keeps the IRLS
@@ -1056,15 +1236,14 @@ class GLMEstimator(BaseEstimator):
         pearson_resid = (y - mu) / np.sqrt(V)
 
         # Scale (dispersion)
-        df_resid = n - k
+        df_resid = n_obs - k
         phi = family.dispersion(y, mu, weights, df_resid)
-        # The likelihood below keeps the deviance-based scale it has always
-        # been evaluated at; the reported dispersion and the covariance of
-        # the gamma and inverse-Gaussian families use the Pearson statistic,
-        # as R ``summary.glm`` and Stata ``glm`` both do (a gamma fit with a
-        # log link, n = 40: 0.3624 in both, deviance / df is 0.4470).
-        phi_likelihood = phi
-        if family.name in ("gamma", "inverse_gaussian"):
+        # The reported dispersion and the covariance of the gamma and
+        # inverse-Gaussian families use the Pearson statistic, as R
+        # ``summary.glm`` and Stata ``glm`` both do (a gamma fit with a log
+        # link, n = 40: 0.3624 in both, deviance / df is 0.4470). The
+        # likelihood uses R's deviance / n (``glm_log_likelihood``).
+        if family.name in ("gamma", "inverse_gaussian", "tweedie"):
             phi = float(np.sum(weights * pearson_resid**2) / df_resid)
 
         # Bread: the observed information, Stata ``glm``'s default vce(oim)
@@ -1081,7 +1260,13 @@ class GLMEstimator(BaseEstimator):
             )
         bread = XtWX_inv
         if information == "observed" and link.name != family.canonical_link:
-            bread = self._observed_information_inverse(X, y, mu, weights, family, link)
+            # HC2 / HC3 divide by 1 - leverage, and the leverage belongs to
+            # the expected information, so that is their bread too (R
+            # sandwich::vcovHC); sp.probit / sp.cloglog do the same
+            if cluster is not None or robust not in ("hc2", "hc3"):
+                bread = self._observed_information_inverse(
+                    X, y, mu, weights, family, link
+                )
 
         # ``scale=``: the factor on the model-based covariance. Left alone,
         # it is 1 for the binomial and Poisson families -- the variance the
@@ -1118,7 +1303,20 @@ class GLMEstimator(BaseEstimator):
                         f"glm: scale must be positive, got {scale!r}.",
                     )
 
-        if cluster is not None:
+        lnalpha_se = None
+        if joint_nb is not None:
+            from ._glm_extras import nb_canonical_cov
+
+            V_joint = nb_canonical_cov(
+                joint_nb, robust, cluster, weights, frequency, n_obs
+            )
+            var_cov = V_joint[:-1, :-1] * (1.0 if scale is None else vcov_scale)
+            lnalpha_se = float(np.sqrt(V_joint[-1, -1]))
+        elif frequency and (cluster is not None or robust != "nonrobust"):
+            var_cov = self._frequency_cov(
+                X, y, mu, V, g_prime, weights, bread, robust, cluster, n_obs
+            )
+        elif cluster is not None:
             var_cov = self._cluster_cov(
                 X, y, mu, V, g_prime, weights, bread, cluster, n, k
             )
@@ -1135,16 +1333,25 @@ class GLMEstimator(BaseEstimator):
             )
         elif robust == "hac":
             lags = kwargs.get("lags", None)
-            var_cov = self._hac_cov(X, y, mu, V, g_prime, weights, bread, n, k, lags)
+            if lags is None:
+                lags = int(np.floor(4 * (n / 100) ** (2 / 9)))
+            kernel = kwargs.get("hac_kernel") or "bartlett"
+            var_cov = self._hac_cov(
+                X, y, mu, V, g_prime, weights, bread, n, k, lags, kernel
+            )
+        elif robust == "opg":
+            S = self._score_obs(X, y, mu, V, g_prime, weights)
+            var_cov = opg_glm_cov(S, phi)
         else:
             raise MethodIncompatibility(
                 f"Unknown robust option: {robust}",
                 recovery_hint=(
-                    "Use robust='nonrobust', 'hc0', 'hc1', 'hc2', " "'hc3', or 'hac'."
+                    "Use robust='nonrobust', 'hc0', 'hc1', 'hc2', 'hc3', "
+                    "'hac' or 'opg'."
                 ),
                 diagnostics={
                     "robust": robust,
-                    "valid": ["nonrobust", "hc0", "hc1", "hc2", "hc3", "hac"],
+                    "valid": ["nonrobust", "hc0", "hc1", "hc2", "hc3", "hac", "opg"],
                 },
             )
 
@@ -1160,15 +1367,24 @@ class GLMEstimator(BaseEstimator):
 
         # Deviance, log-likelihood, information criteria
         deviance = family.deviance(y, mu, weights)
-        ll = family.log_likelihood(y, mu, weights, phi_likelihood)
-        null_mu = np.full(n, np.average(y, weights=weights))
-        if isinstance(family, Binomial):
-            null_mu = np.clip(null_mu, 1e-15, 1 - 1e-15)
+        ll = glm_log_likelihood(family, y, mu, weights, frequency)
+        # with an offset the null model is intercept + offset (R glm)
+        # (and that of the unconstrained design when there are constraints)
+        null_X, null_off = kwargs.get("null_design") or (X, offset)
+        null_mu = null_mean(y, null_X, family, link, weights, null_off, maxiter, tol)
         null_dev = family.deviance(y, null_mu, weights)
-        ll_null = family.log_likelihood(y, null_mu, weights, phi_likelihood)
+        ll_null = glm_log_likelihood(family, y, null_mu, weights, frequency)
+
+        # Stata glm reports the gamma and inverse Gaussian likelihoods at
+        # dispersion 1; sp.estat(result, "ic", version="stata") reads this.
+        ll_unit = None
+        if family.name in ("gamma", "inverse_gaussian") and (
+            frequency or not has_weights
+        ):
+            ll_unit = float(family.log_likelihood(y, mu, weights, 1.0))
 
         aic = -2 * ll + 2 * k
-        bic = -2 * ll + np.log(n) * k
+        bic = -2 * ll + np.log(n_obs) * k
         pseudo_r2 = 1.0 - deviance / null_dev if null_dev > 0 else np.nan
         pearson_chi2 = np.sum(weights * pearson_resid**2)
 
@@ -1180,7 +1396,8 @@ class GLMEstimator(BaseEstimator):
             "residuals": residuals,
             "pearson_residuals": pearson_resid,
             "deviance_residuals": deviance_resid,
-            "nobs": n,
+            "nobs": n_obs,
+            "n_rows": n,
             "df_model": k - 1,
             "df_resid": df_resid,
             "deviance": deviance,
@@ -1188,6 +1405,7 @@ class GLMEstimator(BaseEstimator):
             "pearson_chi2": pearson_chi2,
             "log_likelihood": ll,
             "log_likelihood_null": ll_null,
+            "log_likelihood_unit": ll_unit,
             "aic": aic,
             "bic": bic,
             "pseudo_r2": pseudo_r2,
@@ -1195,6 +1413,9 @@ class GLMEstimator(BaseEstimator):
             "vcov_scale": vcov_scale,
             "scale": scale,
             "information": information,
+            "hac_lags": lags if robust == "hac" else None,
+            "hac_kernel": kernel if robust == "hac" else None,
+            "lnalpha_se": lnalpha_se,
             "converged": converged,
             "n_iter": iteration + 1,
         }
@@ -1290,6 +1511,75 @@ class GLMEstimator(BaseEstimator):
 
         return _as_float_array(bread @ meat @ bread)
 
+    def _frequency_cov(
+        self,
+        X: np.ndarray,
+        y: np.ndarray,
+        mu: np.ndarray,
+        V: np.ndarray,
+        g_prime: np.ndarray,
+        weights: np.ndarray,
+        bread: np.ndarray,
+        robust_type: str,
+        cluster: Optional[pd.Series],
+        n_obs: int,
+    ) -> np.ndarray:
+        """Robust or clustered covariance under frequency weights.
+
+        A row that stands for ``w`` identical observations adds
+        ``w * s s'`` to the meat (``s`` the score of one copy), has the
+        leverage of one copy (``h / w``), and the small-sample factors
+        count ``N = sum(w)``. Copies share a cluster, so the cluster meat
+        is the one on the weighted scores; rows of weight zero are not in
+        the sample. Every number is the one the expanded rows give.
+        """
+        k = X.shape[1]
+        pos = weights > 0
+        if cluster is not None:
+            kept = np.asarray(cluster)[pos]
+            if len(pd.unique(kept)) < 2:
+                raise MethodIncompatibility(
+                    "cluster-robust GLM inference requires at least two "
+                    "clusters with a positive frequency weight.",
+                )
+            return self._cluster_cov(
+                X[pos],
+                y[pos],
+                mu[pos],
+                V[pos],
+                g_prime[pos],
+                weights[pos],
+                bread,
+                pd.Series(kept),
+                int(pos.sum()),
+                k,
+            )
+        if robust_type not in ("robust", "hc0", "hc1", "hc2", "hc3"):
+            raise MethodIncompatibility(
+                f"glm: robust={robust_type!r} cannot be combined with "
+                "frequency weights. A HAC variance reads the rows as one "
+                "series in time order, and copies of a row have no order.",
+                recovery_hint="Use robust='robust' or cluster=.",
+                diagnostics={"robust": robust_type, "weights_as": "frequency"},
+            )
+        S = self._score_obs(X, y, mu, V, g_prime, weights)
+        w = weights[pos]
+        per_copy = S[pos] / np.sqrt(w)[:, np.newaxis]
+        factor = 1.0
+        if robust_type == "robust":
+            factor = n_obs / (n_obs - 1.0)
+        elif robust_type == "hc1":
+            factor = n_obs / (n_obs - k)
+        elif robust_type in ("hc2", "hc3"):
+            W_diag = weights / (V * g_prime**2)
+            h = np.sum((X * W_diag[:, np.newaxis]) * (X @ bread), axis=1)[pos] / w
+            shrink = np.clip(1 - h, 1e-10, None)
+            if robust_type == "hc2":
+                shrink = np.sqrt(shrink)
+            per_copy = per_copy / shrink[:, np.newaxis]
+        meat = per_copy.T @ per_copy
+        return _as_float_array(factor * bread @ meat @ bread)
+
     def _cluster_cov(
         self,
         X: np.ndarray,
@@ -1333,8 +1623,9 @@ class GLMEstimator(BaseEstimator):
         n: int,
         k: int,
         lags: Optional[int] = None,
+        kernel: str = "bartlett",
     ) -> np.ndarray:
-        """Newey-West HAC covariance.
+        """HAC covariance (Newey-West with the default kernel).
 
         ``V = B [G_0 + sum_{j=1..L} (1 - j/(L+1)) (G_j + G_j')] B`` with
         ``G_j = sum_t s_t s_{t-j}'`` the *unnormalised* score autocovariance
@@ -1349,13 +1640,9 @@ class GLMEstimator(BaseEstimator):
         if lags is None:
             lags = int(np.floor(4 * (n / 100) ** (2 / 9)))
 
-        gamma_sum = S.T @ S
-        for j in range(1, lags + 1):
-            gamma_j = S[j:].T @ S[:-j]
-            w = 1 - j / (lags + 1)
-            gamma_sum += w * (gamma_j + gamma_j.T)
+        from ._glm_hac import hac_meat
 
-        return _as_float_array(bread @ gamma_sum @ bread)
+        return _as_float_array(bread @ hac_meat(S, lags, kernel) @ bread)
 
     # ------------------------------------------------------------------
     # NB alpha estimation
@@ -1390,8 +1677,20 @@ class GLMEstimator(BaseEstimator):
                 neg_ll,
                 bounds=(np.log(1e-6), np.log(1e4)),
                 method="bounded",
+                options={"xatol": 1e-10},
             )
-            return float(np.exp(res.x))
+            found = float(np.exp(res.x))
+            if not 1e-5 < found < 1e3:
+                return found  # at (or near) a bound: no interior optimum
+            polished = nb_alpha_newton(y, mu, weights, found)
+            # At the maximum the two values differ by rounding only, so an
+            # exact comparison would keep the 1e-8 bracketing answer on some
+            # platforms and the Newton one on others.
+            best = neg_ll(res.x)
+            slack = 1e-12 * max(1.0, abs(best))
+            if np.isfinite(polished) and neg_ll(np.log(polished)) <= best + slack:
+                return polished
+            return found
         except Exception as exc:
             from ..core._fallback import warn_fallback
 
@@ -1425,10 +1724,14 @@ class GLMRegression(BaseModel):
         Design matrix (alternative to formula).
     var_names : list of str, optional
         Variable names when using ``y``/``X`` directly.
-    family : str
+    family : str or Family
         Distribution family.
-    link : str or None
+    link : str, LinkFunction or None
         Link function (``None`` selects canonical link).
+    nb_alpha : float, optional
+        Known ``alpha`` of the negative binomial family (not estimated).
+    tweedie_power : float, optional
+        Power of the variance function of the Tweedie family.
 
     Examples
     --------
@@ -1457,8 +1760,10 @@ class GLMRegression(BaseModel):
         y: Optional[np.ndarray] = None,
         X: Optional[np.ndarray] = None,
         var_names: Optional[List[str]] = None,
-        family: str = "gaussian",
-        link: Optional[str] = None,
+        family: Any = "gaussian",
+        link: Any = None,
+        nb_alpha: Optional[float] = None,
+        tweedie_power: Optional[float] = None,
     ) -> None:
         super().__init__()
         if formula is not None:
@@ -1473,6 +1778,20 @@ class GLMRegression(BaseModel):
         self.family_name = family
         self.link_name = link
         self.family = _get_family(family)
+        if nb_alpha is not None:
+            if not isinstance(self.family, NegativeBinomial):
+                raise MethodIncompatibility(
+                    "nb_alpha= fixes the dispersion of the negative binomial "
+                    f"family; family={family!r} has none.",
+                    recovery_hint="Pass family='negative_binomial' or drop nb_alpha=.",
+                    diagnostics={"family": str(family), "nb_alpha": nb_alpha},
+                )
+            self.family.alpha = _require_positive_float(nb_alpha, "nb_alpha")
+            self.family.fixed = True
+        if tweedie_power is not None:
+            from ._glm_families import tweedie_with_power
+
+            self.family = tweedie_with_power(self.family, tweedie_power)
         self.link = _get_link(link, self.family)
         self.estimator = GLMEstimator()
         self._design_info = None
@@ -1495,7 +1814,9 @@ class GLMRegression(BaseModel):
         Parameters
         ----------
         robust : str
-            Standard-error type.
+            Standard-error type; see :func:`statspai.glm` (``'opg'`` and
+            Stata's ``'hac nwest L'`` included; ``lags=`` may be passed as
+            a keyword).
         cluster : str, optional
             Cluster variable name.
         weights : str, optional
@@ -1520,10 +1841,13 @@ class GLMRegression(BaseModel):
         alpha = _require_open_unit_float(alpha, "alpha")
         # --- prepare design matrices ---
         design_index = None
+        design_pos = None
         if self.formula is not None and self.data is not None:
-            y_df, X_df = create_design_matrices(self.formula, self.data)
+            # positional, so that repeated index labels do not multiply rows
+            _frame = design_frame(self.data)
+            y_df, X_df = create_design_matrices(self.formula, _frame)
             self._design_info = getattr(X_df, "design_info", None)
-            design_index = y_df.index
+            design_pos, design_index = design_rows(self.data, _frame, y_df.index)
             self.y = y_df.values.ravel()
             self.X = X_df.values
             self.var_names = list(X_df.columns)
@@ -1581,8 +1905,8 @@ class GLMRegression(BaseModel):
                     extra_diagnostics={"column": column, "role": role},
                 )
             series = self.data[column]
-            if design_index is not None:
-                series = series.reindex(design_index)
+            if design_pos is not None:
+                series = series.iloc[design_pos]
             if len(series) != n:
                 raise MethodIncompatibility(
                     f"{role} length does not match the estimation sample.",
@@ -1637,6 +1961,14 @@ class GLMRegression(BaseModel):
                 )
             off = off + np.log(exposure_values)
 
+        # vce='opg' and Stata's 'hac nwest L' are taken out first; the
+        # shared grammar has neither.
+        from ._glm_fit import split_glm_vce
+
+        robust, _opg, _lags, _kernel = split_glm_vce(
+            robust, cluster, weights, kwargs.pop("lags", None)
+        )
+        _asked = kwargs.pop("hac_kernel", None)
         # Stata grammar: vce='robust' / True / 'cluster firm' / 'oim' ...
         from ..core._vcov_spec import parse_se_request
 
@@ -1656,6 +1988,32 @@ class GLMRegression(BaseModel):
             ),
         )
         robust, cluster = _se.kind, _se.cluster
+        if _opg:
+            robust = "opg"
+        if _lags is not None:
+            if robust != "hac":
+                raise MethodIncompatibility(
+                    f"glm: lags= sets the Newey-West window of robust='hac'; "
+                    f"the variance asked for is {robust!r}.",
+                    recovery_hint="Pass robust='hac' with lags=, or drop lags=.",
+                    diagnostics={"robust": robust, "lags": _lags},
+                )
+            kwargs["lags"] = _lags
+        if _asked is not None:
+            from ._glm_hac import hac_kernel_name
+
+            _asked = hac_kernel_name(_asked)
+            if robust != "hac" or _kernel not in (None, _asked):
+                raise MethodIncompatibility(
+                    f"glm: hac_kernel={_asked!r} needs robust='hac' and no other "
+                    f"kernel; the variance asked for is {robust!r}"
+                    + (f" with kernel {_kernel!r}." if _kernel else "."),
+                    recovery_hint="Pass robust='hac', lags=4, hac_kernel='parzen'.",
+                    diagnostics={"robust": robust, "hac_kernel": _asked},
+                )
+            _kernel = _asked
+        if robust == "hac":
+            kwargs["hac_kernel"] = _kernel or "bartlett"
 
         cluster_var = None
         if cluster:
@@ -1669,8 +2027,8 @@ class GLMRegression(BaseModel):
                     extra_diagnostics={"column": cluster},
                 )
             cluster_var = self.data[cluster]
-            if design_index is not None:
-                cluster_var = cluster_var.reindex(design_index)
+            if design_pos is not None:
+                cluster_var = cluster_var.iloc[design_pos]
             if len(cluster_var) != n:
                 raise MethodIncompatibility(
                     "cluster length does not match the estimation sample.",
@@ -1690,21 +2048,50 @@ class GLMRegression(BaseModel):
         # weights_as= is a statement about the weights, read here; it is
         # not an option of the estimator.
         _weights_as = kwargs.pop("weights_as", None)
+        # Declared frequency weights that are whole numbers are Stata's
+        # [fw=]: N is their sum and a robust variance counts every copy.
+        # Fractional ones are importance weights and keep the row count.
+        # ``cbind(successes, failures)`` has already turned its trials into
+        # weights, so the declaration no longer describes ``w`` there.
+        _fw = (
+            _weights_as == "frequency"
+            and w is not None
+            and bool(kwargs.pop("_fweight_ok", True))
+            and bool(np.array_equal(w, np.round(w)))
+        )
+        kwargs.pop("_fweight_ok", None)
+        if _fw:
+            kwargs["frequency"] = True
+
+        # constraints: the reduced design with b0 in the offset
+        X_fit, off_fit, restriction = self.X, off, None
+        _constraints = kwargs.pop("constraints", None)
+        if _constraints is not None:
+            from ._glm_extras import restrict
+
+            restriction = restrict(_constraints, list(self.var_names))
+            X_fit = self.X @ restriction.N
+            off_fit = off + self.X @ restriction.b0
+            kwargs["null_design"] = (self.X, off)
 
         # --- estimate ---
         results = self.estimator.estimate(
             y=self.y,
-            X=self.X,
+            X=X_fit,
             family=self.family,
             link=self.link,
             robust=robust,
             cluster=cluster_var,
             weights=w,
-            offset=off,
+            offset=off_fit,
             maxiter=maxiter,
             tol=tol,
             **kwargs,
         )
+        if restriction is not None:
+            from ._glm_extras import unrestrict
+
+            unrestrict(results, restriction)
 
         # --- marginal effects (AME) ---
         marginal_effects = self._compute_marginal_effects(
@@ -1736,6 +2123,10 @@ class GLMRegression(BaseModel):
             "converged": results["converged"],
             "n_iter": results["n_iter"],
         }
+        if _fw:
+            # nobs is the sum of the frequencies (Stata e(N)); the arrays
+            # in data_info keep one row per row of the data
+            model_info["n_rows"] = int(results["n_rows"])
         if w is not None:
             from ..core._agent_summary import note_weight_diagnostics
 
@@ -1823,11 +2214,32 @@ class GLMRegression(BaseModel):
             "Pseudo R-squared": results["pseudo_r2"],
         }
 
+        if results.get("log_likelihood_unit") is not None:
+            model_info["ll_dispersion1"] = results["log_likelihood_unit"]
         if isinstance(self.family, NegativeBinomial):
             diagnostics["NB alpha"] = self.family.alpha
+            model_info["nb_alpha_fixed"] = bool(self.family.fixed)
+            if results.get("lnalpha_se") is not None:
+                model_info["lnalpha"] = float(np.log(self.family.alpha))
+                model_info["lnalpha_se"] = results["lnalpha_se"]
+        if self.family.name == "tweedie":
+            model_info["tweedie_power"] = diagnostics["Tweedie power"] = float(
+                getattr(self.family, "power")
+            )
+            model_info["tweedie_power_estimated"] = bool(
+                getattr(self.family, "estimated", False)
+            )
+        if robust == "hac":
+            model_info["hac_lags"] = results.get("hac_lags")
+            model_info["hac_kernel"] = results.get("hac_kernel")
+        if restriction is not None:
+            model_info["constraints"] = list(restriction.labels)
 
         model_info["alpha"] = alpha
-        results_obj = EconometricResults(
+        # one per fitted row, times the trials of a cbind() outcome: the
+        # weights of the likelihood (sp.profile_ci); None without weights
+        data_info["fit_weights"] = w
+        results_obj = GLMResults(
             params=params,
             std_errors=std_errors,
             model_info=model_info,
@@ -1835,6 +2247,7 @@ class GLMRegression(BaseModel):
             diagnostics=diagnostics,
         )
 
+        results_obj._prior_weights = w
         self._results = results_obj
         self.is_fitted = True
         return results_obj
@@ -2077,8 +2490,8 @@ def glm(
     data: Optional[pd.DataFrame] = None,
     y: Optional[str] = None,
     x: Optional[Union[str, List[str]]] = None,
-    family: str = "gaussian",
-    link: Optional[str] = None,
+    family: Any = "gaussian",
+    link: Any = None,
     robust: str = "nonrobust",
     cluster: Optional[str] = None,
     weights: Optional[str] = None,
@@ -2092,6 +2505,11 @@ def glm(
     weights_as: Optional[str] = None,
     *,
     missing: MissingPolicy = "drop",
+    lags: Optional[int] = None,
+    nb_alpha: Optional[float] = None,
+    hac_kernel: Optional[str] = None,
+    tweedie_power: Optional[float] = None,
+    constraints: Optional[Union[str, Sequence[str]]] = None,
 ) -> EconometricResults:
     """
     Fit a Generalized Linear Model.
@@ -2106,6 +2524,9 @@ def glm(
         ``family="binomial"`` the outcome may be grouped counts written
         the R way, ``"cbind(successes, failures) ~ x"``: the share of
         successes is fitted with the number of trials as weight.
+        ``weights=`` there are frequency weights on the groups (Stata
+        ``glm s x [fw=w], family(binomial n)``), multiplied into the
+        trials; only the model-based variance is offered with them.
         Coefficients, standard errors and deviance are those of the
         binomial model; the reported log-likelihood is that of the
         ungrouped 0 / 1 data and omits the binomial coefficients, a
@@ -2116,26 +2537,42 @@ def glm(
         Name of the dependent variable (alternative to formula).
     x : list of str, optional
         Names of independent variables (alternative to formula).
-    family : str, default ``"gaussian"``
+    family : str or Family, default ``"gaussian"``
         Distribution family. One of ``"gaussian"``, ``"binomial"``,
         ``"poisson"``, ``"gamma"``, ``"inverse_gaussian"``,
-        ``"negative_binomial"``. ``"quasipoisson"`` and
+        ``"negative_binomial"``, ``"tweedie"`` (variance ``phi mu^p``, see
+        ``tweedie_power=``; default link log), or an object from
+        :func:`statspai.custom_family`. ``"quasipoisson"`` and
         ``"quasibinomial"`` (R's names) fit the Poisson / binomial mean
         model with ``scale="x2"``: same coefficients, standard errors
         multiplied by the square root of the Pearson dispersion, so
         overdispersed counts do not produce overconfident intervals.
-    link : str or None
-        Link function. If ``None`` the canonical link for the chosen
-        family is used. Options: ``"identity"``, ``"log"``, ``"logit"``,
-        ``"probit"``, ``"inverse"``, ``"cloglog"``, ``"cauchit"``,
-        ``"power"``, ``"sqrt"``, and for a binary outcome
-        ``"robit(dof)"``: a Student-t link with ``dof`` degrees of
-        freedom (``"robit"`` alone is 7), robust to isolated outcomes
-        the index predicts badly; ``"robit(dof,unit)"`` scales the
-        latent error to variance one.
+    link : str, LinkFunction or None
+        Link function, by name or from :func:`statspai.custom_link`. If
+        ``None`` the canonical link for the chosen
+        family is used (for ``"inverse_gaussian"`` that is ``1 / mu^2``,
+        ``"power(-2)"``; through 1.47 it was ``1 / mu``). Options:
+        ``"identity"``, ``"log"``, ``"logit"``, ``"probit"``,
+        ``"inverse"``, ``"cloglog"``, ``"loglog"`` (``mu = exp(-exp(-eta))``,
+        Stata ``link(loglog)``), ``"cauchit"``, ``"sqrt"``,
+        ``"power(p)"`` (``eta = mu**p``; Stata ``link(power p)``, also
+        written ``"power p"``; ``"1/mu^2"`` is ``"power(-2)"``),
+        ``"nbinomial"`` (``eta = log(alpha mu / (1 + alpha mu))``, the
+        canonical negative binomial link), and for a
+        binary outcome ``"robit(dof)"``: a Student-t link with ``dof``
+        degrees of freedom (``"robit"`` alone is 7), robust to isolated
+        outcomes the index predicts badly; ``"robit(dof,unit)"`` scales
+        the latent error to variance one.
     robust : str, default ``"nonrobust"``
-        Standard-error type (``"nonrobust"``, ``"hc0"``-``"hc3"``,
-        ``"hac"``).
+        Standard-error type (``"nonrobust"``, ``"robust"``,
+        ``"hc0"``-``"hc3"``, ``"hac"``, ``"opg"``). ``"opg"`` is Stata's
+        ``vce(opg)``: ``(N - 1) / N`` times the inverse outer product of
+        the scores, times the squared dispersion for the Gaussian, gamma
+        and inverse-Gaussian families (not with ``cluster=`` or
+        ``weights=``). ``"hac"`` is the Newey-West variance over the rows
+        in data order (sort them by time first); Stata's
+        ``"hac nwest L"``, ``"hac gallant L"`` and ``"hac anderson L"``
+        spellings set the kernel and the lags too.
     cluster : str, optional
         Variable name for clustered standard errors.
     weights : str, optional
@@ -2146,7 +2583,14 @@ def glm(
     weights_as : {'analytic', 'frequency', 'sampling'}, optional
         What the weights are. The model-based reading is ``'analytic'``
         for ``family='gaussian'`` and ``'frequency'`` for every other
-        family; the other of the two is refused. ``'sampling'`` (Stata
+        family; the other of the two is refused. ``'frequency'`` with
+        whole-number weights is Stata's ``[fw=]`` in full, the fit on the
+        data with every row repeated ``w`` times: ``nobs`` is the sum of
+        the weights (the row count is ``model_info['n_rows']``), the
+        residual degrees of freedom and BIC use it, and ``robust=`` /
+        ``cluster=`` give the variance of the expanded rows; with
+        fractional weights it is ``[iw=]``, which keeps the row count and
+        the weighted-score sandwich. ``'sampling'`` (Stata
         ``[pw=]``) gives the same coefficients with the robust variance,
         unless ``robust=`` or ``cluster=`` asks for another. Saying which
         also silences the warning about dispersed weights under the
@@ -2167,6 +2611,8 @@ def glm(
         cluster sandwiches); ``'expected'`` is the IRLS Fisher information
         that R's ``glm`` reports. They coincide for canonical links (logit
         binomial, log Poisson, identity Gaussian) and differ otherwise.
+        ``robust="hc2"`` / ``"hc3"`` always use the expected information,
+        the one their leverages belong to (R ``sandwich::vcovHC``).
     scale : {'x2', 'dev'} or float, optional
         Factor on the model-based covariance matrix. By default the
         binomial and Poisson families use 1, the variance their likelihood
@@ -2195,12 +2641,79 @@ def glm(
         'predictors': 'drop'}``: ``'response'`` is the outcome,
         ``'predictors'`` every other column the call uses (weights and
         cluster included), and a role left out is ``'drop'``.
+    lags : int, optional
+        Number of lags of the Newey-West variance (``robust='hac'``;
+        Stata ``vce(hac nwest L)``). Default ``floor(4 (n / 100)^(2/9))``;
+        note that Stata's ``vce(hac nwest)`` without a number uses
+        ``N - 2``. Refused with any other ``robust=``.
+    nb_alpha : float, optional
+        Known ``alpha`` of ``family='negative_binomial'`` (variance
+        ``mu + alpha mu^2``; Stata ``family(nbinomial #)``). By default
+        ``alpha`` is estimated jointly with the coefficients by maximum
+        likelihood (Stata ``family(nbinomial ml)``, the ``nbreg``
+        estimates). With ``link='nbinomial'`` the standard errors are then
+        those of the joint fit and ``model_info['lnalpha_se']`` is given;
+        Stata's ``glm, family(nbinomial ml) link(nbinomial)`` holds the
+        ``alpha`` of a log-link ``nbreg`` fixed, which ``nb_alpha=`` with
+        that value reproduces.
+    hac_kernel : {'bartlett', 'parzen', 'qs'}, optional
+        Kernel of ``robust='hac'``: Newey-West (Stata ``nwest``, the
+        default), Gallant (``gallant``) or Andrews' quadratic spectral
+        (``anderson``), whose weights do not end at ``lags``.
+    tweedie_power : float, optional
+        Power ``p`` of ``family='tweedie'``: 1 is the Poisson variance, 2
+        the gamma, 3 the inverse Gaussian, and between 1 and 2 the outcome
+        has an atom at zero. By default ``p`` is chosen in (1, 2) by
+        maximum profile likelihood; the standard errors take it as known.
+    constraints : str or list of str, optional
+        Linear constraints on the coefficients, in the grammar of
+        ``sp.test``: ``"x1 = x2"``, ``["x1 = 0.4", "x2 + x3 = 1"]`` (Stata
+        ``constraint`` / ``glm, constraints()``). The residual degrees of
+        freedom count the free coefficients; a coefficient fixed by the
+        constraints has standard error 0.
 
     Returns
     -------
     EconometricResults
         Fitted model results with coefficients, standard errors,
         diagnostics, and marginal effects.
+
+    Notes
+    -----
+    For families with an estimated dispersion (``gamma``, ``gaussian``,
+    ``inverse_gaussian``) the log-likelihood behind ``aic`` / ``bic`` is
+    evaluated at R's dispersion estimate, the deviance over ``n`` (over
+    the sum of the weights for gamma and inverse Gaussian), as R
+    ``logLik`` does; for the Gaussian family this is the
+    maximum-likelihood variance and Stata ``glm`` reports the same value.
+    Through 1.47 it used the deviance over ``n - k``. For gamma and
+    inverse Gaussian Stata ``glm`` evaluates it at dispersion 1, so the
+    information criteria differ while coefficients and standard errors
+    agree. ``sp.estat(result, "ic", version="stata")`` returns Stata's
+    (``estat ic``: ``ll``, ``AIC``, ``BIC``), and
+    ``model_info["ll_dispersion1"]`` holds that log-likelihood (no
+    weights, or ``weights_as="frequency"``). The header of Stata ``glm``
+    prints the AIC divided by N. ``aic`` / ``bic`` count the
+    ``k`` coefficients only (R adds one for the dispersion).
+
+    The null deviance and the null log-likelihood are those of R
+    ``glm``'s null model: the offset (``offset=`` / ``exposure=``) plus an
+    intercept when the model has a constant, and ``linkinv(offset)``
+    without one (``linkinv(0)`` with no offset). Through 1.47 they ignored
+    the offset, and a model without a constant used ``mean(y)``.
+
+    The Gaussian family treats the scale as a nuisance: ``Dispersion`` is
+    the residual mean square over ``n - k`` and no standard error is
+    reported for it. For the maximum-likelihood ``ln(sigma)`` with its
+    (robust) standard error, as Stata ``ml model lf`` with a ``/lnsigma``
+    equation reports it, fit the normal likelihood with ``sp.mle``
+    (``vce='robust'``), parameterised by the coefficients and
+    ``ln(sigma)``.
+
+    IRLS halves a step that takes the linear predictor out of the domain
+    of the link (a negative ``eta`` under ``sqrt`` or ``power(p)``) or the
+    mean out of the support of the family, as R ``glm.fit`` does; if no
+    halving helps, ``ConvergenceFailure`` is raised.
 
     Examples
     --------
@@ -2252,6 +2765,15 @@ def glm(
     >>> bool(res.params['x1'] > 0)
     True
 
+    Equal slopes, and the leverage and Cook's distance of every row:
+
+    >>> res = sp.glm("counts ~ x1 + x2", data=df, family="poisson",
+    ...              constraints="x1 = x2")
+    >>> bool(abs(res.params['x1'] - res.params['x2']) < 1e-12)
+    True
+    >>> list(res.influence().columns)[:2]
+    ['hat', 'pearson']
+
     Notes
     -----
     A regressor that is an exact linear combination of earlier ones (all
@@ -2264,7 +2786,8 @@ def glm(
 
     References
     ----------
-    liu2004robit, gelman2020regression
+    liu2004robit, gelman2020regression, dunn2005series (Tweedie),
+    wedderburn1974quasi (user-defined variance)
     """
     # Handle y/x style specification
     if data is not None:
@@ -2309,7 +2832,7 @@ def glm(
     grouped = _CBIND_LHS.match(formula) if isinstance(formula, str) else None
     if grouped is not None and data is not None:
         formula, data, weights = _grouped_binomial(
-            grouped, formula, data, family, weights
+            grouped, formula, data, family, weights, robust, cluster
         )
 
     quasi = str(family).lower().replace("-", "").replace("_", "")
@@ -2320,8 +2843,17 @@ def glm(
         if scale is None and robust == "nonrobust" and cluster is None:
             scale = "x2"
 
-    model = GLMRegression(formula=formula, data=data, family=family, link=link)
-    return model.fit(
+    model = GLMRegression(
+        formula=formula,
+        data=data,
+        family=family,
+        link=link,
+        nb_alpha=nb_alpha,
+        tweedie_power=tweedie_power,
+    )
+    fitted = model.fit(
+        lags=lags,
+        _fweight_ok=grouped is None,
         robust=robust,
         cluster=cluster,
         weights_as=weights_as,
@@ -2333,4 +2865,27 @@ def glm(
         alpha=alpha,
         information=information,
         scale=scale,
+        hac_kernel=hac_kernel,
+        constraints=constraints,
     )
+    if grouped is not None and data is not None:
+        trials_fw = data["_group_fw"] if "_group_fw" in data else 1.0
+        setattr(fitted, "_grouped_fw", trials_fw)
+    if grouped is not None and data is not None and "_group_fw" in data.columns:
+        _frequency_group_count(fitted, data)
+    return fitted
+
+
+def _frequency_group_count(fitted: Any, frame: pd.DataFrame) -> None:
+    """``nobs`` of a grouped binomial fit with frequency weights on the
+    groups: the number of groups they stand for (Stata ``e(N)`` after
+    ``glm s x [fw=w], family(binomial n)``); the row count goes to
+    ``model_info['n_rows']``."""
+    idx = fitted.data_info.get("sample_index")
+    fw = frame["_group_fw"]
+    total = float(fw.loc[idx].sum()) if idx is not None else float(fw.sum())
+    n_rows = fitted.data_info.get("nobs")
+    k = len(fitted.params)
+    fitted.model_info["n_rows"] = n_rows
+    fitted.data_info["nobs"] = int(round(total)) if total == round(total) else total
+    fitted.data_info["df_resid"] = total - k

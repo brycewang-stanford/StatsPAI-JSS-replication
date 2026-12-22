@@ -49,6 +49,7 @@ from scipy import stats
 from .._aliases import accepts_aliases
 from .._result_serialize import ResultProtocolMixin
 from ..core._call_record import records_call
+from ..core._projection import group_sums, residualize
 from ..exceptions import MethodIncompatibility
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -60,8 +61,7 @@ def _partial_out(X: np.ndarray, W: np.ndarray) -> np.ndarray:
     """Residuals from regressing columns of X on W."""
     if W.size == 0 or W.shape[1] == 0:
         return X
-    beta = np.linalg.lstsq(W, X, rcond=None)[0]
-    return np.asarray(X - W @ beta)
+    return residualize(X, W)
 
 
 def _prep_matrices(
@@ -125,8 +125,7 @@ def _cluster_meat_scores(scores: np.ndarray, frame: pd.DataFrame) -> np.ndarray:
                 else pd.MultiIndex.from_frame(sub.astype(object))
             )
             codes, uniques = pd.factorize(keys, sort=False)
-            sums = np.zeros((len(uniques), k))
-            np.add.at(sums, codes, scores)
+            sums = group_sums(scores, codes, len(uniques))
             meat += sign * (sums.T @ sums)
     if d > 1:
         meat = 0.5 * (meat + meat.T)
@@ -219,6 +218,80 @@ def _mop_bias_bounds(
         )
 
     return {"tsls": _mop_sup(tsls), "liml": _mop_sup(liml)}
+
+
+def _effective_f(
+    D: np.ndarray,
+    Z: np.ndarray,
+    W: np.ndarray,
+    cluster_frame: Optional[pd.DataFrame],
+    vcov: str,
+    fe_dof: int = 0,
+) -> Dict[str, Any]:
+    """Effective and classical first-stage F of one endogenous regressor.
+
+    ``W`` holds the included exogenous columns, the constant among them. For
+    a fit with analytic weights all three arrays are scaled by ``sqrt(w)``,
+    the constant too, with ``w`` averaging one.
+    """
+    n, k_z, k_w = len(D), Z.shape[1], W.shape[1]
+    # Partial out controls from D and Z
+    if k_w:
+        D_t = _partial_out(D, W)
+        Z_t = _partial_out(Z, W)
+    else:
+        D_t, Z_t = D, Z
+
+    # First-stage OLS on residualized variables
+    ZtZt = Z_t.T @ Z_t
+    try:
+        ZtZt_inv = np.linalg.inv(ZtZt)
+    except np.linalg.LinAlgError:
+        ZtZt_inv = np.linalg.pinv(ZtZt)
+
+    pi_hat = ZtZt_inv @ (Z_t.T @ D_t)
+    eta_hat = D_t - Z_t @ pi_hat
+
+    # Classical first-stage F (for comparison + classic path)
+    rss_u = float(eta_hat @ eta_hat)
+    df_resid = n - k_w - k_z - fe_dof
+    sigma2_eta = rss_u / df_resid if df_resid > 0 else np.nan
+    # Test H0: pi=0 via Wald form: F = pi' (Z_t'Z_t) pi / (k_z * sigma2)
+    num = float(pi_hat @ ZtZt @ pi_hat)
+    f_first = num / (k_z * sigma2_eta) if sigma2_eta > 0 else np.nan
+
+    # HC meat: Omega_hat = sum_i eta_i^2 * z_i z_i'
+    g_min = 0
+    if cluster_frame is not None:
+        omega_hat = _cluster_meat_multiway(Z_t, eta_hat, cluster_frame)
+        g_min = min(
+            int(cluster_frame.iloc[:, j].nunique())
+            for j in range(cluster_frame.shape[1])
+        )
+        if df_resid > 0:
+            omega_hat = omega_hat * ((g_min / max(g_min - 1, 1)) * ((n - 1) / df_resid))
+    elif vcov == "classic":
+        omega_hat = sigma2_eta * ZtZt
+    elif vcov in ("HC0", "HC1"):
+        # Σ η̂_i² z_i z_i' = Z' diag(η̂²) Z
+        omega_hat = (Z_t * (eta_hat**2)[:, None]).T @ Z_t
+        if vcov == "HC1" and df_resid > 0:
+            omega_hat = omega_hat * (n / df_resid)
+    else:
+        raise ValueError(f"vcov must be 'classic', 'HC0', or 'HC1'; got {vcov!r}")
+
+    # Olea-Pflueger F_eff = pi' (Z'Z) pi / tr(Omega * (Z'Z)^{-1})
+    trace_term = float(np.trace(omega_hat @ ZtZt_inv))
+    f_eff = num / trace_term if trace_term > 0 else np.nan
+    return {
+        "F_eff": f_eff,
+        "first_stage_F": f_first,
+        "df_resid": df_resid,
+        "ZtZ": ZtZt,
+        "Z": Z_t,
+        "resid": eta_hat,
+        "g_min": g_min,
+    }
 
 
 @records_call("effective_f_test")
@@ -403,54 +476,12 @@ def effective_f_test(
             cluster_frame,
         )
 
-    # Partial out controls from D and Z
-    if k_w:
-        D_t = _partial_out(D, W)
-        Z_t = _partial_out(Z, W)
-    else:
-        D_t, Z_t = D, Z
-
-    # First-stage OLS on residualized variables
-    ZtZt = Z_t.T @ Z_t
-    try:
-        ZtZt_inv = np.linalg.inv(ZtZt)
-    except np.linalg.LinAlgError:
-        ZtZt_inv = np.linalg.pinv(ZtZt)
-
-    pi_hat = ZtZt_inv @ (Z_t.T @ D_t)
-    eta_hat = D_t - Z_t @ pi_hat
-
-    # Classical first-stage F (for comparison + classic path)
-    rss_u = float(eta_hat @ eta_hat)
-    df_resid = n - k_w - k_z - fe_dof
-    sigma2_eta = rss_u / df_resid if df_resid > 0 else np.nan
-    # Test H0: pi=0 via Wald form: F = pi' (Z_t'Z_t) pi / (k_z * sigma2)
-    num = float(pi_hat @ ZtZt @ pi_hat)
-    f_first = num / (k_z * sigma2_eta) if sigma2_eta > 0 else np.nan
-
-    # HC meat: Omega_hat = sum_i eta_i^2 * z_i z_i'
+    fs = _effective_f(D, Z, W, cluster_frame, vcov, fe_dof)
+    f_eff, f_first, df_resid = fs["F_eff"], fs["first_stage_F"], fs["df_resid"]
+    ZtZt, Z_t, eta_hat = fs["ZtZ"], fs["Z"], fs["resid"]
     if cluster_frame is not None:
-        omega_hat = _cluster_meat_multiway(Z_t, eta_hat, cluster_frame)
-        g_min = min(
-            int(cluster_frame.iloc[:, j].nunique())
-            for j in range(cluster_frame.shape[1])
-        )
-        if df_resid > 0:
-            omega_hat = omega_hat * ((g_min / max(g_min - 1, 1)) * ((n - 1) / df_resid))
+        g_min = fs["g_min"]
         vcov = f"cluster({', '.join(cluster_names)})"
-    elif vcov == "classic":
-        omega_hat = sigma2_eta * ZtZt
-    elif vcov in ("HC0", "HC1"):
-        # Σ η̂_i² z_i z_i' = Z' diag(η̂²) Z
-        omega_hat = (Z_t * (eta_hat**2)[:, None]).T @ Z_t
-        if vcov == "HC1" and df_resid > 0:
-            omega_hat = omega_hat * (n / df_resid)
-    else:
-        raise ValueError(f"vcov must be 'classic', 'HC0', or 'HC1'; got {vcov!r}")
-
-    # Olea-Pflueger F_eff = pi' (Z'Z) pi / tr(Omega * (Z'Z)^{-1})
-    trace_term = float(np.trace(omega_hat @ ZtZt_inv))
-    f_eff = num / trace_term if trace_term > 0 else np.nan
 
     # Interpretation
     if np.isnan(f_eff):
@@ -1450,6 +1481,20 @@ class WeakRobustResult(ResultProtocolMixin):
         return self.summary()
 
 
+def _warn_part_failed(what: str, key: str, exc: Exception) -> None:
+    """Say that one part of ``sp.weakrobust`` could not be computed."""
+    import warnings
+
+    from ..exceptions import StatsPAIWarning
+
+    warnings.warn(
+        f"{what} could not be computed: {exc} (also in '{key}'). "
+        "The other diagnostics are returned.",
+        StatsPAIWarning,
+        stacklevel=3,
+    )
+
+
 @records_call("weakrobust")
 @accepts_aliases(vce="vcov", seed="random_state")
 def weakrobust(
@@ -1695,6 +1740,14 @@ def weakrobust(
         h0 = float(np.asarray(h0, dtype=float).reshape(-1)[0])
     h0_val = float(np.asarray(h0, dtype=float).reshape(-1)[0])
 
+    # One estimation sample for every part: the Anderson-Rubin test deleted
+    # incomplete rows listwise while the CLR test and the confidence sets
+    # failed on them, their errors left in two keys of the result.
+    _used = [c for c in [y, endog, *instruments, *(exog or [])] if c in data.columns]
+    _complete = data.dropna(subset=_used)
+    n_dropped = int(len(data) - len(_complete))
+    data = _complete
+
     ar = anderson_rubin_test(
         data=data,
         y=y,
@@ -1717,6 +1770,7 @@ def weakrobust(
         "n_instruments": ar["n_instruments"],
         "strength": ar["strength"],
         "convention": "ivmodel",
+        "n_dropped": n_dropped,
     }
 
     # ── KP rk LM / Wald F (robust rank test) ──────────────────────────
@@ -1778,6 +1832,7 @@ def weakrobust(
             out["clr_pvalue"] = clr_res.pvalue
         except Exception as exc:  # pragma: no cover
             out["clr_error"] = str(exc)
+            _warn_part_failed("the CLR test (clr_stat, clr_pvalue)", "clr_error", exc)
 
     # ── CLR + K confidence sets via grid inversion ────────────────────
     if include_clr or include_k:
@@ -1835,6 +1890,7 @@ def weakrobust(
                 out["k_pvalue"] = float(stats.chi2.sf(_k_stat, df=1))
         except Exception as exc:  # pragma: no cover
             out["weak_iv_ci_error"] = str(exc)
+            _warn_part_failed("the CLR / K confidence sets", "weak_iv_ci_error", exc)
 
     return WeakRobustResult(
         data=out,

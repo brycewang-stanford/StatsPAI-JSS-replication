@@ -1004,7 +1004,8 @@ def _ols_correction_from_cl_codes(
 
 
 def set_cluster_t_inference(base: Any, se: "pd.Series", n_clusters: int) -> int:
-    """p-values and intervals from ``t(G - 1)`` for replaced cluster SEs.
+    """t statistics, p-values and intervals from ``t(G - 1)`` for replaced
+    cluster SEs.
 
     A bias-reduced or multiway cluster variance replaces the standard
     errors of an already fitted result; this gives it the reference
@@ -1017,6 +1018,9 @@ def set_cluster_t_inference(base: Any, se: "pd.Series", n_clusters: int) -> int:
 
     df = max(int(n_clusters) - 1, 1)
     t_stat = base.params / se
+    # the t statistics belong to the new standard errors too; they kept the
+    # replaced fit's through 1.47
+    base.tvalues = t_stat
     base.pvalues = pd.Series(
         2 * _stats.t.sf(np.abs(t_stat), df), index=base.params.index
     )
@@ -1139,6 +1143,7 @@ def two_way_vcov_ols(
     c2_codes: np.ndarray,
     c12_codes: np.ndarray,
     small_sample: bool = True,
+    cluster_df: str = "min",
 ) -> Tuple[np.ndarray, List[str], int]:
     """Two-way (Cameron-Gelbach-Miller 2011) cluster-robust covariance on
     the OLS design: the matrix, the coefficient names, and the number of
@@ -1146,10 +1151,12 @@ def two_way_vcov_ols(
 
     Inclusion-exclusion on the projected-score meat ``M1 + M2 - M12``, with
     ``M_g = (X_g' e_g)(X_g' e_g)'``.  Default correction is
-    ``(G_min/(G_min-1))·((n-1)/(n-k))`` on the whole meat. Stata 18's
-    ``regress, vce(cluster a b)`` scales each component by its own
-    ``G/(G-1)`` instead (``sp.twoway_cluster``); the two are rebuilt side by
-    side in ``tests/reference_parity/test_regress_vce_weights_stata_parity.py``.
+    ``(G_min/(G_min-1))·((n-1)/(n-k))`` on the whole meat
+    (``cluster_df='min'``, ``vcemway, vmcfactor(minimum)``). With
+    ``cluster_df='per_term'`` each component gets its own ``G/(G-1)`` (the
+    intersection's ``G`` being its number of non-empty cells) times
+    ``(n-1)/(n-k)``: Stata 18's ``regress, vce(cluster a b)`` and
+    ``vcemway``'s default (``sp.twoway_cluster`` too).
     Pass ``small_sample=False`` for the bias-reduced variant. Analytic
     weights stored on the result are applied.
 
@@ -1176,12 +1183,21 @@ def two_way_vcov_ols(
         c = np.asarray(codes, dtype=np.int64)
         return _cr1_meat(X, resid, c, int(c.max()) + 1)
 
-    meat = _meat(c1_codes) + _meat(c2_codes) - _meat(c12_codes)
-    if small_sample:
-        g_min = min(int(c1_codes.max()) + 1, int(c2_codes.max()) + 1)
-        corr = (g_min / (g_min - 1.0)) * ((n - 1) / (n - k))
+    if cluster_df not in ("min", "per_term"):
+        raise ValueError(f"cluster_df must be 'min' or 'per_term'; got {cluster_df!r}.")
+    if small_sample and cluster_df == "per_term":
+        meat = np.zeros((k, k))
+        for codes, sign in ((c1_codes, 1.0), (c2_codes, 1.0), (c12_codes, -1.0)):
+            g = len(np.unique(codes))
+            meat += sign * (g / (g - 1.0)) * _meat(codes)
+        corr = (n - 1) / (n - k)
     else:
-        corr = 1.0
+        meat = _meat(c1_codes) + _meat(c2_codes) - _meat(c12_codes)
+        if small_sample:
+            g_min = min(int(c1_codes.max()) + 1, int(c2_codes.max()) + 1)
+            corr = (g_min / (g_min - 1.0)) * ((n - 1) / (n - k))
+        else:
+            corr = 1.0
     vcov = corr * bread @ meat @ bread
     vcov, n_negative = psd_adjust(vcov)
     if n_negative:

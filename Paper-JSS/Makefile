@@ -23,7 +23,7 @@ PYTHONPATH := $(if $(wildcard $(STATSPAI_SRC)/statspai),$(STATSPAI_SRC):$(PYTHON
 export PYTHONPATH
 export SOURCE_DATE_EPOCH FORCE_SOURCE_DATE
 
-.PHONY: orig-parity-data headline-numbers-check appendices-check all reproduce-jss reproduce-jss-fast reproduce-jss-full reproduce-tier1 reproduce-tier1-transcript reproduce-tier2 reproduce-tier3 notebooks notebooks-execute replication figures appendices inventory performance-artifacts manuscript manuscript-claims manuscript-claims-check cover-letter cover-letter-check cover-letter-sync track-b-tables track-b-tables-check forest-seed-table forest-seed-table-check dml-designs-table dml-designs-table-check markdown pdf bib-split bib-split-check verify listings-execute-audit jss-style bibliography-metadata-audit jss-house-style-audit snapshot release-audit release-boundary-audit reproduction-environment-audit manuscript-artifact-audit data-provenance-audit pdf-render-audit pdf-visual-check-protocol jss-formal-compliance-audit validation-evidence gap-ledger stata-bridge-audit stata-rerun-protocol agent-interface-audit agent-benchmark-protocol experiment-triage submission-risk-ledger reviewer-evidence-map editor-screening-checklist audit submission-package verify-submission-package submission-ready arxiv clean
+.PHONY: orig-parity-data headline-numbers-check appendices-check all reproduce-jss reproduce-jss-fast reproduce-jss-full reproduce-tier1 reproduce-tier1-transcript reproduce-tier2 reproduce-tier3 notebooks notebooks-execute replication figures appendices inventory performance-artifacts manuscript manuscript-claims manuscript-claims-check cover-letter cover-letter-check cover-letter-sync track-b-tables track-b-tables-check forest-seed-table forest-seed-table-check dml-designs-table dml-designs-table-check markdown pdf bib-split bib-split-check verify listings-execute-audit jss-style bibliography-metadata-audit jss-house-style-audit snapshot release-audit release-boundary-audit reproduction-environment-audit manuscript-artifact-audit data-provenance-audit pdf-render-audit pdf-visual-check-protocol jss-formal-compliance-audit validation-evidence gap-ledger stata-bridge-audit stata-rerun-protocol agent-interface-audit agent-benchmark-protocol experiment-triage submission-risk-ledger reviewer-evidence-map editor-screening-checklist audit external-fixtures external-fixtures-check submission-package verify-submission-package submission-ready arxiv clean
 
 all: replication figures appendices inventory performance-artifacts manuscript verify snapshot
 
@@ -138,9 +138,15 @@ dml-designs-table-check:
 headline-parity-table-check:
 	$(PYTHON) replication/scripts/generate_headline_parity_table.py --check
 
+# Pandoc reads LaTeX inputs but does not load jss.cls or hyperref.
 markdown:
 	@if command -v $(PANDOC) >/dev/null 2>&1; then \
-		cd manuscript && $(PANDOC) main.tex -o main.md; \
+		cd manuscript && printf '%s\n' \
+			'\newcommand{\pkg}[1]{#1}' '\newcommand{\proglang}[1]{#1}' \
+			'\newcommand{\code}[1]{\texttt{#1}}' \
+			'\newcommand{\texorpdfstring}[2]{#1}' \
+			| $(PANDOC) -f latex - main.tex -o main.md && \
+			$(PYABS) -c 'from pathlib import Path; p = Path("main.md"); p.write_text("\n".join(line.rstrip() if line.startswith("  ") else line for line in p.read_text(encoding="utf-8").split("\n")), encoding="utf-8")'; \
 	else \
 		echo "SKIP -- $(PANDOC) not found; main.md is an excluded convenience export"; \
 	fi
@@ -279,7 +285,16 @@ replacement-table-check:
 audit: orig-parity-data
 	$(PYTHON) replication/scripts/jss_full_audit.py
 
-submission-package: snapshot bibliography-metadata-audit pdf-visual-check-protocol stata-rerun-protocol data-provenance-audit
+# Reference-parity fixtures linked instead of shipped (50 MB JSS limit);
+# replication/EXTERNAL-FIXTURES.md says why. Refresh the stored read trace
+# with --trace when the reproduction paths change.
+external-fixtures:
+	$(PYTHON) replication/scripts/external_fixtures.py
+
+external-fixtures-check:
+	$(PYTHON) replication/scripts/external_fixtures.py --check
+
+submission-package: external-fixtures-check snapshot bibliography-metadata-audit pdf-visual-check-protocol stata-rerun-protocol data-provenance-audit
 	$(PYTHON) replication/scripts/jss_submission_package.py
 
 verify-submission-package: submission-package

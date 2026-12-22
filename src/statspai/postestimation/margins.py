@@ -24,7 +24,11 @@ import pandas as pd
 from scipy import stats
 
 from .._result_serialize import ResultProtocolMixin
+from ..core._tidy_option import MARGINS_TIDY, tidy_option
 from ..exceptions import ColumnNotFound, MethodIncompatibility, StatsPAIWarning
+from ._choice_margins import choice_margins, choice_margins_at, choice_state
+from ._contrast_general import general_contrast
+from ._contrast_ops import parse_contrast_spec
 from ._covariance import coefficient_covariance, inference_df, require_covariance
 from ._design import (
     design_for,
@@ -32,9 +36,22 @@ from ._design import (
     model_setting,
     reject_unseen_levels,
 )
+from ._glmm_scale import GLMM_PREDICTION, glmm_link, glmm_sample, is_glmm
+from ._ldv_count import count_model
 from ._ldv_margins import ldv_margins, ldv_margins_at, ldv_model
+from ._margins_expression import MarginsExpression
+from ._margins_grid import (
+    at_grid,
+    check_slope,
+    log_change,
+    rescale_slope,
+    slope_column,
+    stack_at,
+)
+from ._unconditional import build_unconditional, check_unconditional
 
 
+@tidy_option(MARGINS_TIDY)
 def margins(
     result: Any,
     data: Optional[pd.DataFrame] = None,
@@ -47,6 +64,11 @@ def margins(
     predict: Optional[str] = None,
     category: Any = None,
     vcov: bool = True,
+    slope: str = "dydx",
+    expression: Any = None,
+    vce: str = "delta",
+    alternative: Any = None,
+    tidy: bool = False,
 ) -> pd.DataFrame:
     """
     Compute marginal effects from a fitted model.
@@ -55,7 +77,17 @@ def margins(
     ``method='mem'``), on the model's default prediction scale: the linear
     prediction after ``regress``, ``Pr(y=1)`` after ``logit`` / ``probit`` /
     ``cloglog``, the expected count (including any ``offset`` / ``exposure``)
-    after ``poisson`` / ``nbreg`` / log-link ``glm``.
+    after ``poisson`` / ``nbreg`` / log-link ``glm``. After a generalised
+    linear mixed model (``sp.melogit``, ``sp.mepoisson``, ``sp.meglm`` ...)
+    it is the mean at random effects of zero, Stata's ``margins,
+    predict(mu fixedonly)``; Stata's own default there,
+    ``predict(mu marginal)``, averages over the random effects and is not
+    available. After the choice models ``sp.clogit(alt=)``, ``sp.nlogit``
+    and ``sp.mprobit`` the effects are reported by outcome and alternative,
+    as Stata's ``margins`` after ``cmclogit`` / ``cmmprobit`` (see
+    ``alternative=``). After the Bayesian fits ``sp.bayes_mixed`` and
+    ``sp.bayes_regress`` the table holds the posterior mean, standard
+    deviation and credible interval of each average slope.
 
     * **Continuous variables** — ``dy/dx`` of the prediction, differentiating
       *through* every term the variable enters: interactions, and formula
@@ -86,7 +118,12 @@ def margins(
     at : dict, optional
         Fix covariates at specific values for conditional margins.
         E.g., ``{'age': 30, 'female': 1}``. Every key must be a model
-        variable (Stata error 322 otherwise).
+        variable (Stata error 322 otherwise). A list of values gives one
+        block of rows per value, and several lists their Cartesian
+        product, with the ``at`` values as leading columns (Stata
+        ``at(age=(20 30))``): ``{'age': [20, 30], 'female': 1}``. A
+        variable named like a result column (``z``, ``se``) is reported
+        as ``at_<name>``.
     method : str, default 'ame'
         - 'ame': Average Marginal Effect (average dy/dx across all obs)
         - 'mem': Marginal Effect at the Mean (Stata ``atmeans``: every
@@ -125,6 +162,22 @@ def margins(
           ``'xbsel'``;
         - ``ivprobit`` (``method='mle'``): ``'xb'`` (default, as Stata 18),
           ``'pr'`` (average structural function).
+        - ``panel_probit`` / ``panel_logit`` (random effects): ``'pu0'``,
+          ``Pr(y=1 | u_i = 0)``, the one scale reported (also the default);
+        - ``zip_model`` / ``zinb``: ``'n'`` (default, the expected count
+          with the structural zeros), ``'count'`` (the mean of the count
+          part, ``exp(xb)``), ``'pr'`` (the probability of a structural
+          zero), ``'pr(k)'``, ``'pr(a,b)'`` (``'.'`` for no upper limit),
+          ``'xb'``;
+        - ``hurdle``: ``'n'`` (default), ``'positive'`` (Pr(y > 0)),
+          ``'cm'`` (E(y | y > 0)), ``'count'``, ``'pr(k)'``,
+          ``'pr(a,b)'``, ``'xb'``;
+        - ``poisson`` / ``nbreg``: ``'pr(k)'``, ``'pr(a,b)'``, ``'ir'``;
+          ``tpoisson`` / ``tnbreg`` add ``'cm'`` and ``'cpr(k)'``;
+        - ``survreg``: ``'median time'`` (default, as Stata after
+          ``streg``), ``'mean time'``, ``'median lntime'``,
+          ``'mean lntime'``, ``'hr'``, ``'surv(t)'``, ``'xb'``; after a
+          fit with frailty add ``unconditional`` (default) or ``alpha1``.
     category : scalar or list, optional
         Restrict a multiple-outcome prediction (``mlogit`` / ``ologit`` /
         ``oprobit``) to these outcome categories (Stata
@@ -141,12 +194,73 @@ def margins(
         robust or one-way clustered fits, ``method='ame'``). Other links
         (logit / probit with absorbed effects) and two-way clustering
         refuse standard errors unless ``vcov=False``.
+    slope : {'dydx', 'eyex', 'eydx', 'dyex'}, default 'dydx'
+        The effect reported for continuous variables (Stata's ``margins``
+        options of the same names): ``'dydx'`` the derivative, ``'eyex'``
+        the elasticity ``(dy/dx) x / y``, ``'eydx'`` the semi-elasticity
+        ``(dy/dx) / y`` and ``'dyex'`` ``(dy/dx) x``, each computed per row
+        and then averaged (``method='mem'``: at the means), with
+        delta-method standard errors. ``y`` is the prediction on the
+        model's default scale. The estimate column is then named
+        ``'ey/ex'``, ``'ey/dx'`` or ``'dy/ex'``. Elasticities are
+        available after index models (not after the limited-dependent-
+        variable models listed under ``predict``). For a factor variable
+        ``'eydx'`` is Stata's discrete change of the log prediction,
+        ``ln y(level) - ln y(base)`` per row, averaged (rows labelled
+        ``"l.g"`` as with ``'dydx'``); ``'eyex'`` and ``'dyex'`` scale a
+        derivative by ``x`` and are not defined for factors (Stata:
+        "factor variables not allowed in option eyex()"), so
+        ``variables=None`` then leaves factors out.
+    expression : str or callable, optional
+        Report the marginal effects of a function of the linear prediction
+        instead of the default prediction (Stata ``margins,
+        expression()``). A string may use ``xb()`` / ``predict(xb)`` (the
+        linear index), ``predict()`` (the default prediction), numbers,
+        ``+ - * / ^``, parentheses and ``exp``, ``ln`` / ``log``, ``sqrt``,
+        ``normal``, ``normalden``, ``invlogit``, ``invcloglog``; it is
+        differentiated exactly. A callable takes the index array and
+        returns one value per row; it is differentiated by central
+        differences. Model variables cannot appear in the expression.
+        Index models only; combines with ``slope=`` and ``at=``.
+    vce : {'delta', 'unconditional'}, default 'delta'
+        ``'delta'`` treats the covariates as fixed (Stata's default).
+        ``'unconditional'`` also allows for their sampling variation
+        (Stata ``vce(unconditional)``): each row's deviation from the
+        average effect is added to its influence on the coefficients,
+        summed within clusters after a clustered fit. As in Stata it
+        requires a fit with robust or clustered standard errors and
+        ``method='ame'``; it covers ``sp.regress``, ``sp.logit``,
+        ``sp.probit``, ``sp.poisson`` and ``sp.nbreg`` (NB2) without
+        weights or absorbed fixed effects, and ``sp.tobit`` (with any
+        ``predict=``). After ``sp.svyglm`` it is refused (Stata's design-
+        based version is not implemented); its ``vce='delta'`` matches
+        Stata's ``margins`` after ``svy:``.
+
+    alternative : optional
+        After a choice model only: how ``at=`` and an effect "at the means"
+        treat a regressor that varies over the alternatives. ``None`` or
+        ``'each'`` sets it for one alternative at a time, the others as
+        observed, and reports one block per alternative (Stata's default
+        after ``cmclogit``); ``'simultaneous'`` sets it for all
+        alternatives at once; the name of an alternative sets it for that
+        one. With ``method='mem'`` the default is ``'simultaneous'``: one
+        representative case with every regressor at its mean by
+        alternative, as Stata's ``estat mfx`` after ``asclogit``. A value
+        by alternative can be given directly:
+        ``at={"cost": {"bus": 3.0}}``.
+    tidy : bool, default False
+        ``True`` gives the same table under the column names of
+        ``result.tidy()`` whatever ``slope`` is: ``term``, ``estimate``,
+        ``std_error``, ``statistic``, ``p_value``, ``conf_low``,
+        ``conf_high``. The ``outcome`` and ``at`` columns keep their names.
 
     Returns
     -------
     pd.DataFrame
-        Table with columns: variable, dy/dx, se, z, pvalue, ci_lower, ci_upper
-        (with an ``outcome`` column after multiple-outcome models).
+        Table with columns: variable, dy/dx (or the ``slope`` column), se,
+        z, pvalue, ci_lower, ci_upper (with an ``outcome`` column after
+        multiple-outcome models, and leading ``at`` columns when ``at``
+        lists several values).
         ``.attrs`` records ``n`` (rows averaged over), ``weights``,
         ``design_backend`` and, for factor rows, ``base_levels``.
 
@@ -181,20 +295,122 @@ def margins(
     >>> r2 = sp.regress("y ~ x1 + I(x1**2) + C(g)", data=df)
     >>> sp.margins(r2, data=df)["variable"].tolist()
     ['x1', '2.g', '3.g']
+
+    Effect of ``x1`` on ``exp(xb)`` and an unconditional standard error
+    after a robust fit.
+
+    >>> r3 = sp.regress("y ~ x1 + x2", data=df, robust="robust")
+    >>> sp.margins(r3, data=df, variables=["x1"],
+    ...            expression="exp(xb())")["variable"].tolist()
+    ['x1']
+    >>> sp.margins(r3, data=df, vce="unconditional")["variable"].tolist()
+    ['x1', 'x2']
     """
     if method not in ("ame", "mem"):
         raise MethodIncompatibility(
             f"margins: method must be 'ame' or 'mem', got {method!r}."
         )
-    ldv = ldv_model(result)
-    if ldv is not None:
-        out = ldv_margins(
-            ldv, data, variables, at, method, eps, alpha, subset, predict, category
+    check_slope(slope)
+    unconditional = check_unconditional(vce, method, subset)
+    grid = at_grid(at)
+    if grid is not None:
+        return stack_at(
+            lambda point: margins(
+                result,
+                data,
+                variables,
+                point,
+                method,
+                eps,
+                alpha,
+                subset,
+                predict,
+                category,
+                vcov,
+                slope,
+                expression,
+                vce,
+                alternative,
+            ),
+            grid,
+        )
+    if choice_state(result) is not None:
+        _choice_options(
+            "margins",
+            predict=predict,
+            category=category,
+            expression=expression,
+            slope=None if slope == "dydx" else slope,
+            vce=None if vce == "delta" else vce,
+        )
+        out = choice_margins(
+            result,
+            variables,
+            data,
+            alpha,
+            at=at,
+            method=method,
+            alternative=alternative,
+            subset=subset,
         )
         return out if vcov else _without_inference(out)
-    _reject_ldv_options(predict, category, "margins")
-    ctx = _MarginsContext(result, data, at=at, subset=subset, vcov=vcov)
-    ctx.check_fe("margins", ctx.link != "identity", method=method)
+    _refuse_alternative(alternative, "margins")
+    ldv = ldv_model(result) or count_model(result, predict)
+    if ldv is not None and expression is not None:
+        raise MethodIncompatibility(
+            "margins(expression=) is available after index models, not after "
+            "limited-dependent-variable models.",
+            recovery_hint="Use predict= for their predictions.",
+        )
+    if ldv is not None and unconditional and getattr(ldv, "kind", None) != "tobit":
+        raise MethodIncompatibility(
+            "margins(vce='unconditional') is available after index models and "
+            f"sp.tobit, not after {getattr(ldv, 'kind', 'this model')}.",
+            recovery_hint="Use vce='delta'.",
+        )
+    if ldv is not None and slope != "dydx":
+        raise MethodIncompatibility(
+            f"margins(slope={slope!r}) is available after index models; "
+            "after limited-dependent-variable models only slope='dydx'.",
+            recovery_hint="Use slope='dydx'.",
+        )
+    if ldv is not None:
+        out = ldv_margins(
+            ldv,
+            data,
+            variables,
+            at,
+            method,
+            eps,
+            alpha,
+            subset,
+            predict,
+            category,
+            unconditional=unconditional and vcov,
+        )
+        return out if vcov else _without_inference(out)
+    _reject_ldv_options(predict, category, "margins", result)
+    ctx = _MarginsContext(
+        result,
+        data,
+        at=at,
+        subset=subset,
+        vcov=vcov,
+        expression=expression,
+        unconditional=unconditional and vcov,
+    )
+    # an elasticity divides by the prediction, which carries the effects
+    ctx.check_fe(
+        "margins",
+        ctx.link != "identity" or slope in ("eyex", "eydx"),
+        method=method,
+    )
+    if slope != "dydx" and ctx.fe_delta is not None:
+        raise MethodIncompatibility(
+            f"margins(slope={slope!r}): elasticities whose standard errors "
+            "count absorbed fixed effects as parameters are not available.",
+            recovery_hint="Pass vcov=False, or use slope='dydx'.",
+        )
     design = ctx.design
     if variables is None:
         variables = [
@@ -202,8 +418,24 @@ def margins(
             for v in design.variables
             if v in ctx.frame.columns
             and (not design.is_factor(v) or v in design.factors)
+            and (slope in ("dydx", "eydx") or not design.is_factor(v))
         ]
+        left_out = sorted(_ambiguous_variables(design) & set(ctx.frame.columns))
+        if left_out:
+            warnings.warn(
+                StatsPAIWarning(
+                    f"margins: {left_out} enter the model both as a factor "
+                    "(C(x) or a categorical column) and numerically (x, "
+                    "I(x == 3), ...); margins cannot tell whether to report "
+                    "a derivative or discrete changes, so it is left out.",
+                    recovery_hint="Use sp.contrast or sp.margins_at for it, "
+                    "or enter the variable one way only.",
+                    diagnostics={"ambiguous": left_out},
+                ),
+                stacklevel=3,
+            )
     else:
+        _refuse_ambiguous(design, variables, "margins")
         unknown = [v for v in variables if v not in design.variables]
         if unknown:
             raise MethodIncompatibility(
@@ -214,6 +446,16 @@ def margins(
     rows: List[Dict[str, Any]] = []
     base_levels: Dict[str, Any] = {}
     for var in variables:
+        if design.is_factor(var) and slope in ("eyex", "dyex"):
+            # x / y and x scale a derivative; a factor has none (Stata
+            # refuses eyex() / dyex() for factors, but takes eydx())
+            raise MethodIncompatibility(
+                f"margins: factor variables are not allowed with "
+                f"slope={slope!r} ({var!r}; Stata: 'factor variables not "
+                f"allowed in option {slope}()').",
+                recovery_hint="Use slope='dydx' for the discrete change, or "
+                "slope='eydx' for the change in ln y.",
+            )
         if design.is_factor(var):
             if var not in design.factors:
                 raise MethodIncompatibility(
@@ -229,33 +471,80 @@ def margins(
                     continue
                 l_eta, l_X = ctx.index_at({var: lev}, method)
                 mu_l, f_l = _mu_and_slope(ctx.link, l_eta)
+                if slope == "eydx":
+                    # Stata: ln y(level) - ln y(base), per row then averaged
+                    unit, (d_l, d_b) = log_change(mu_l, f_l, mu_b, f_b, var)
+                    grad = ctx.ext(
+                        ctx.mean(d_l[:, None] * l_X - d_b[:, None] * b_X), d_l - d_b
+                    )
+                    rows.append(
+                        ctx.inference_row(
+                            f"{_level_label(lev)}.{var}",
+                            ctx.mean(unit),
+                            grad,
+                            rows=unit,
+                        )
+                    )
+                    continue
                 est = ctx.mean(mu_l - mu_b)
                 grad = ctx.ext(
                     ctx.mean(f_l[:, None] * l_X - f_b[:, None] * b_X), f_l - f_b
                 )
-                rows.append(ctx.inference_row(f"{_level_label(lev)}.{var}", est, grad))
+                rows.append(
+                    ctx.inference_row(
+                        f"{_level_label(lev)}.{var}", est, grad, rows=mu_l - mu_b
+                    )
+                )
             continue
 
         X, D = ctx.design_and_derivative(var, method, eps)
         eta = X @ ctx.beta + ctx.offset(method)
         f, f_prime = _link_derivatives(ctx.link, eta)
         d_eta = D @ ctx.beta
+        if slope != "dydx":
+            # per-row d mu / d x and its Jacobian, then rescaled by x / mu
+            unit = f * d_eta
+            j_unit = f_prime[:, None] * X * d_eta[:, None] + f[:, None] * D
+            mu, dmu = _mu_and_slope(ctx.link, eta)
+            x_val = ctx.frame[var].to_numpy(dtype=float)
+            if method == "mem":
+                x_val = np.array([float(ctx.mean(x_val))])
+            unit, j_unit = rescale_slope(
+                slope, unit, j_unit, mu, dmu[:, None] * X, x_val, var
+            )
+            rows.append(
+                ctx.inference_row(
+                    var,
+                    ctx.mean(unit),
+                    ctx.mean(j_unit),
+                    label=f"margins({var!r})",
+                    rows=unit,
+                )
+            )
+            continue
         est = ctx.mean(f * d_eta)
         # Delta method: d AME / d beta = mean(f'(eta) X d_eta + f(eta) D).
         grad = ctx.ext(
             ctx.mean(f_prime[:, None] * X * d_eta[:, None] + f[:, None] * D),
             f_prime * d_eta,
         )
-        rows.append(ctx.inference_row(var, est, grad, label=f"margins({var!r})"))
+        rows.append(
+            ctx.inference_row(var, est, grad, label=f"margins({var!r})", rows=f * d_eta)
+        )
 
+    est_col = slope_column(slope)
     out = pd.DataFrame(
         rows, columns=["variable", "dy/dx", "se", "z", "pvalue", "ci_lower", "ci_upper"]
     )
+    if est_col != "dy/dx":
+        out = out.rename(columns={"dy/dx": est_col})
+        out.attrs["slope"] = slope
     if not vcov:
-        out = out[["variable", "dy/dx"]]
+        out = out[["variable", est_col]]
     out.attrs.update(ctx.attrs())
     if base_levels:
         out.attrs["base_levels"] = base_levels
+    out.attrs["vce"] = vce
     return out
 
 
@@ -276,20 +565,24 @@ class _MarginsContext:
         alpha: float = 0.05,
         subset: Any = None,
         vcov: bool = True,
+        expression: Any = None,
+        unconditional: bool = False,
     ) -> None:
         self.want_vcov = bool(vcov)
+        self.uncond: Any = None
         self.fe_delta: Any = None
         self._V: Optional[np.ndarray] = None
-        if ldv_model(result) is not None:
+        if ldv_model(result) is not None or count_model(result) is not None:
             raise MethodIncompatibility(
                 "this margins function is not available after limited-"
                 "dependent-variable models (mlogit, ologit, oprobit, tobit, "
-                "heckman, heckprobit, ivprobit, intreg).",
+                "heckman, heckprobit, ivprobit, intreg, the zero-inflated, "
+                "hurdle and truncated count models, survreg).",
                 recovery_hint="Use sp.margins (dy/dx) or sp.margins_at "
                 "(predictive margins and their contrasts), with predict=.",
             )
         self.result = result
-        self.link = _response_link(result)
+        self.link: Any = _response_link(result)
         self.beta = result.params.to_numpy(dtype=float)
         self.cov_source = result
         if (getattr(result, "model_info", None) or {}).get("irr"):
@@ -298,15 +591,29 @@ class _MarginsContext:
             self.beta = np.log(self.beta)
             self.cov_source = _IndexScaleView(result)
         frame = _margins_frame(result, data)
+        n_given = len(frame)
+        if data is not None:
+            frame = glmm_sample(result, frame)
+        n_glmm = n_given - len(frame)
         self.data = data
         self.design = design_for(result, frame)
         frame, self.n_dropped = _estimation_sample(
             result, frame, self.design, restrict=data is not None
         )
+        self.n_dropped += n_glmm
+        if unconditional:
+            self.uncond = build_unconditional(
+                result,
+                frame,
+                self.design,
+                self.beta,
+                _offset(result, frame),
+                _averaging_weights(result, frame, data)[0],
+            )
         if subset is not None:
             frame = _apply_subset(frame, data, subset)
         if at:
-            unknown = [k for k in at if k not in self.design.variables]
+            unknown = [k for k in at if not _in_model(self.design, k)]
             if unknown:
                 raise MethodIncompatibility(
                     f"margins: at() variable(s) {unknown} are not in the model "
@@ -323,6 +630,13 @@ class _MarginsContext:
         self.weights, self.weights_name = _averaging_weights(result, frame, data)
         self.df = inference_df(result)
         self.alpha = alpha
+        if expression is not None:
+            self.link = MarginsExpression(expression, self.link)
+            if np.isfinite(self.df) and not self.link.is_affine(
+                self.design.build(frame) @ self.beta + _offset(result, frame)
+            ):
+                # Stata reports z for a prediction that is not linear in b
+                self.df = float("inf")
 
     def reject_unseen(self, frame: pd.DataFrame, columns: List[str]) -> None:
         """Refuse a factor value the model was not fitted on: the dummy
@@ -492,11 +806,25 @@ class _MarginsContext:
         return float(g @ self._V @ g)
 
     def inference_row(
-        self, name: str, est: float, grad: np.ndarray, label: Optional[str] = None
+        self,
+        name: str,
+        est: float,
+        grad: np.ndarray,
+        label: Optional[str] = None,
+        rows: Optional[np.ndarray] = None,
     ) -> Dict[str, Any]:
         if not self.want_vcov:
             return _inference_dict(float(est), float("nan"), self.df, self.alpha, name)
         grad = np.asarray(grad, dtype=float).reshape(-1)
+        if self.uncond is not None:
+            if rows is None or self.fe_delta is not None:
+                raise MethodIncompatibility(
+                    "margins: vce='unconditional' is not available for this "
+                    "quantity (absorbed fixed effects or a non-averaged margin).",
+                    recovery_hint="Use vce='delta'.",
+                )
+            se = float(np.sqrt(max(self.uncond.variance(rows, grad), 0.0)))
+            return _inference_dict(float(est), se, self.df, self.alpha, name)
         if self.fe_delta is not None:
             se = float(np.sqrt(max(self.quad(grad), 0.0)))
             return _inference_dict(float(est), se, self.df, self.alpha, name)
@@ -508,16 +836,38 @@ class _MarginsContext:
         return _get_vcov(self.cov_source)
 
     def attrs(self) -> Dict[str, Any]:
+        extra = {"random_effects": GLMM_PREDICTION} if is_glmm(self.result) else {}
         return {
+            **extra,
             "n": int(len(self.frame)),
             "n_dropped": int(self.n_dropped),
             "weights": self.weights_name,
             "design_backend": self.design.backend,
-            "prediction_scale": _SCALE_LABEL.get(self.link, self.link),
+            "prediction_scale": (
+                _SCALE_LABEL.get(self.link, self.link)
+                if isinstance(self.link, str)
+                else f"expression({self.link.label})"
+            ),
         }
 
 
-def _reject_ldv_options(predict: Any, category: Any, fn: str) -> None:
+def _is_re_binary(result: Any) -> bool:
+    """A random-effects ``panel_probit`` / ``panel_logit`` fit."""
+    info = getattr(result, "model_info", None)
+    return (
+        isinstance(info, dict)
+        and "sigma_u" in info
+        and info.get("link") in ("probit", "logit")
+    )
+
+
+def _reject_ldv_options(
+    predict: Any, category: Any, fn: str, result: Any = None
+) -> None:
+    # after a random-effects panel probit / logit the one scale margins
+    # reports is Pr(y=1 | u_i = 0), so Stata's predict(pu0) names it
+    if predict == "pu0" and category is None and _is_re_binary(result):
+        return
     if predict is not None or category is not None:
         raise MethodIncompatibility(
             f"{fn}: predict= and category= apply after limited-dependent-"
@@ -564,8 +914,10 @@ def _inference_dict(
     }
 
 
-def _mu_and_slope(link: str, eta: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+def _mu_and_slope(link: Any, eta: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     """Prediction ``mu = g^{-1}(eta)`` and ``d mu / d eta``."""
+    if isinstance(link, MarginsExpression):
+        return link.mu_and_slope(eta)
     if link == "identity":
         return eta, np.ones_like(eta)
     if link == "logit":
@@ -593,6 +945,38 @@ def _level_label(level: Any) -> str:
     return str(level)
 
 
+def _outcome_name(result: Any) -> Optional[str]:
+    """Column name of the outcome, wherever the estimator recorded it.
+
+    Most fits keep ``data_info['dependent_var']``; the panel binary and the
+    frontier models use ``dep_var``.
+    """
+    for holder in ("data_info", "model_info"):
+        entries = getattr(result, holder, None) or {}
+        for key in ("dependent_var", "dep_var"):
+            if isinstance(entries.get(key), str):
+                return str(entries[key])
+    formula = (getattr(result, "model_info", None) or {}).get("formula")
+    if isinstance(formula, str) and "~" in formula:
+        return formula.split("~", 1)[0].strip() or None
+    return None
+
+
+def _outcome_columns(outcome: Optional[str], frame: pd.DataFrame) -> List[str]:
+    """Columns of ``frame`` the outcome is computed from.
+
+    ``y`` is itself; ``np.log(y)`` or ``I(y / pop)`` use the columns named in
+    the expression, so a row with a missing ``y`` is out of the sample
+    whether or not the outcome was transformed.
+    """
+    if outcome is None:
+        return []
+    if outcome in frame.columns:
+        return [outcome]
+    names = re.findall(r"(?<![\w.])[^\W\d]\w*\b(?!\s*\()", outcome)
+    return [c for c in dict.fromkeys(names) if c in frame.columns]
+
+
 def _estimation_sample(
     result: Any, frame: pd.DataFrame, design: Any, restrict: bool
 ) -> Tuple[pd.DataFrame, int]:
@@ -617,9 +1001,7 @@ def _estimation_sample(
         kept = frame.loc[frame.index.isin(state.sample_index)]
         return kept, len(frame) - len(kept)
     cols = [v for v in design.variables if v in frame.columns]
-    dep = (getattr(result, "data_info", None) or {}).get("dependent_var")
-    if isinstance(dep, str) and dep in frame.columns:
-        cols.append(dep)
+    cols.extend(_outcome_columns(_outcome_name(result), frame))
     for key in ("weights", "offset", "exposure", "cluster"):
         spec = model_setting(result, key)
         specs = spec if isinstance(spec, (list, tuple)) else [spec]
@@ -683,6 +1065,20 @@ _LINKS_SUPPORTED = ("identity", "logit", "probit", "cloglog", "log")
 
 def _response_link(result: Any) -> str:
     """The inverse link of the default prediction, as a name."""
+    named = glmm_link(result)
+    if named is not None:
+        return named
+    if choice_state(result) is not None:
+        raise MethodIncompatibility(
+            "this function is not available after a choice model (sp.clogit "
+            "with alt=, sp.nlogit, sp.mprobit): it predicts one probability per "
+            "alternative, each a function of every alternative's regressors, "
+            "not a single index.",
+            recovery_hint="Use sp.margins(result, data=...) for dy/dx by "
+            "outcome and alternative, sp.margins_at(result, data=..., at={}) "
+            "for the average probability of each alternative, or "
+            "result.predict() for the probabilities of each case.",
+        )
     model_info = getattr(result, "model_info", None) or {}
     data_info = getattr(result, "data_info", None) or {}
     link = model_info.get("link")
@@ -694,11 +1090,22 @@ def _response_link(result: Any) -> str:
     likelihood_fit = (
         data_info.get("inference") == "z" and model_info.get("vcov_type") is None
     )
-    if link is not None or likelihood_fit:
+    # a GLM family other than the Gaussian is not linear in the index: a
+    # fit that records its family but no link we can read must not fall
+    # through to the identity (svyglm(family='binomial') once reported the
+    # logit coefficient as the probability slope)
+    family = model_info.get("family", data_info.get("family"))
+    family = getattr(family, "name", family)
+    nonlinear_family = family is not None and str(family).lower() not in (
+        "gaussian",
+        "normal",
+        "linear",
+    )
+    if link is not None or likelihood_fit or nonlinear_family:
         raise MethodIncompatibility(
-            f"margins: the prediction scale of this model (link={link!r}) is "
-            "not supported; reporting index coefficients would not be "
-            "marginal effects.",
+            f"margins: the prediction scale of this model (link={link!r}, "
+            f"family={family!r}) is not supported or not recorded; reporting "
+            "index coefficients would not be marginal effects.",
             recovery_hint=(
                 "margins supports linear models and logit / probit / cloglog / "
                 "log-link (poisson, nbreg, glm) index models."
@@ -707,8 +1114,10 @@ def _response_link(result: Any) -> str:
     return "identity"
 
 
-def _link_derivatives(link: str, eta: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+def _link_derivatives(link: Any, eta: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     """``(d mu / d eta, d2 mu / d eta2)`` for the inverse link."""
+    if isinstance(link, MarginsExpression):
+        return link.derivatives(eta)
     if link == "identity":
         return np.ones_like(eta), np.zeros_like(eta)
     if link == "logit":
@@ -826,6 +1235,15 @@ def _get_vcov(result: Any) -> np.ndarray:
     return V
 
 
+def _estimate_column(margins_df: pd.DataFrame, default: str) -> str:
+    """The estimate column of a margins table: ``dy/dx`` or the elasticity
+    column of ``slope=`` (``ey/ex`` ...)."""
+    for col in ("dy/dx", "ey/ex", "ey/dx", "dy/ex"):
+        if col in margins_df.columns:
+            return col
+    return default
+
+
 def marginsplot(
     margins_df: pd.DataFrame,
     ax: Any = None,
@@ -870,7 +1288,8 @@ def marginsplot(
         fig = ax.get_figure()
 
     vars = margins_df["variable"].values
-    dydx = margins_df["dy/dx"].values
+    est_col = _estimate_column(margins_df, "dy/dx")
+    dydx = margins_df[est_col].values
     lo = margins_df["ci_lower"].values
     hi = margins_df["ci_upper"].values
 
@@ -892,7 +1311,9 @@ def marginsplot(
     ax.set_yticks(y_pos)
     ax.set_yticklabels(vars)
     ax.invert_yaxis()
-    ax.set_xlabel("Marginal Effect (dy/dx)")
+    ax.set_xlabel(
+        "Marginal Effect (dy/dx)" if est_col == "dy/dx" else f"Elasticity ({est_col})"
+    )
     ax.set_title(title or "Average Marginal Effects")
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
@@ -920,8 +1341,35 @@ def _level_margins(
     return margins_, grads
 
 
+def _ambiguous_variables(design: Any) -> set:
+    """Variables the design reads both as a factor and numerically."""
+    return set(getattr(design, "_ambiguous", None) or ())
+
+
+def _refuse_ambiguous(design: Any, variables: List[str], fn: str) -> None:
+    both = [v for v in variables if v in _ambiguous_variables(design)]
+    if both:
+        raise MethodIncompatibility(
+            f"{fn}: {both} enter the model both as a factor (C(x) or a "
+            "categorical column) and numerically (x, I(x == 3), ...), so "
+            "margins cannot tell whether to report a derivative or discrete "
+            "changes by level.",
+            recovery_hint="For changes between values use sp.contrast or "
+            "sp.margins_at (setting the variable is defined), or refit with "
+            "the variable entered one way only (C(x) for levels, x for a "
+            "slope).",
+            diagnostics={"ambiguous": both},
+        )
+
+
+def _in_model(design: Any, variable: str) -> bool:
+    """``variable`` enters the model (setting it to a value is defined even
+    when it enters both as a factor and numerically)."""
+    return variable in design.variables or variable in _ambiguous_variables(design)
+
+
 def _require_model_variable(ctx: "_MarginsContext", variable: str, fn: str) -> None:
-    if variable not in ctx.design.variables:
+    if not _in_model(ctx.design, variable):
         raise MethodIncompatibility(
             f"{fn}: {variable!r} is not in the model "
             "(Stata: 'not found in list of covariates', r(322)).",
@@ -936,6 +1384,29 @@ def _t_or_z(df: float) -> Tuple[Any, Any]:
     return stats.norm.ppf, stats.norm.sf
 
 
+def _choice_options(fn: str, **given: Any) -> None:
+    """Refuse the options that have no meaning after a choice model."""
+    used = [k for k, v in given.items() if v is not None]
+    if used:
+        raise MethodIncompatibility(
+            f"{fn}: {used} are not available after a choice model (sp.clogit "
+            "with alt=, sp.nlogit, sp.mprobit); its one prediction is the "
+            "probability of each alternative.",
+            recovery_hint="at=, method=, alternative= and subset= are available.",
+            diagnostics={"options": used},
+        )
+
+
+def _refuse_alternative(alternative: Any, fn: str) -> None:
+    if alternative is not None:
+        raise MethodIncompatibility(
+            f"{fn}: alternative= applies after a choice model (sp.clogit with "
+            "alt=, sp.nlogit, sp.mprobit).",
+            recovery_hint="Drop alternative=.",
+        )
+
+
+@tidy_option(MARGINS_TIDY)
 def margins_at(
     result: Any,
     data: pd.DataFrame,
@@ -946,6 +1417,9 @@ def margins_at(
     predict: Optional[str] = None,
     category: Any = None,
     vcov: bool = True,
+    expression: Any = None,
+    alternative: Any = None,
+    tidy: bool = False,
 ) -> pd.DataFrame:
     """
     Compute predictive margins at specific covariate values.
@@ -999,6 +1473,22 @@ def margins_at(
         after a Poisson fit their standard errors count the effects as
         parameters (Stata), otherwise they are refused unless
         ``vcov=False``; see :func:`margins`.
+    expression : str or callable, optional
+        Average a function of the linear prediction instead of the default
+        prediction (Stata ``margins, at(...) expression(exp(xb()))``); see
+        :func:`margins` for the syntax. Index models only.
+
+    alternative : optional
+        After a choice model only: ``None`` or ``'each'`` sets a regressor
+        that varies over the alternatives for one alternative at a time,
+        ``'simultaneous'`` for all at once, and the name of an alternative
+        for that one; see :func:`margins`.
+    tidy : bool, default False
+        ``True`` names the columns as ``result.tidy()`` and
+        ``sp.margins(tidy=True)`` do: ``estimate`` (instead of ``margin``
+        or ``contrast``), ``std_error``, ``conf_low``, ``conf_high``, and
+        with ``contrast`` also ``statistic`` and ``p_value``. The *at*
+        columns keep their names.
 
     Returns
     -------
@@ -1035,12 +1525,26 @@ def margins_at(
             f"margins_at: contrast must be None, 'first' or 'adjacent'; "
             f"got {contrast!r}"
         )
-    ldv = ldv_model(result)
+    if choice_state(result) is not None:
+        _choice_options(
+            "margins_at", predict=predict, category=category, expression=expression
+        )
+        out = choice_margins_at(result, data, at, alpha, contrast, alternative, subset)
+        return out if vcov else _without_inference(out)
+    _refuse_alternative(alternative, "margins_at")
+    ldv = ldv_model(result) or count_model(result, predict)
+    if ldv is not None and expression is not None:
+        raise MethodIncompatibility(
+            "margins_at(expression=) is available after index models; after "
+            "limited-dependent-variable models use predict=.",
+        )
     if ldv is not None:
         out = ldv_margins_at(ldv, data, at, alpha, contrast, subset, predict, category)
         return out if vcov else _without_inference(out)
-    _reject_ldv_options(predict, category, "margins_at")
-    ctx = _MarginsContext(result, data, alpha=alpha, subset=subset, vcov=vcov)
+    _reject_ldv_options(predict, category, "margins_at", result)
+    ctx = _MarginsContext(
+        result, data, alpha=alpha, subset=subset, vcov=vcov, expression=expression
+    )
     for v in at:
         _require_model_variable(ctx, v, "margins_at")
     # a contrast of linear predictions is free of the absorbed effects
@@ -1254,11 +1758,15 @@ def contrast(
     alpha: float = 0.05,
     effect: str = "difference",
     subset: Any = None,
+    within: Optional[str] = None,
+    interaction: Optional[str] = None,
 ) -> pd.DataFrame:
     """
     Compute contrasts of predictive margins across levels of a variable.
 
-    Equivalent to Stata's ``margins <var>, contrast(ar)`` / ``contrast(r)``.
+    Equivalent to Stata's ``margins r.var`` / ``margins <op>.var``, with
+    simple effects ``margins <op>.A@B`` and interaction contrasts
+    ``margins <op>.A#<op>.B``.
 
     Parameters
     ----------
@@ -1267,14 +1775,28 @@ def contrast(
     data : pd.DataFrame
         Estimation data.
     variable : str
-        Categorical variable whose levels are contrasted.
-    method : str, default 'r'
-        Contrast type:
+        Categorical variable whose levels are contrasted. A Stata-style
+        specification is also read when it is not a column name:
+        ``"g.educ4"`` (operator), ``"r.treat@depstat"`` (simple effects,
+        same as ``within=``) and ``"r.treat#r.depstat"`` (interaction
+        contrasts, same as ``interaction=``).
+    method : str or array-like, default 'r'
+        Contrast operator (Stata's contrast operators):
 
         - ``'r'`` (reference): each level vs *reference* level.
-        - ``'ar'`` (adjacent): each level vs the previous level.
-        - ``'gw'`` (grand-mean weighted): each level vs the weighted
-          grand mean of all levels.
+        - ``'a'`` / ``'ar'`` (adjacent): each level vs the next / the
+          previous level.
+        - ``'g'`` / ``'gw'`` (grand mean): each level vs the mean of the
+          level margins, unweighted / weighted by the level frequencies.
+        - ``'h'`` / ``'hw'`` (Helmert): each level vs the (weighted) mean
+          of the later levels.
+        - ``'j'`` / ``'jw'`` (reverse Helmert): each level vs the
+          (weighted) mean of the earlier levels.
+        - ``'p'`` / ``'q'`` (orthogonal polynomial): linear, quadratic,
+          ... contrasts in the numeric level values / in the level order,
+          scaled as Stata's (unit length divided by sqrt(number of levels)).
+        - a list of weights, one per level in sorted order, or a list of
+          such lists (Stata ``contrast {educ4 -1 1 0 0}``).
     reference : scalar, optional
         Reference level when ``method='r'``.  Defaults to the smallest
         observed level.
@@ -1302,12 +1824,27 @@ def contrast(
         subpop()``; R ``marginaleffects`` ``newdata = subset(...)``).
         Passing an already subsetted frame as ``data`` is not the same:
         a level that is absent from it cannot be contrasted.
+    within : str, optional
+        Simple effects (Stata ``<op>.var@within``): the contrasts of
+        ``variable`` with ``within`` set to each of its levels for every
+        row; a leading ``within`` column gives the level.
+    interaction : str, optional
+        Interaction contrasts (Stata ``<op>.var#<op2>.other``): the second
+        factor, optionally with its operator as ``"a.other"`` (default
+        ``r``). Each row is the double difference ``sum_ab W[i,a] W2[j,b]
+        m(a, b)`` of the cell margins.
 
     Returns
     -------
     pd.DataFrame
         Columns: ``contrast_label``, ``contrast``, ``se``, ``z``,
-        ``pvalue``, ``ci_lower``, ``ci_upper``.
+        ``pvalue``, ``ci_lower``, ``ci_upper`` (and ``within``).
+        With an operator other than ``'r'`` / ``'ar'`` / ``'gw'``, or with
+        ``within`` / ``interaction``, ``.attrs['joint']`` holds the Wald
+        test that every contrast is zero (Stata's "Joint" row: ``stat``,
+        ``df1``, ``df2``, ``pvalue``, ``distribution``) and, with
+        ``within``, ``.attrs['joint_within']`` the test within each level
+        (Stata ``contrast var@within``).
 
     Examples
     --------
@@ -1328,10 +1865,67 @@ def contrast(
     ...                 method="r", reference=0)
     >>> c["contrast_label"].tolist()
     ['1.0 vs 0', '2.0 vs 0']
+
+    Orthogonal polynomial contrasts (Stata ``margins p.group``):
+
+    >>> r2 = sp.regress("wage ~ C(group) + experience", data=df)
+    >>> sp.contrast(r2, data=df, variable="p.group")["contrast_label"].tolist()
+    ['linear', 'quadratic']
     """
+    if isinstance(variable, str) and data is not None:
+        spec = parse_contrast_spec(variable, list(data.columns))
+        if spec is not None:
+            op, variable, sep, op2, var2 = spec
+            if op is not None:
+                method = op
+            if sep == "@":
+                within = var2
+            elif sep == "#":
+                interaction = f"{op2}.{var2}" if op2 else var2
+    general = (
+        not isinstance(method, str)
+        or method not in ("r", "ar", "gw")
+        or within is not None
+        or interaction is not None
+    )
     ctx = _MarginsContext(result, data, alpha=alpha, subset=subset)
     ctx.check_fe("contrast", ctx.link != "identity")
     _require_model_variable(ctx, variable, "contrast")
+    if general:
+        if effect != "difference":
+            raise MethodIncompatibility(
+                "contrast: effect='ratio' / 'odds_ratio' is available with "
+                "method='r' or 'ar' only.",
+                recovery_hint="Use effect='difference' with this operator.",
+            )
+        inter = None
+        if interaction is not None:
+            if "." in interaction:
+                i_op, i_var = interaction.split(".", 1)
+            else:
+                i_op, i_var = "r", interaction
+            _require_model_variable(ctx, i_var, "contrast")
+            inter = (i_var, i_op)
+        if within is not None:
+            _require_model_variable(ctx, within, "contrast")
+        out = general_contrast(
+            ctx,
+            variable,
+            method,
+            reference,
+            within,
+            inter,
+            alpha,
+            _mu_and_slope,
+            _t_or_z,
+        )
+        joint = out.attrs.get("joint")
+        out.attrs.update(ctx.attrs())
+        out.attrs["effect"] = effect
+        out.attrs["operator"] = method if isinstance(method, str) else "custom"
+        if joint is not None:
+            out.attrs["joint"] = joint
+        return out
     ppf, sf = _t_or_z(ctx.df)
     crit = ppf(1 - alpha / 2)
 
@@ -1485,6 +2079,11 @@ def pwcompare(
         - ``'bonferroni'``: Bonferroni correction.
         - ``'sidak'``: Sidak correction.
         - ``'holm'``: Holm step-down procedure.
+        - ``'tukey'``: Tukey's honestly significant difference (Stata
+          ``mcompare(tukey)``): the studentized range over the number of
+          levels with the fit's residual degrees of freedom (infinite after
+          a likelihood fit), each pair with its own standard error
+          (Tukey-Kramer), and simultaneous intervals.
     alpha : float, default 0.05
         Significance level for (adjusted) confidence intervals.
 
@@ -1528,7 +2127,7 @@ def pwcompare(
         for j in range(i + 1, len(levels))
     ]
     n_comp = len(pairs)
-    rows = []
+    rows: List[Dict[str, Any]] = []
     for lev_a, lev_b in pairs:
         diff = level_margins[lev_b] - level_margins[lev_a]
         grad_diff = level_grads[lev_b] - level_grads[lev_a]
@@ -1544,10 +2143,16 @@ def pwcompare(
             }
         )
 
-    raw_pvals = [r["pvalue"] for r in rows]
-    adj_pvals = _adjust_pvalues(raw_pvals, method=adjust, n_comparisons=n_comp)
-    alpha_adj = _adjusted_alpha(alpha, adjust, n_comp)
-    crit = ppf(1 - alpha_adj / 2)
+    if adjust == "tukey":
+        from ._tukey import tukey_critical, tukey_pvalues
+
+        adj_pvals = tukey_pvalues([r["z"] for r in rows], len(levels), ctx.df)
+        crit = tukey_critical(alpha, len(levels), ctx.df)
+    else:
+        raw_pvals = [r["pvalue"] for r in rows]
+        adj_pvals = _adjust_pvalues(raw_pvals, method=adjust, n_comparisons=n_comp)
+        alpha_adj = _adjusted_alpha(alpha, adjust, n_comp)
+        crit = ppf(1 - alpha_adj / 2)
     for r, padj in zip(rows, adj_pvals):
         r["pvalue_adj"] = padj
         r["ci_lower"] = r["diff"] - crit * r["se"]
@@ -1589,7 +2194,7 @@ def _adjust_pvalues(
     else:
         raise ValueError(
             f"Unknown adjustment method '{method}'. "
-            "Use 'none', 'bonferroni', 'sidak', or 'holm'."
+            "Use 'none', 'bonferroni', 'sidak', 'holm' or 'tukey'."
         )
 
 
@@ -1647,7 +2252,7 @@ class _MarginsResult(ResultProtocolMixin):
             idx = [f"{v}:{o}" for v, o in zip(idx, margins_df["outcome"].astype(str))]
         # ``dy/dx`` may be NaN for binary/categorical rows that report a
         # discrete change instead — the helper below is defensive.
-        col_dydx = "dy/dx" if "dy/dx" in margins_df.columns else "diff"
+        col_dydx = _estimate_column(margins_df, "diff")
         col_p = "pvalue_adj" if "pvalue_adj" in margins_df.columns else "pvalue"
         self.params = pd.Series(margins_df[col_dydx].astype(float).values, index=idx)
         self.std_errors = pd.Series(margins_df["se"].astype(float).values, index=idx)

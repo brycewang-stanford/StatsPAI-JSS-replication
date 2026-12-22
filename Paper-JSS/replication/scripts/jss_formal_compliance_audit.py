@@ -174,9 +174,11 @@ BLOCKING_LOG_PATTERNS = (
 
 PDF_BOUNDARY_SNIPPETS = (
     "certified/validated",
-    "API-stable",
-    "not parity-backed",
-    f"This article describes StatsPAI {RELEASE}",
+    # Wording of the 2026-12-15 prose rewrite: the label prints as code, and
+    # Section 9 states the unbacked share of it.
+    "api_stable",
+    "without parity evidence",
+    f"All results refer to StatsPAI {RELEASE}",
     f"tag v{RELEASE}",
     "matched arms, task families",
     # Trimmed to the clause that cannot straddle a float: the full
@@ -866,10 +868,13 @@ def main() -> int:
             "Monte Carlo content is framed as validation rather than a standalone simulation study",
             bool(
                 _has_snippet(cover_letter, "not an estimator-research paper")
-                and _has_snippet(active_manuscript, "It is not exhaustive")
                 and _has_snippet(
                     active_manuscript,
-                    r"coverage study checks 95\% intervals on known DGPs",
+                    "This purposive selection limits generalization to other functions",
+                )
+                and _has_snippet(
+                    active_manuscript,
+                    r"We estimate coverage by counting how often a nominal 95\% interval",
                 )
                 and _has_snippet(
                     active_manuscript,
@@ -899,7 +904,7 @@ def main() -> int:
                 in str(source_payload.get("submission_archive_status", ""))
                 and _has_snippet(
                     active_manuscript,
-                    "This article describes \\statspai{} \\StatsPAIVersion{}",
+                    "All results refer to \\statspai{} \\StatsPAIVersion{}",
                 )
                 and _has_snippet(
                     active_manuscript,

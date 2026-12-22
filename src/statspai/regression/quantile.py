@@ -28,6 +28,7 @@ from scipy import stats
 from scipy.optimize import linprog
 
 from .._aliases import accepts_formula_first
+from .._frame_input import accepts_frames
 from .._input_validation import (
     MissingPolicy,
     check_columns,
@@ -36,6 +37,7 @@ from .._input_validation import (
 )
 from ..core._call_record import records_call
 from ..core._fitted_series import StoredFitMixin
+from ..core._term_names import INTERCEPT, aliased, aliased_frame, attach_term_aliases
 from ..core.results import CausalResult, EconometricResults
 from ..exceptions import ColumnNotFound, MethodIncompatibility
 from ..output._lineage import records_provenance
@@ -65,36 +67,116 @@ class QuantileRegressionResult(StoredFitMixin, CausalResult):
     def _coef_table(self) -> pd.DataFrame:
         return self.detail.set_index("variable")
 
+    def _labelled(self, series: pd.Series) -> pd.Series:
+        # ``params["const"]`` keeps answering until the label is retired
+        return aliased(
+            series,
+            getattr(self, "_term_aliases", None),
+            getattr(self, "_term_owner", None),
+            getattr(self, "_term_renamed_in", None),
+        )
+
     @property
     def params(self) -> pd.Series:
-        return self._coef_table()["coefficient"].rename(None)
+        return self._labelled(self._coef_table()["coefficient"].rename(None))
 
     @property
     def std_errors(self) -> pd.Series:
-        return self._coef_table()["se"].rename(None)
+        return self._labelled(self._coef_table()["se"].rename(None))
 
     @property
     def tvalues(self) -> pd.Series:
-        return self._coef_table()["t"].rename(None)
+        return self._labelled(self._coef_table()["t"].rename(None))
 
     @property
     def pvalues(self) -> pd.Series:
-        return self._coef_table()["pvalue"].rename(None)
+        return self._labelled(self._coef_table()["pvalue"].rename(None))
 
     def vcov(self) -> pd.DataFrame:
         names = list(self._coef_table().index)
         V = self.model_info.get("vcov")
         if isinstance(V, pd.DataFrame):
-            return V.loc[names, names]
-        # vce='powell' stores SEs only; its sandwich is not kept.
-        se = self.std_errors.to_numpy()
-        return pd.DataFrame(np.diag(se**2), index=names, columns=names)
+            out = V.loc[names, names]
+        else:
+            # vce='powell' stores SEs only; its sandwich is not kept.
+            se = self.std_errors.to_numpy()
+            out = pd.DataFrame(np.diag(se**2), index=names, columns=names)
+        # ``vcov().loc["const", "const"]`` answers as long as ``params`` does
+        return aliased_frame(
+            out,
+            getattr(self, "_term_aliases", None),
+            getattr(self, "_term_owner", None),
+            getattr(self, "_term_renamed_in", None),
+        )
 
     def conf_int(self, alpha: Optional[float] = None) -> pd.DataFrame:
         a = self.alpha if alpha is None else alpha
         crit = stats.t.ppf(1 - a / 2, self.model_info["df_inference"])
         b, se = self.params, self.std_errors
         return pd.DataFrame({0: b - crit * se, 1: b + crit * se})
+
+    @accepts_frames
+    def predict(
+        self,
+        data: Optional[pd.DataFrame] = None,
+        what: str = "mean",
+        *,
+        newdata: Optional[pd.DataFrame] = None,
+    ) -> np.ndarray:
+        """Fitted conditional quantile ``x'b`` (Stata ``predict, xb``).
+
+        Parameters
+        ----------
+        data : pd.DataFrame, optional
+            New data holding the variables of the model; the design
+            (``C(g)``, ``I(x**2)``, interactions) is rebuilt from them.
+            None gives the estimation sample's fitted values.
+        what : {'mean', 'link'}, default 'mean'
+            Both are the linear index ``x'b``: the quantile model has no
+            link function. Accepted for symmetry with ``sp.regress``.
+        newdata : pd.DataFrame, optional
+            Alias of ``data`` (the R spelling); give one of the two.
+
+        Returns
+        -------
+        np.ndarray
+            One prediction per row of the new data.
+        """
+        if what not in ("mean", "link"):
+            raise MethodIncompatibility(
+                f"qreg predict(): what={what!r} is not available; use 'mean' "
+                "or 'link' (both the fitted quantile x'b).",
+                recovery_hint="A quantile fit has no prediction interval here.",
+                diagnostics={"what": repr(what)},
+            )
+        if newdata is not None:
+            if data is not None:
+                raise MethodIncompatibility(
+                    "qreg predict(): pass the new data once, as data= or " "newdata=.",
+                    recovery_hint="Drop one of data= / newdata=.",
+                )
+            data = newdata
+        if data is None:
+            fitted = self.fitted_values()
+            if fitted is None:
+                raise MethodIncompatibility(
+                    "qreg predict(): this fit stores no fitted values.",
+                    recovery_hint="Pass the estimation data as data=.",
+                )
+            return np.asarray(fitted, dtype=float)
+        if not isinstance(data, pd.DataFrame):
+            raise MethodIncompatibility(
+                "qreg predict(): data must be a DataFrame holding the "
+                f"variables of the model, got {type(data).__name__}.",
+                recovery_hint="Pass a DataFrame with the model's variables.",
+            )
+        from ..postestimation._design import design_for
+
+        params = self.params
+        # the result itself: its call record reaches the fitted frame, so
+        # factor codings memorised at fit time are reused on new rows
+        X = np.asarray(design_for(self, data).build(data), dtype=float)
+        return _as_float_array(X @ params.to_numpy(dtype=float))
 
 
 @records_call("qreg")
@@ -134,9 +216,10 @@ def qreg(
     alpha : float, default 0.05
         Also sets the Hall-Sheather bandwidth's ``z_{1-alpha/2}``, as
         Stata's ``level()`` does.
-    vce : {None, 'iid', 'robust', 'nid', 'kernel', 'ker', 'cluster', 'powell'}, optional
-        Standard errors (all use the Hall-Sheather bandwidth ``h`` and the
-        quantile fits at ``tau +/- h``):
+    vce : {None, 'iid', 'robust', 'nid', 'kernel', 'ker', 'cluster', 'powell', \
+'statsmodels'}, optional
+        Standard errors (all use the Hall-Sheather bandwidth ``h``; the
+        sparsity kinds also the quantile fits at ``tau +/- h``):
 
         * ``None`` / ``'iid'`` -- Stata's default ``qreg`` (``vce(iid)``,
           fitted sparsity): ``tau (1-tau) s^2 (X'X)^{-1}`` with ``s`` the
@@ -168,6 +251,30 @@ def qreg(
           sandwich with a Gaussian kernel, ``H = (sum f_i x_i x_i')^{-1}``,
           ``f_i = phi(u_i / c) / c`` and ``c = [Phi^-1(tau + h) -
           Phi^-1(tau - h)] min(sd(u), IQR(u) / 1.34)``.
+
+        * ``'statsmodels'`` -- the default of statsmodels
+          ``QuantReg(y, X).fit(q)`` (``vcov='robust'``, ``kernel='epa'``,
+          ``bandwidth='hsheather'``): ``(X'X)^{-1} X'DX (X'X)^{-1}`` with
+          ``D_i = (tau / f)^2`` for a positive residual and ``((1 - tau) /
+          f)^2`` otherwise, ``f = sum K(u_i / c) / (n c)`` the
+          Epanechnikov (support ``|u| <= 1``) density of the residuals at
+          zero and ``c = min(sd(y), IQR(u) / 1.34) [Phi^-1(tau + h) -
+          Phi^-1(tau - h)]`` (population sd of the *outcome*, linear-
+          interpolation quartiles of the residuals, ``h`` at the 95%
+          level), all as statsmodels computes them. Not available with
+          ``weights`` (statsmodels has none). At the same coefficients
+          the covariance is statsmodels' to 1e-12. statsmodels solves by
+          iteratively reweighted least squares, which stops near the
+          exact solution returned here (coefficients within ~1e-5 at its
+          default ``p_tol``), and leaves the ``k`` observations the exact
+          solution interpolates with tiny residuals of arbitrary sign;
+          here they are exactly zero and count as negative, as
+          statsmodels counts an exact zero. Where its iterations stop
+          with some of them positive, statsmodels weights those
+          observations by ``(tau / f)^2`` instead, and its SEs move by
+          several percent (9% at ``tau = 0.9`` on a 400-row sample).
+
+          .. versionadded:: 1.48
 
         Every choice reports t(N - k) p-values and intervals, as Stata
         ``qreg`` / ``qreg2`` and R ``quantreg::summary.rq`` do (normal
@@ -332,7 +439,7 @@ def qreg(
         Y = Y * w_obs
         X = X * w_obs[:, None]
     n, k = X.shape
-    var_names = ["const"] + x_names
+    var_names = [INTERCEPT] + x_names
 
     # Solve quantile regression via linear programming
     beta = _qreg_fit(Y, X, quantile)
@@ -344,6 +451,19 @@ def qreg(
         bandwidth = None
     elif kind == "ker":
         vcov, bandwidth = _quantreg_ker_vcov(X, resid, quantile)
+        se = _as_float_array(np.sqrt(np.maximum(np.diag(vcov), 0.0)))
+    elif kind == "statsmodels":
+        if w_obs is not None:
+            raise MethodIncompatibility(
+                "qreg: vce='statsmodels' has no weighted version "
+                "(statsmodels QuantReg takes no weights).",
+                recovery_hint="Use vce='robust' or vce='nid' with weights.",
+            )
+        # the k residuals the basic solution interpolates come back from
+        # the solver as ~1e-13 of either sign: they are zero, which
+        # statsmodels' rule counts with the negative residuals
+        exact = np.abs(resid) <= 1e-9 * max(float(np.max(np.abs(Y))), 1e-300)
+        vcov, bandwidth = _statsmodels_vcov(Y, X, np.where(exact, 0.0, resid), quantile)
         se = _as_float_array(np.sqrt(np.maximum(np.diag(vcov), 0.0)))
     elif kind in ("kernel", "cluster"):
         groups = pd.factorize(df[cluster])[0] if kind == "cluster" else np.arange(n)
@@ -366,6 +486,21 @@ def qreg(
         )
         se = _as_float_array(np.sqrt(np.maximum(np.diag(vcov), 0.0)))
 
+    # Many tied outcomes at the quantile make the estimated sparsity zero and
+    # with it every standard error. That is a variance that could not be
+    # estimated, not an exact coefficient: report it as missing, as Stata does.
+    scale_x = np.sqrt(np.mean(np.asarray(X, dtype=float) ** 2, axis=0))
+    degenerate = se * scale_x <= 1e-10 * max(float(np.max(np.abs(Y))), 1e-300)
+    if degenerate.all():
+        warnings.warn(
+            f"qreg: the density of the outcome at its {quantile:g} quantile "
+            "cannot be estimated (most residuals are zero: the outcome has "
+            "many tied values there), so no standard errors are reported.",
+            UserWarning,
+            stacklevel=2,
+        )
+        se = np.full_like(se, np.nan)
+
     # Stata qreg / qreg2 and R quantreg::summary.rq all refer the statistic
     # to t(N - k); before 1.32 this used the normal distribution.
     t_stats = beta / se
@@ -383,14 +518,28 @@ def qreg(
         }
     )
 
-    # Main estimate: first regressor (after constant)
-    main_coef = float(beta[1])
-    main_se = float(se[1])
-    main_p = float(pvals[1])
+    # Main estimate: first regressor (after constant); the constant itself
+    # in a model without regressors (``y ~ 1``, the unconditional quantile)
+    main = 1 if k > 1 else 0
+    main_coef = float(beta[main])
+    main_se = float(se[main])
+    main_p = float(pvals[main])
     ci = (main_coef - t_crit * main_se, main_coef + t_crit * main_se)
 
+    unique = _solution_is_unique(Y, X, beta, quantile)
+    if unique is False:
+        warnings.warn(
+            "qreg: alternate solutions exist. The check loss is flat between "
+            "this estimate and another one (a quantile that falls between "
+            "two order statistics, typically with only dummy regressors); "
+            "the coefficients reported are one vertex of the solution set, "
+            "and Stata or R may report another with the same objective.",
+            UserWarning,
+            stacklevel=2,
+        )
     model_info = {
         "omitted": collinear_omitted,
+        "unique_solution": unique,
         "quantile": quantile,
         "pseudo_r2": _pseudo_r2(Y, resid, quantile, w_obs),
         "weighted": w_obs is not None,
@@ -417,7 +566,7 @@ def qreg(
 
     out = QuantileRegressionResult(
         method=f"Quantile Regression (tau={quantile})",
-        estimand=f"Q({quantile}) {x_names[0]}",
+        estimand=f"Q({quantile}) {x_names[0] if x_names else INTERCEPT}",
         estimate=main_coef,
         se=main_se,
         pvalue=main_p,
@@ -431,7 +580,7 @@ def qreg(
     # fitted conditional quantile x'b and y - x'b, on the rows used
     fitted = X_raw @ beta
     out._store_fit(fitted, Y_raw - fitted, df.index, "qreg")
-    return out
+    return attach_term_aliases(out, {"const": INTERCEPT}, "sp.qreg")
 
 
 def sqreg(
@@ -475,8 +624,9 @@ def sqreg(
     pd.DataFrame or EconometricResults
         Without ``reps``: rows are variables, columns the coefficient and SE
         at each quantile. With ``reps``: an ``EconometricResults`` whose
-        coefficients are named ``q<100 tau>:<variable>`` (``q25:x``), with
-        the bootstrap covariance across quantiles in ``vcov()``.
+        coefficients are named ``q<100 tau>:<variable>`` (``q25:x``; the
+        constant is ``q25:Intercept``, ``q25:_cons`` before 1.48), with the
+        bootstrap covariance across quantiles in ``vcov()``.
 
     Examples
     --------
@@ -520,6 +670,39 @@ def sqreg(
 # ======================================================================
 # Internal
 # ======================================================================
+
+
+def _solution_is_unique(
+    Y: np.ndarray, X: np.ndarray, beta: np.ndarray, tau: float
+) -> Optional[bool]:
+    """Whether the quantile-regression solution ``beta`` is the only one.
+
+    A solution interpolates ``k`` observations ``h``. Moving along the edge
+    that lets observation ``j`` of ``h`` leave changes the check loss at
+    the rate ``1 - tau - xi_j`` in one direction and ``tau + xi_j`` in the
+    other, with ``xi = X_h^{-T} sum_{i not in h} (tau - 1[r_i < 0]) x_i``.
+    Both are positive for every ``j`` at a unique minimum; one that is zero
+    is an edge of minimisers ("alternate solutions exist" in Stata).
+
+    Returns ``None`` when the solution is not a clean vertex (more or fewer
+    than ``k`` zero residuals), where this test does not decide.
+    """
+    n, k = X.shape
+    resid = Y - X @ beta
+    scale = max(float(np.max(np.abs(Y))), 1e-300)
+    zero = np.abs(resid) <= 1e-9 * scale
+    if int(zero.sum()) != k:
+        return None
+    Xh = X[zero]
+    if np.linalg.matrix_rank(Xh) < k:
+        return None
+    psi = tau - (resid[~zero] < 0)
+    xi = np.linalg.solve(Xh.T, X[~zero].T @ psi)
+    slack = np.minimum(1.0 - tau - xi, tau + xi)
+    tol = 1e-8 * max(1.0, float(np.max(np.abs(xi))))
+    if np.any(slack < -1e-6):  # not a minimum to working precision
+        return None
+    return bool(np.all(slack > tol))
 
 
 def _qreg_fit(Y: np.ndarray, X: np.ndarray, tau: float) -> np.ndarray:
@@ -754,7 +937,16 @@ def _qreg_irls(
     return _as_float_array(beta)
 
 
-_QREG_KINDS = ("iid", "robust", "nid", "powell", "kernel", "ker", "cluster")
+_QREG_KINDS = (
+    "iid",
+    "robust",
+    "nid",
+    "powell",
+    "kernel",
+    "ker",
+    "cluster",
+    "statsmodels",
+)
 
 
 def _parse_qreg_vce(
@@ -896,6 +1088,48 @@ def _quantreg_ker_vcov(
     f = stats.norm.pdf(resid / c) / c
     H = np.linalg.inv((X * f[:, None]).T @ X)
     V = tau * (1 - tau) * H @ (X.T @ X) @ H
+    return (V + V.T) / 2, c
+
+
+def _statsmodels_vcov(
+    Y: np.ndarray, X: np.ndarray, resid: np.ndarray, tau: float
+) -> Tuple[np.ndarray, float]:
+    """The default covariance of statsmodels ``QuantReg.fit``.
+
+    ``vcov='robust'``, ``kernel='epa'``, ``bandwidth='hsheather'``: the
+    Epanechnikov estimate ``f`` of the residual density at zero with
+    bandwidth ``c = min(sd(y), IQR(u) / 1.34) [Phi^-1(tau + h) -
+    Phi^-1(tau - h)]`` (population sd of the outcome, linear-interpolation
+    quartiles of the residuals, Hall-Sheather ``h`` at the 95% level), and
+    ``V = (X'X)^{-1} X'DX (X'X)^{-1}`` with ``D_i = (tau / f)^2`` when
+    ``u_i > 0``, else ``((1 - tau) / f)^2``. Returns ``(V, c)``.
+    """
+    n = X.shape[0]
+    h = _hall_sheather(n, tau, 0.05)
+    if tau - h <= 0 or tau + h >= 1:
+        raise MethodIncompatibility(
+            f"qreg: the bandwidth h={h:.4g} puts tau +/- h outside (0, 1); "
+            "statsmodels' kernel density is not defined at this quantile "
+            "and n (it returns NaN).",
+            recovery_hint="Use vce='nid' (halves h) or a bootstrap.",
+            diagnostics={"tau": tau, "bandwidth": h, "n": n},
+        )
+    u = np.asarray(resid, dtype=float)
+    q75, q25 = np.percentile(u, [75, 25])
+    c = min(float(np.std(Y)), float(q75 - q25) / 1.34) * float(
+        stats.norm.ppf(tau + h) - stats.norm.ppf(tau - h)
+    )
+    z = u / c
+    f = float(np.sum(np.where(np.abs(z) <= 1, 0.75 * (1 - z**2), 0.0))) / (n * c)
+    if not (c > 0 and f > 0):
+        raise MethodIncompatibility(
+            f"qreg: the residual density at zero is not estimable "
+            f"(bandwidth {c:.4g}, density {f:.4g}).",
+            diagnostics={"bandwidth": c, "density": f},
+        )
+    d = np.where(u > 0, (tau / f) ** 2, ((1 - tau) / f) ** 2)
+    xtxi = np.linalg.pinv(X.T @ X)
+    V = xtxi @ ((X * d[:, None]).T @ X) @ xtxi
     return (V + V.T) / 2, c
 
 
@@ -1057,7 +1291,7 @@ def _sqreg_bootstrap(
 
     cols = [y] + list(x) + ([cluster] if cluster else [])
     df = data[cols].dropna().reset_index(drop=True)
-    names = ["_cons"] + list(x)
+    names = [INTERCEPT] + list(x)
 
     def stat(d: pd.DataFrame) -> pd.Series:
         Y = d[y].to_numpy(dtype=float)
@@ -1078,4 +1312,9 @@ def _sqreg_bootstrap(
             + (f", cluster({cluster})" if cluster else ""),
         }
     )
-    return res
+    # each quantile's constant was q<tau>:_cons before 1.48
+    retired = {
+        f"{_quantile_label(q)}:_cons": f"{_quantile_label(q)}:{INTERCEPT}"
+        for q in quantiles
+    }
+    return attach_term_aliases(res, retired, "sp.sqreg")

@@ -17,7 +17,9 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, Optional
 
 import numpy as np
-from scipy.stats import norm
+from scipy.stats import f as f_dist
+from scipy.stats import ncf, norm
+from scipy.stats import t as student_t
 
 from .._result_serialize import ResultProtocolMixin
 from ..exceptions import ConvergenceFailure, MethodIncompatibility
@@ -366,6 +368,7 @@ def power_did(
     alpha: float = 0.05,
     sigma: float = 1.0,
     prop_treat: float = 0.5,
+    test: str = "z",
 ) -> PowerResult:
     r"""Power for Difference-in-Differences.
 
@@ -406,6 +409,16 @@ def power_did(
         Standard deviation of the error in one unit-period.
     prop_treat : float, default 0.5
         Share of units that are treated.
+    test : {'z', 't'}, default 'z'
+        ``'z'``: the two-sided normal test, both rejection regions
+        counted. ``'t'``: the convention of the authors' Stata command
+        ``pc_dd_analytic`` (SSC ``pcpanel``) with ``ar1()``: Student-t
+        quantiles with ``n`` degrees of freedom and one rejection region,
+        ``power = T_n(|effect| / se - t_{1 - alpha/2, n})``, so that the
+        minimum detectable effect is
+        ``(t_{1 - alpha/2, n} + t_{power, n}) se``. The standard error is
+        the same under both; the ``'t'`` power is lower in small samples
+        and is ``alpha / 2``, not ``alpha``, at a zero effect.
 
     Returns
     -------
@@ -413,6 +426,13 @@ def power_did(
 
     Notes
     -----
+    ``pc_dd_analytic`` differs from ``test='t'`` in two cases, both read
+    off its output. With ``ar1(0)`` or no ``ar1()`` it switches to
+    ``n T - n - T`` degrees of freedom (independent errors). With a
+    negative ``ar1()`` it uses ``-|rho|^k`` as the lag-``k``
+    autocorrelation where an AR(1) process has ``rho^k``, positive at
+    even lags; this function uses ``rho^k``.
+
     Until the 2026-10 fix the variance was
     ``sigma^2 (1 + (T - 1) rho) T / (n T_pre T_post)``: a cluster design
     effect, which does not apply to a within-unit change, and without the
@@ -447,13 +467,23 @@ def power_did(
         raise MethodIncompatibility(f"prop_treat must be in (0, 1), got {prop_treat}.")
     if not -1.0 < rho < 1.0:
         raise MethodIncompatibility(f"rho must be in (-1, 1), got {rho}.")
+    if test not in ("z", "t"):
+        raise MethodIncompatibility(
+            f"power_did: test must be 'z' or 't', got {test!r}.",
+            recovery_hint="Use test='z' (normal, two-sided) or 't' (Student-t "
+            "with n degrees of freedom, as pc_dd_analytic).",
+        )
 
     # Variance of (post mean - pre mean) for one unit under AR(1) errors.
     c = np.concatenate([np.full(T_pre, -1.0 / T_pre), np.full(T_post, 1.0 / T_post)])
     lags = np.abs(np.subtract.outer(np.arange(T), np.arange(T)))
     change_var = float(c @ (float(rho) ** lags) @ c)
     se = sigma * np.sqrt(change_var / (prop_treat * (1.0 - prop_treat) * n_arr))
-    pwr = _two_sided_power(np.abs(es_arr) / se, z_alpha)
+    if test == "t":
+        t_alpha = student_t.ppf(1 - alpha / 2, n_arr)
+        pwr = np.asarray(student_t.cdf(np.abs(es_arr) / se - t_alpha, n_arr))
+    else:
+        pwr = _two_sided_power(np.abs(es_arr) / se, z_alpha)
 
     return PowerResult(
         power_val=float(pwr) if pwr.ndim == 0 else pwr,
@@ -469,6 +499,7 @@ def power_did(
             rho=rho,
             sigma=sigma,
             prop_treat=prop_treat,
+            test=test,
         ),
     )
 
@@ -647,7 +678,7 @@ def power_iv(
     >>> import statspai as sp
     >>> res = sp.power_iv(n=1000, effect_size=0.2, first_stage_f=20)
     >>> round(float(res.power), 4)
-    0.1413
+    0.1435
     """
     n_arr = _to_array(n)
     es_arr = _to_array(effect_size)
@@ -724,6 +755,15 @@ def power_cluster_rct(
     >>> round(float(res.power), 4)
     0.913
     """
+    if cluster_size is None or n_clusters is None:
+        raise MethodIncompatibility(
+            "power_cluster_rct computes power at a given number and size of "
+            "clusters; it does not solve for either.",
+            recovery_hint="Use sp.power('cluster_rct', n=<clusters>, "
+            "cluster_size=None, effect_size=..., icc=..., power=0.8) to solve "
+            "for the cluster size, or n=None with cluster_size= for the number "
+            "of clusters.",
+        )
     nc_arr = _to_array(n_clusters)
     es_arr = _to_array(effect_size)
     z_alpha = norm.ppf(1 - alpha / 2)
@@ -760,6 +800,7 @@ def power_ols(
     r2_other: float = 0.0,
     alpha: float = 0.05,
     sigma: float = 1.0,
+    test: str = "f",
 ) -> PowerResult:
     """Power for OLS regression (single coefficient of interest).
 
@@ -779,10 +820,29 @@ def power_ols(
         Significance level.
     sigma : float
         Outcome standard deviation.
+    test : {'f', 'z'}, default 'f'
+        ``'f'``: the exact power of the F (equivalently two-sided t) test
+        of the coefficient, a noncentral ``F(1, n - k - 1, lambda)`` with
+        ``k = n_covariates + 1`` regressors and ``lambda = n f2``,
+        ``f2 = effect_size^2 / (sigma^2 (1 - r2_other))`` -- Stata
+        ``power rsquared`` with ``ntested(1)``, R ``WebPower::
+        wp.regression``. ``'z'``: the normal approximation with
+        standard error ``sigma sqrt(1 - r2_other) / sqrt(n - k)``, the
+        only formula before 1.48.
 
     Returns
     -------
     PowerResult
+
+    Notes
+    -----
+    The variable of interest is taken to have unit variance and to be
+    uncorrelated with the other covariates; ``sigma`` is the standard
+    deviation of the outcome net of the variable of interest, of which the
+    covariates explain the share ``r2_other``. ``f2`` is then Cohen's
+    effect size ``(R2_F - R2_R) / (1 - R2_F)`` of Stata ``power rsquared``
+    with ``R2_R = r2_other sigma^2 / (effect_size^2 + sigma^2)`` and
+    ``R2_F = (effect_size^2 + r2_other sigma^2) / (effect_size^2 + sigma^2)``.
 
     Examples
     --------
@@ -791,17 +851,42 @@ def power_ols(
     >>> round(float(res.power), 4)
     0.9939
     """
+    if test not in ("f", "z"):
+        raise MethodIncompatibility(
+            f"power_ols: test must be 'f' or 'z', got {test!r}.",
+            recovery_hint="Use test='f' (exact) or 'z' (normal approximation).",
+        )
     n_arr = _to_array(n)
     es_arr = _to_array(effect_size)
-    z_alpha = norm.ppf(1 - alpha / 2)
 
-    # Residual variance after partialling out other covariates
-    residual_factor = np.sqrt(1 - r2_other)
-    # Degrees-of-freedom adjustment
-    df_adj = np.maximum(n_arr - n_covariates - 1, 1)
-    se = sigma * residual_factor / np.sqrt(df_adj)
-
-    pwr = _two_sided_power(np.abs(es_arr) / se, z_alpha)
+    if test == "f":
+        df2 = n_arr - n_covariates - 2
+        if np.any(df2 < 1):
+            raise MethodIncompatibility(
+                f"power_ols: n must exceed n_covariates + 2 = {n_covariates + 2} "
+                "for the F test to have residual degrees of freedom.",
+                recovery_hint="Pass a larger n, or fewer covariates.",
+                diagnostics={"n_min": int(n_covariates + 3)},
+            )
+        lam = n_arr * es_arr**2 / (sigma**2 * (1 - r2_other))
+        crit = f_dist.ppf(1 - alpha, 1, df2)
+        # scipy's ncf.sf returns sf - 1 at nc = 0; the central F is exact there
+        pwr = np.asarray(
+            np.where(
+                lam > 0,
+                ncf.sf(crit, 1, df2, np.where(lam > 0, lam, 1.0)),
+                f_dist.sf(crit, 1, df2),
+            ),
+            dtype=float,
+        )
+    else:
+        z_alpha = norm.ppf(1 - alpha / 2)
+        # Residual variance after partialling out other covariates
+        residual_factor = np.sqrt(1 - r2_other)
+        # Degrees-of-freedom adjustment
+        df_adj = np.maximum(n_arr - n_covariates - 1, 1)
+        se = sigma * residual_factor / np.sqrt(df_adj)
+        pwr = _two_sided_power(np.abs(es_arr) / se, z_alpha)
 
     return PowerResult(
         power_val=float(pwr) if pwr.ndim == 0 else pwr,
@@ -815,6 +900,7 @@ def power_ols(
             n_covariates=n_covariates,
             r2_other=r2_other,
             sigma=sigma,
+            test=test,
         ),
     )
 
@@ -861,7 +947,17 @@ def power(
     ----------
     design : str
         One of ``'rct'``, ``'did'``, ``'rd'``, ``'iv'``,
-        ``'cluster_rct'``, ``'ols'``; ``'ttest'`` / ``'twomeans'`` /
+        ``'cluster_rct'``, ``'ols'``; ``'onecorrelation'`` (alias
+        ``'correlation'``, Fisher's z test of one correlation, Stata
+        ``power onecorrelation``: ``effect_size`` is the correlation under
+        the alternative, ``r0=`` the null value; see
+        :func:`statspai.power.correlation.power_onecorrelation`);
+        ``'logistic'`` (alias ``'logit'``, Wald test of one slope in a
+        logistic regression, R ``WebPower::wp.logistic``: ``effect_size`` is
+        the log odds ratio, or give ``p1=`` / ``odds_ratio=``; ``p0=``,
+        ``family=`` and ``parameter=`` describe the baseline and the
+        predictor; see :func:`power_logistic`);
+        ``'ttest'`` / ``'twomeans'`` /
         ``'onemean'`` / ``'pairedmeans'`` (exact noncentral-t power via
         :func:`power_ttest`, with ``effect_size`` the difference in outcome
         units and ``sigma=`` / ``sd=`` its standard deviation); or
@@ -872,7 +968,13 @@ def power(
     n : int, array-like, range, or None
         Sample size.  For cluster_rct this is *n_clusters*.
         Pass *None* to solve for the minimum n that achieves
-        *power_target*.
+        *power_target*. For ``'rct'`` (equal allocation) and
+        ``'cluster_rct'`` the solution also reports the per-arm size
+        rounded up, as Stata ``power twomeans`` does, in
+        ``params['n_per_arm']`` / ``params['n_clusters_per_arm']``, with the
+        fractional total in ``params['n_exact']``. For ``'cluster_rct'``
+        pass ``cluster_size=None`` with ``n`` (total clusters) to solve
+        for the cluster size instead (``params['cluster_size_exact']``).
     effect_size : float, array-like, or None
         Effect size, standardised unless ``sigma=`` is passed with it (then
         in the units of the outcome); ``delta=`` is accepted as an alias.
@@ -902,7 +1004,7 @@ def power(
     >>> result = sp.power("did", n=range(100, 2000, 100), effect_size=0.1,
     ...                   n_periods=10, n_treated_periods=5)
     >>> result
-    PowerResult(design='did', power=[0.0840..0.7170], len=19)
+    PowerResult(design='did', power=[0.0895..0.7170], len=19)
     >>> ax = result.plot()
     """
     # Accept 'power' kwarg as alias for power_target (convenience API), and
@@ -945,8 +1047,46 @@ def power(
         return power_ttest(
             n=n, delta=effect_size, power=power_target, type=ttype, **kwargs
         )
+    if design in ("onecorrelation", "correlation"):
+        from .correlation import power_onecorrelation
+
+        return power_onecorrelation(
+            n=n, effect_size=effect_size, power=power_target, **kwargs
+        )
+    if design in ("logistic", "logit"):
+        from .logistic import power_logistic
+
+        return power_logistic(
+            n=n, effect_size=effect_size, power=power_target, **kwargs
+        )
+    if design == "cluster_rct" and "cluster_size" in kwargs:
+        if kwargs["cluster_size"] is None:
+            from ._solvers import solve_cluster_size
+
+            if n is None or effect_size is None or power_target is None:
+                raise MethodIncompatibility(
+                    "cluster_size=None solves for the cluster size: pass the "
+                    "number of clusters as n=, effect_size= and power=.",
+                    recovery_hint="Give n (total clusters), effect_size, icc "
+                    "and power=0.8.",
+                )
+            kw = {k: v for k, v in kwargs.items() if k != "cluster_size"}
+            solved: PowerResult = solve_cluster_size(
+                power_cluster_rct, n, effect_size, power_target, kw
+            )
+            return solved
     if design not in _DESIGN_FUNCTIONS:
-        supported = ", ".join(sorted(_DESIGN_FUNCTIONS))
+        supported = ", ".join(
+            sorted(
+                {
+                    *_DESIGN_FUNCTIONS,
+                    *_TTEST_DESIGNS,
+                    "logistic",
+                    "onecorrelation",
+                    "simulation",
+                }
+            )
+        )
         raise ValueError(f"Unknown design {design!r}. Supported designs: {supported}")
 
     func = _DESIGN_FUNCTIONS[design]
@@ -1049,7 +1189,7 @@ def _solve_for_n(
 ) -> PowerResult:
     """Binary search for the minimum n achieving *power_target*."""
 
-    def _power_at_n(n_val: int) -> float:
+    def _power_at_n(n_val: float) -> float:
         if design == "cluster_rct":
             res = func(
                 n_clusters=n_val,
@@ -1064,10 +1204,14 @@ def _solve_for_n(
     # Until 2026-10 the search started at lo = 10 without checking it, so
     # any design that needs fewer than 11 units (a cluster RCT needing three
     # clusters) came back as 11.
-    if _power_at_n(10) >= power_target:
-        lo, hi = 1, 10
+    # The smallest n the design is defined at: the exact F test of 'ols'
+    # needs n > n_covariates + 2.
+    n_floor = int(extra_kwargs.get("n_covariates", 0)) + 3 if design == "ols" else 1
+    first = max(10, n_floor)
+    if _power_at_n(first) >= power_target:
+        lo, hi = n_floor - 1, first
     else:
-        lo, hi = 10, 100
+        lo, hi = first, max(100, 2 * first)
     while _power_at_n(hi) < power_target:
         hi *= 2
         if hi > 1e9:
@@ -1106,6 +1250,12 @@ def _solve_for_n(
         )
     else:
         result = func(n=n_required, effect_size=effect_size, **extra_kwargs)
+    if design == "cluster_rct" or (
+        design == "rct" and float(extra_kwargs.get("ratio", 1.0)) == 1.0
+    ):
+        from ._solvers import add_per_arm
+
+        add_per_arm(result, _power_at_n, lo, n_required, power_target, design)
     return result
 
 
@@ -1154,17 +1304,20 @@ def _solve_for_mde(
                 },
             )
 
-    # Binary search with precision 1e-6
-    for _ in range(80):
+    # Bisect until the bracket is one float wide. Until 2026-12 the search
+    # stopped at 1e-6 sigma and the result was rounded to six decimals of
+    # sigma, which left the detectable effect up to 5e-7 sigma from the
+    # root (Stata ``power twomeans`` r(delta) agrees to 1e-12 now).
+    for _ in range(200):
         mid = (lo + hi) / 2
+        if not lo < mid < hi:
+            break
         if _power_at_es(mid) >= power_target:
             hi = mid
         else:
             lo = mid
-        if hi - lo < 1e-6 * scale:
-            break
 
-    mde_val = round(hi / scale, 6) * scale
+    mde_val = hi
     if design == "cluster_rct":
         result = func(n_clusters=n, effect_size=mde_val, **extra_kwargs)
     else:

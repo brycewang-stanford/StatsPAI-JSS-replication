@@ -53,7 +53,8 @@ class KalmanResult(ResultProtocolMixin):
     x0, P0 : ndarray
         Moments of the initial state that were used.
     init : str
-        ``'user'``, ``'stationary'``, ``'diffuse'`` or ``'exact'``.
+        ``'user'``, ``'stationary'``, ``'diffuse'``, ``'exact'`` or
+        ``'steady_state'``.
     predicted_cov_inf, filtered_cov_inf : ndarray or None
         Under the exact diffuse initial state, the part of the covariance
         that is multiplied by infinity, ``(T, m, m)``; zero once the data
@@ -344,7 +345,8 @@ class StateSpaceResult(ResultProtocolMixin):
     params : pd.Series
         Estimates of the parameter vector passed to ``build``.
     se : pd.Series
-        Standard errors.
+        Standard errors; ``std_errors`` is the same series under the name
+        the other estimators use.
     table : pd.DataFrame
         ``estimate``, ``se``, ``z``, ``pvalue``, ``lower``, ``upper``.
     cov : pd.DataFrame
@@ -407,6 +409,16 @@ class StateSpaceResult(ResultProtocolMixin):
     @property
     def coef(self) -> pd.Series:
         return self.params
+
+    @property
+    def std_errors(self) -> pd.Series:
+        """Alias of :attr:`se`, the name the other estimators use."""
+        return self.se
+
+    @property
+    def pvalues(self) -> pd.Series:
+        """Two-sided normal p-values of ``params`` (``table['pvalue']``)."""
+        return self.table["pvalue"]
 
     def forecast(self, steps: int = 1, **future: Any) -> Dict[str, Any]:
         """Forecast at the estimates; see :meth:`KalmanResult.forecast`.

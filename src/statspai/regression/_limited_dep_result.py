@@ -28,7 +28,8 @@ import numpy as np
 import pandas as pd
 
 from ..core._fitted_series import StoredFitMixin
-from ..core.results import CausalResult
+from ..core._term_names import aliased
+from ..core.results import CausalResult, lookup_log_likelihood
 
 
 class LimitedDepResult(StoredFitMixin, CausalResult):
@@ -51,6 +52,12 @@ class LimitedDepResult(StoredFitMixin, CausalResult):
     # Unweighted per-observation log-likelihood, when the fit has one.
     _llobs: Optional[Any] = None
 
+    @property
+    def log_likelihood(self) -> float:
+        """Maximised log-likelihood (Stata ``e(ll)``), as on
+        :class:`~statspai.core.results.EconometricResults`."""
+        return lookup_log_likelihood(self)
+
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
@@ -70,7 +77,13 @@ class LimitedDepResult(StoredFitMixin, CausalResult):
         s = pd.to_numeric(d[column], errors="coerce").astype(float)
         s.index = list(d.index)
         s.index.name = None
-        return s
+        # a retired label (``params["const"]``) keeps answering for a while
+        return aliased(
+            s,
+            getattr(self, "_term_aliases", None),
+            getattr(self, "_term_owner", None),
+            getattr(self, "_term_renamed_in", None),
+        )
 
     # ------------------------------------------------------------------
     # Full-vector accessors (override the single-estimand base properties)

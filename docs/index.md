@@ -1,12 +1,13 @@
 ---
-title: Python econometrics and causal inference for researchers and AI agents
-description: Open-source, agent-native Python toolkit for econometrics and causal inference - DiD, IV, RD, synthetic control, fixed effects, DML - validation-tiered against Stata and R.
+title: Agent-native Python econometrics and causal inference you can check
+description: Open-source, agent-native Python toolkit for econometrics and causal inference - DiD, IV, RD, synthetic control, fixed effects, DML. An AI agent runs the analysis, a study protocol records every estimate, and each function is validation-tiered against Stata and R.
 ---
 
 # StatsPAI
 
-**StatsPAI is an open-source Python toolkit for econometrics and causal
-inference, built so that researchers and AI agents use the same API.** One
+**StatsPAI is an open-source, agent-native Python toolkit for econometrics
+and causal inference: an AI agent can run the analysis, and you can check
+what it did.** Researchers and agents use the same API. One
 `import statspai as sp` covers regression with robust and clustered standard
 errors, high-dimensional fixed effects, instrumental variables, staggered
 difference-in-differences, regression discontinuity, synthetic control,
@@ -20,6 +21,10 @@ against a known truth, or not yet.
 ```bash
 pip install statspai
 ```
+
+Or let your coding agent do it: paste
+[this request](getting-started.md#1-install) into Claude Code, Codex,
+WorkBuddy or Cursor and it installs StatsPAI and connects the MCP server.
 
 ```python
 import statspai as sp
@@ -36,17 +41,34 @@ sp.parity_status("ivreg")                 # matches R AER::ivreg within 1e-6
 | I want to… | Start here |
 | --- | --- |
 | run a staggered difference-in-differences and event study | [Difference-in-differences](tasks/difference-in-differences.md) |
+| compare Python packages for staggered DiD | [Staggered DiD: which package?](tasks/staggered-did-python-packages.md) |
 | absorb fixed effects with clustered SEs (`reghdfe`, `fixest`) | [Fixed effects](tasks/fixed-effects.md) |
 | run 2SLS and check instrument strength | [IV / 2SLS](tasks/iv-2sls.md) |
 | estimate a regression discontinuity | [Regression discontinuity](tasks/regression-discontinuity.md) |
+| run synthetic control or synthetic DiD | [Synthetic control](tasks/synthetic-control.md) |
+| run double machine learning | [Double machine learning](tasks/double-machine-learning.md) |
 | export regression tables (`esttab`, `outreg2`) | [Regression tables](tasks/regression-tables.md) |
 | move from Stata | [From Stata to Python](tasks/stata-to-python.md) · [from R](guides/migration-from-r.md) |
 | let an AI agent run the analysis | [AI agents and MCP](tasks/ai-agents-mcp.md) |
+| fix the analysis in advance and let others check it | [Study protocols](guides/study_protocol.md) |
 | compare Python libraries | [Choosing a library](tasks/python-econometrics-libraries.md) |
+
+中文读者可以从[中文任务页](zh/tasks/index.md)开始，代码与英文页相同。
+
+## Let an agent run it, and check what it did
+
+A [study protocol](guides/study_protocol.md) is one editable file that names
+the primary analysis, its variations, the checks with their thresholds and
+the points where a person has to agree. `sp.run_protocol` follows it and
+records every estimate. `statspai protocol verify` lets anyone check the
+record and run the study again. It shows which estimates were declared in
+advance and which were not. It cannot show what was run outside the record,
+or whether an identifying assumption is true. Protocols need
+StatsPAI 1.56.0 or later.
 
 ## When to use something else
 
-At a glance: 1,692 registered functions across 92 submodules (live count:
+At a glance: 2,278 registered functions across 99 submodules (live count:
 `python scripts/registry_stats.py`). StatsPAI is broad, and its evidence is
 uneven across that breadth: 576
 functions have been compared with R or Stata, 452 checked against known
@@ -186,13 +208,32 @@ sp.function_schema('dml')                # JSON schema: args, types, returns
 
 ## Installation
 
-```bash
-pip install statspai                       # core
-pip install 'statspai[plotting]'           # seaborn + plotly (matplotlib is core)
-pip install 'statspai[fixest]'             # pyfixest HDFE
-pip install 'statspai[deepiv]'             # PyTorch (Deep IV, TARNet)
-pip install 'statspai[text]'               # sentence-transformers for sbert
-```
+=== "Ask your coding agent"
+
+    In Claude Code, Codex, WorkBuddy, Cursor, Gemini CLI or any agent that can
+    run commands on your computer, paste:
+
+    ```
+    --8<-- "docs/assets/agent-install-request.txt"
+    ```
+
+    The agent installs StatsPAI into the project's environment, connects the
+    MCP server and the analysis skill where its client supports them, and
+    reports the version it installed. Web chats (ChatGPT, claude.ai, Doubao
+    on the web) cannot run programs on your computer: use a desktop or
+    command-line agent, or install it yourself. The same request is at
+    [agent-install-request.txt](assets/agent-install-request.txt) for agents
+    that fetch it.
+
+=== "Install it yourself"
+
+    ```bash
+    pip install statspai                       # core
+    pip install 'statspai[plotting]'           # seaborn + plotly (matplotlib is core)
+    pip install 'statspai[fixest]'             # pyfixest HDFE
+    pip install 'statspai[deepiv]'             # PyTorch (Deep IV, TARNet)
+    pip install 'statspai[text]'               # sentence-transformers for sbert
+    ```
 
 ## Citation
 

@@ -295,7 +295,13 @@ def trimming(
     Returns
     -------
     DataFrame
-        Trimmed data (rows with PS in the overlap region).
+        Trimmed data (rows with PS in the overlap region). Its ``attrs``
+        record the rule: ``alpha`` (rows with ``alpha <= ps <= 1 - alpha``
+        are kept; 0 when the Crump rule trims nothing), ``gamma`` (the
+        cutoff on ``1 / (ps (1 - ps))``, equal to
+        ``1 / (alpha (1 - alpha))`` and ``inf`` when ``alpha`` is 0),
+        ``method``, ``n_kept`` and ``n_dropped`` (rows dropped, including
+        rows without a finite score).
 
     Examples
     --------
@@ -318,6 +324,9 @@ def trimming(
     ...                       covariates=['x1', 'x2'])
     >>> (len(df), len(trimmed))
     (300, 192)
+    >>> a = trimmed.attrs["alpha"]
+    >>> bool(abs(trimmed.attrs["gamma"] * a * (1 - a) - 1) < 1e-12)
+    True
 
     Fixed [0.1, 0.9] trimming keeps a narrower sample:
 
@@ -340,7 +349,13 @@ def trimming(
         raise ValueError(f"method must be 'crump' or 'sturmer', got '{method}'")
 
     mask = (ps_vals >= alpha) & (ps_vals <= 1 - alpha) & np.isfinite(ps_vals)
-    return data.loc[mask].copy()
+    out = data.loc[mask].copy()
+    out.attrs["alpha"] = float(alpha)
+    out.attrs["gamma"] = float(1.0 / (alpha * (1.0 - alpha))) if alpha > 0 else np.inf
+    out.attrs["method"] = method
+    out.attrs["n_kept"] = int(mask.sum())
+    out.attrs["n_dropped"] = int(len(mask) - mask.sum())
+    return out
 
 
 # ======================================================================
@@ -493,6 +508,35 @@ def _ks_stat(
     return float(np.max(np.abs(ecdf_t - ecdf_c)))
 
 
+def _weighted_auc(
+    s_t: np.ndarray,
+    s_c: np.ndarray,
+    w_t: np.ndarray,
+    w_c: np.ndarray,
+) -> float:
+    """Weighted area under the ROC curve of the score ``s`` for treatment.
+
+    The weighted Mann-Whitney statistic: over all (treated, control) pairs,
+    the weight share ``w_i w_j`` of pairs in which the treated unit has the
+    higher score, ties counting one half. This is the exact trapezoidal
+    area under the weighted ROC curve; 0.5 means the weighted score
+    distributions coincide. Sorting makes it ``O(n log n)``.
+    """
+    order = np.argsort(s_c, kind="mergesort")
+    sc, wc = s_c[order], w_c[order]
+    cum = np.concatenate([[0.0], np.cumsum(wc)])
+    below = cum[np.searchsorted(sc, s_t, side="left")]
+    upto = cum[np.searchsorted(sc, s_t, side="right")]
+    tot_t, tot_c = float(w_t.sum()), float(cum[-1])
+    if tot_t <= 0 or tot_c <= 0:
+        raise MethodIncompatibility(
+            "balance_diagnostics: the weights of one treatment group sum to "
+            "zero, so the weighted AUC of the propensity score is undefined.",
+            recovery_hint="Give every group some positive weight.",
+        )
+    return float(w_t @ (below + 0.5 * (upto - below)) / (tot_t * tot_c))
+
+
 # ======================================================================
 # PSBalanceResult
 # ======================================================================
@@ -505,7 +549,8 @@ class PSBalanceResult(ResultProtocolMixin):
     ----------
     table : DataFrame
         Balance statistics per covariate: mean_treat, mean_control,
-        smd_raw, smd_weighted, variance_ratio, ks_stat.
+        smd_raw, smd_weighted, variance_ratio and ks_stat (both weighted),
+        variance_ratio_raw (unweighted).
     ps : Series
         Estimated propensity scores.
 
@@ -624,6 +669,11 @@ class BalanceDiagnosticsResult(ResultProtocolMixin):
         )
         if "effective_sample_size" in s:
             lines.append(f"Effective sample size: {s['effective_sample_size']:.2f}")
+        if "ps_auc_weighted" in s:
+            lines.append(
+                "Propensity-score AUC raw -> weighted: "
+                f"{s['ps_auc_raw']:.4f} -> {s['ps_auc_weighted']:.4f}"
+            )
         return "\n".join(lines)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -685,6 +735,13 @@ def ps_balance(
     -------
     PSBalanceResult
         Object with ``.table``, ``.ps``, ``.summary()``, ``.love_plot()``.
+
+    See Also
+    --------
+    tebalance : The weighted statistics in the convention of Stata
+        ``tebalance summarize``, the overidentification test of balance, and
+        treatments with more than two levels.
+    matched_set_balance : Standardized differences averaged over matched sets.
 
     Examples
     --------
@@ -759,6 +816,7 @@ def ps_balance(
         mean_c = np.mean(x_c)
         smd_raw = _smd(x_t, x_c)
         smd_weighted = _smd(x_t, x_c, w_t, w_c, sd_denom=sd_denom)
+        vr_raw = _variance_ratio(x_t, x_c)
         vr = _variance_ratio(x_t, x_c, w_t, w_c)
         ks = _ks_stat(x_t, x_c, w_t, w_c)
 
@@ -771,6 +829,7 @@ def ps_balance(
                 "smd_weighted": smd_weighted,
                 "variance_ratio": vr,
                 "ks_stat": ks,
+                "variance_ratio_raw": vr_raw,
             }
         )
 
@@ -835,10 +894,20 @@ def balance_diagnostics(
         (overall and in each group), the energy distance between the two
         groups before and after weighting (a joint measure that also
         reacts to interactions and higher moments; see
-        :func:`sp.energy_distance`), and propensity-score overlap.
+        :func:`sp.energy_distance`), propensity-score overlap, and the
+        area under the ROC curve of the propensity score before and after
+        weighting (``ps_auc_raw``, ``ps_auc_weighted``).
 
     Notes
     -----
+    ``ps_auc_weighted`` is the weighted AUC of R ``halfmoon``'s
+    ``check_model_auc(.weights=)``: the weight share of (treated, control)
+    pairs in which the treated unit has the higher score, ties counting
+    one half. After weighting that balances the score it is near 0.5; the
+    raw AUC measures how well the score separates the groups. The weighted
+    Kolmogorov-Smirnov distance of each covariate is the
+    ``ks_stat_weighted`` column (``sp.bal_tab`` reports it as ``ks_adj``).
+
     Weighted variances use ``sum(w (x - m)^2) / (sum(w) - sum(w^2) /
     sum(w))``, which does not depend on the scale of the weights and
     reduces to the ``n - 1`` variance for equal weights, so
@@ -967,6 +1036,10 @@ def balance_diagnostics(
         "common_support_low": common_low,
         "common_support_high": common_high,
         "common_support_width": max(0.0, common_high - common_low),
+        "ps_auc_raw": _weighted_auc(ps_t, ps_c, np.ones(len(ps_t)), np.ones(len(ps_c))),
+        "ps_auc_weighted": _weighted_auc(
+            ps_t, ps_c, w_vals[treat_mask], w_vals[ctrl_mask]
+        ),
     }
     return BalanceDiagnosticsResult(
         table=table,

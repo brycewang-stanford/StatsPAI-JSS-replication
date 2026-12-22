@@ -43,7 +43,7 @@ import tempfile
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List, Literal, Optional, Tuple, cast
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, Union, cast
 
 import numpy as np
 import pandas as pd
@@ -52,7 +52,12 @@ from scipy import stats
 from .._aliases import accepts_aliases
 from .._input_validation import MissingPolicy, checks_input
 from ..core.results import CausalResult
-from ..exceptions import ConvergenceFailure, DataInsufficient, MethodIncompatibility
+from ..exceptions import (
+    AssumptionWarning,
+    ConvergenceFailure,
+    DataInsufficient,
+    MethodIncompatibility,
+)
 
 
 def _require_dataframe(value: Any, name: str) -> pd.DataFrame:
@@ -71,6 +76,31 @@ def _require_column_name(value: Any, name: str) -> str:
             diagnostics={name: repr(value)},
         )
     return value
+
+
+def _validate_custom_v(custom_v: Any, v_method: str) -> Optional[np.ndarray]:
+    """Check ``custom_v`` (Stata ``customV()``); the length is checked at fit."""
+    if custom_v is None:
+        return None
+    if v_method in ("nested", "equal"):
+        raise MethodIncompatibility(
+            f"synth(custom_v=) fixes V, so it cannot be combined with "
+            f"v_method={v_method!r}.",
+            recovery_hint="Leave v_method='auto' (or 'regression') with custom_v=.",
+            diagnostics={"v_method": v_method},
+        )
+    try:
+        v = np.asarray(custom_v, dtype=float).ravel()
+    except (TypeError, ValueError) as exc:
+        raise MethodIncompatibility(
+            "synth(custom_v=) must be a sequence of numbers."
+        ) from exc
+    if v.size == 0 or not np.all(np.isfinite(v)) or np.any(v < 0) or v.sum() <= 0:
+        raise MethodIncompatibility(
+            "synth(custom_v=) needs finite, non-negative weights, not all zero.",
+            diagnostics={"custom_v": v.tolist()},
+        )
+    return v
 
 
 def _require_string_option(value: Any, name: str) -> str:
@@ -224,6 +254,7 @@ def synth(
     y: Optional[str] = None,
     *,
     missing: MissingPolicy = "drop",
+    bias_correct: Optional[Literal["ols", "ridge"]] = None,
     **kwargs: Any,
 ) -> CausalResult:
     """Public ``sp.synth`` entry point — see ``_dispatch_synth_impl`` for
@@ -236,8 +267,8 @@ def synth(
     SCM backend having to opt in. The 20-method dispatcher itself
     lives in :func:`_dispatch_synth_impl`.
 
-    Only ``missing`` is described here; the other parameters are described
-    in the dispatcher's docstring.
+    Only ``missing`` and ``bias_correct`` are described here; the other
+    parameters are described in the dispatcher's docstring.
 
     Parameters
     ----------
@@ -250,9 +281,34 @@ def synth(
         'predictors': 'drop'}``: ``'response'`` is the outcome,
         ``'predictors'`` every other column the call uses (weights and
         cluster included), and a role left out is ``'drop'``.
+    bias_correct : {None, 'ols', 'ridge'}, default None
+        Bias correction for inexact matching on the predictors
+        [@abadie2021penalized], for ``method='classic'`` (and
+        ``'penalized'``). A regression of each period's outcome on the
+        predictors, fitted on the donors, predicts the part of the gap that
+        comes from the difference between the treated unit's predictors and
+        the synthetic control's, and that part is removed. ``'ols'`` is the
+        default of ``bcorrect()`` in Stata's ``allsynth``. ``'ridge'`` is for
+        many predictors or few donors: a ridge regression whose penalty
+        minimises the leave-one-donor-out error (``bias_penalty=`` sets it;
+        predictors are standardised and the objective is ``mean(e**2) +
+        bias_penalty * sum(b**2)``; ``allsynth`` draws random folds for each
+        period instead). ``allsynth``'s ``posonly`` is not offered: a unique
+        synthetic control has at most one donor more than predictors, so that
+        regression has no degrees of freedom left.
+
+        The estimate, gap table, placebo distribution, p-value and interval
+        are then the corrected ones; the others are in
+        ``model_info['uncorrected']``. For the placebos the regression is
+        refitted without the placebo unit; ``bias_placebo='donors'`` keeps
+        the treated unit's regression instead, as Stata does.
+
+        .. versionadded:: 1.53.0
 
     References
     ----------
+    [@abadie2021penalized]
+
     Abadie, A., Diamond, A. and Hainmueller, J. (2010). Synthetic control
     methods for comparative case studies. *Journal of the American
     Statistical Association*. [@abadie2010synthetic]
@@ -299,6 +355,8 @@ def synth(
         method=method,
         inference=inference,
     )
+    if bias_correct is not None:
+        kwargs["bias_correct"] = bias_correct
     _result = _dispatch_synth_impl(
         data=fit_data,
         outcome=outcome,
@@ -336,6 +394,7 @@ def synth(
                 "alpha": alpha,
                 "inference": inference,
                 "treatment": treatment,
+                "bias_correct": bias_correct,
                 **{
                     k: v
                     for k, v in kwargs.items()
@@ -459,6 +518,17 @@ def _dispatch_synth_impl(
         those tables (and of ``pvalue``); ``pre_periods=[...]`` and
         ``post_periods=[...]`` restrict the periods the fit and the effect
         use. These are the reports of Stata's ``synth2``.
+        ``mspe_period=[...]`` is Stata ``synth``'s ``mspeperiod()``: the
+        periods over which the outcome MSPE that chooses the predictor
+        weights ``V`` (and the regression-based ``V``) is computed, the
+        pre-treatment periods by default. A list (or tuple) names the
+        periods; ``slice(1985, 1993)`` is the inclusive range, as in
+        ``special_predictors`` (Stata ``mspeperiod(1985(1)1993)``). A
+        two-element tuple is two periods, and warns when the data hold
+        periods between them. The in-space placebos use the
+        same window, and each placebo's donor pool keeps the treated unit
+        (Abadie, Diamond and Hainmueller's loop; ``placebo_weights`` shows
+        its weight).
     alpha : float, default 0.05
         Significance level.
     inference : str, optional
@@ -631,6 +701,19 @@ def _dispatch_synth_impl(
                 alternative_functions=["sp.geolift", "sp.sdid"],
             )
 
+    if kwargs.get("bias_correct") is not None and (
+        method not in ("classic", "classic_adh", "adh", "penalized", "ridge")
+        or inference in ("conformal", "ttest")
+        or kwargs.get("backend", "native") != "native"
+    ):
+        raise MethodIncompatibility(
+            "synth: bias_correct= is available for method='classic' and "
+            "'penalized' with placebo inference and the native backend; got "
+            f"method={method!r}, inference={inference!r}.",
+            recovery_hint="Drop bias_correct=, or use method='augmented' for a "
+            "correction based on pre-treatment outcomes.",
+        )
+
     # --- t-test override (debiased K-fold synthetic control) ---
     if inference == "ttest":
         from .ttest import synth_ttest
@@ -736,7 +819,12 @@ def _dispatch_synth_impl(
         placebo_units = kwargs.pop("placebo_units", None)
         pre_periods = kwargs.pop("pre_periods", None)
         post_periods = kwargs.pop("post_periods", None)
+        mspe_period = kwargs.pop("mspe_period", None)
         loo = bool(kwargs.pop("loo", False))
+        custom_v = kwargs.pop("custom_v", None)
+        bias_correct = kwargs.pop("bias_correct", None)
+        bias_penalty = kwargs.pop("bias_penalty", None)
+        bias_placebo = kwargs.pop("bias_placebo", None)
         # Anything left over used to be dropped here, so a misspelled option
         # (``v_methd=``) silently fell back to the default.
         from ..core._vcov_spec import reject_unknown_kwargs
@@ -783,9 +871,31 @@ def _dispatch_synth_impl(
                 alpha=alpha,
                 n_jobs=n_jobs,
                 perfect_fit=perfect_fit,
+                mspe_period=mspe_period,
+                custom_v=custom_v,
             )
 
-        result = build().fit(placebo=placebo)
+        if bias_correct is None:
+            if bias_penalty is not None or bias_placebo is not None:
+                raise MethodIncompatibility(
+                    "synth: bias_penalty= and bias_placebo= need bias_correct=.",
+                    recovery_hint="Pass bias_correct='ols' or 'ridge'.",
+                )
+        else:
+            from ._bias_correct import apply_bias_correction, validate_options
+
+            bias_placebo = "refit" if bias_placebo is None else bias_placebo
+            validate_options(bias_correct, bias_penalty, bias_placebo)
+
+        def correct(fitted: CausalResult, scm: "SyntheticControl") -> CausalResult:
+            if bias_correct is not None:
+                apply_bias_correction(
+                    fitted, scm, bias_correct, bias_penalty, bias_placebo
+                )
+            return fitted
+
+        scm = build()
+        result = correct(scm.fit(placebo=placebo), scm)
         from . import _classic_report as report
 
         info = result.model_info
@@ -799,7 +909,8 @@ def _dispatch_synth_impl(
                 result.pvalue = info["placebo_pvalue"]
 
         def refit(**changes: Any) -> CausalResult:
-            return build(**changes).fit(placebo=False)
+            other = build(**changes)
+            return correct(other.fit(placebo=False), other)
 
         if placebo_time is not None:
             report.placebo_time_table(info, placebo_time, refit)
@@ -1469,6 +1580,19 @@ class SyntheticControl:
         was 122 against 1022). Placebo fits follow the same
         rule. It does not apply with ``penalization > 0`` or on the
         outcome-lags-only equal-V path.
+    custom_v : sequence of float, optional
+        User-supplied predictor weights (Stata ``synth, customV()``): one
+        non-negative number per predictor, in predictor order (covariates,
+        then special predictors, or the pre-treatment outcomes when there
+        are no other predictors), not all zero. They are normalised
+        (``model_info['custom_v']`` sums to one, as Stata reports V) and
+        applied to the predictors divided by their standard deviation
+        across units, Stata's scaling for both its regression V and
+        ``customV()``, so ``standardize_predictors`` does not apply. The
+        donor weights then solve the inner problem once, for the treated
+        fit and for every placebo. Works with ``v_method='auto'`` or
+        ``'regression'`` (the custom V replaces the regression V);
+        ``'nested'`` and ``'equal'`` are refused.
 
     Examples
     --------
@@ -1502,8 +1626,16 @@ class SyntheticControl:
         alpha: float = 0.05,
         n_jobs: Optional[int] = 1,
         perfect_fit: str = "legacy",
+        mspe_period: Optional[Union[Sequence[Any], slice]] = None,
+        custom_v: Optional[Sequence[float]] = None,
     ):
         self.data = _require_dataframe(data, "data")
+        self._mspe_period_spec = mspe_period
+        self._mspe_period = (
+            None
+            if mspe_period is None or isinstance(mspe_period, slice)
+            else list(mspe_period)
+        )
         self.outcome = _require_column_name(outcome, "outcome")
         self.unit = _require_column_name(unit, "unit")
         self.time = _require_column_name(time, "time")
@@ -1551,6 +1683,8 @@ class SyntheticControl:
                 "perfect_fit must be 'legacy' or 'exact_balance'.",
                 diagnostics={"perfect_fit": perfect_fit},
             )
+
+        self._custom_v = _validate_custom_v(custom_v, self.v_method)
 
         self._validate()
         self._prepare_matrices()
@@ -1618,6 +1752,48 @@ class SyntheticControl:
                 },
             ) from exc
 
+        # The periods whose outcome MSPE the weights minimise (Stata's
+        # ``mspeperiod()``); the pre-treatment periods unless given.
+        self.mspe_mask = self.pre_mask
+        if isinstance(self._mspe_period_spec, slice):
+            # an inclusive range, as in special_predictors
+            self._mspe_period = self._resolve_period_spec(self._mspe_period_spec)
+        elif (
+            isinstance(self._mspe_period_spec, tuple)
+            and len(self._mspe_period_spec) == 2
+        ):
+            lo, hi = self._mspe_period_spec
+            try:
+                between = [t for t in self.times.tolist() if lo < t < hi]
+            except TypeError:
+                between = []
+            if between:
+                warnings.warn(
+                    f"synth(mspe_period={self._mspe_period_spec!r}) uses the "
+                    f"two periods {lo!r} and {hi!r} only, not the "
+                    f"{len(between)} between them. For the range (Stata "
+                    f"mspeperiod({lo}({1}){hi})) pass "
+                    f"mspe_period=slice({lo!r}, {hi!r}) or a list.",
+                    UserWarning,
+                    stacklevel=4,
+                )
+        if self._mspe_period is not None:
+            known = set(self.times.tolist())
+            bad = [t for t in self._mspe_period if t not in known]
+            if bad or not self._mspe_period:
+                raise MethodIncompatibility(
+                    "synth(mspe_period=): every entry must be a period of the " "data.",
+                    diagnostics={"mspe_period": bad},
+                )
+            self.mspe_mask = np.isin(self.times, self._mspe_period)
+            if np.any(self.mspe_mask & self.post_mask):
+                warnings.warn(
+                    "synth(mspe_period=) includes periods at or after "
+                    "treatment_time: the weights are then fitted to "
+                    "outcomes the treatment may already have moved.",
+                    AssumptionWarning,
+                    stacklevel=4,
+                )
         if self.pre_mask.sum() < 2:
             raise DataInsufficient(
                 "Need at least 2 pre-treatment periods",
@@ -1784,16 +1960,23 @@ class SyntheticControl:
         """
         from ._core import (
             _inner_w_given_v,
+            custom_v_weights,
             polish_simplex_weights,
             regression_based_v,
             solve_synth_weights_adh,
             standardize_predictors,
         )
 
-        if getattr(self, "v_method", "auto") == "regression":
-            V, scale = regression_based_v(
-                X_treated, X_donors, Y_treated_pre, Y_donors_pre
-            )
+        custom_v = getattr(self, "_custom_v", None)
+        if custom_v is not None or getattr(self, "v_method", "auto") == "regression":
+            if custom_v is not None:
+                V, scale = custom_v_weights(custom_v, X_treated, X_donors)
+                v_source = "custom"
+            else:
+                V, scale = regression_based_v(
+                    X_treated, X_donors, Y_treated_pre, Y_donors_pre
+                )
+                v_source = "regression"
             X1s = X_treated / scale
             X0s = X_donors / scale[:, None]
             w = _inner_w_given_v(V, X1s, X0s, penalization=self.penalization)
@@ -1814,10 +1997,10 @@ class SyntheticControl:
                 "scale": scale,
                 "n_starts": 1,
                 "converged": True,
-                "best_start": "regression",
+                "best_start": v_source,
                 "start_diagnostics": [
                     {
-                        "start": "regression",
+                        "start": v_source,
                         "success": True,
                         "loss": loss,
                         "inner_loss": inner_loss,
@@ -1881,6 +2064,8 @@ class SyntheticControl:
         """Decide whether to run the outer V optimization."""
         if self.v_method in ("equal", "regression"):
             return False
+        if getattr(self, "_custom_v", None) is not None:
+            return False
         if self.v_method == "nested":
             return True
         # 'auto': run nested iff predictors come from covariates /
@@ -1900,8 +2085,8 @@ class SyntheticControl:
         -------
         CausalResult
         """
-        Y_pre_treated = self.Y_treated[self.pre_mask]
-        Y_pre_donors = self.Y_donors[self.pre_mask]
+        Y_pre_treated = self.Y_treated[self.mspe_mask]
+        Y_pre_donors = self.Y_donors[self.mspe_mask]
 
         if self.v_method == "regression" and not self._has_predictors:
             raise MethodIncompatibility(
@@ -2196,9 +2381,13 @@ class SyntheticControl:
             "Y_treated": self.Y_treated,
             "times": self.times,
             "v_method": (
-                "regression"
-                if self.v_method == "regression"
-                else "nested" if run_nested else "equal"
+                "custom"
+                if self._custom_v is not None
+                else (
+                    "regression"
+                    if self.v_method == "regression"
+                    else "nested" if run_nested else "equal"
+                )
             ),
             "n_starts": solver_out["n_starts"],
             # a non-finite loss is not a converged fit, whatever the
@@ -2229,6 +2418,13 @@ class SyntheticControl:
             "effective_n_donors": round(n_effective, 2),
         }
         model_info.update(getattr(self, "_dropped_donors", {}))
+        if self._custom_v is not None:
+            # Stata reports V normalised to sum to one; the predictors were
+            # divided by their standard deviations across units.
+            model_info["custom_v"] = (self._custom_v / self._custom_v.sum()).tolist()
+            model_info["predictor_scale"] = np.asarray(
+                solver_out["scale"], dtype=float
+            ).tolist()
 
         if len(placebo_atts) > 0:
             model_info["placebo_atts"] = placebo_atts
@@ -2294,6 +2490,7 @@ class SyntheticControl:
             "X_all": np.column_stack([self.X_treated[:, None], self.X_donors]),
             "pre_mask": self.pre_mask,
             "post_mask": self.post_mask,
+            "mspe_mask": self.mspe_mask,
             "has_predictors": self._has_predictors,
             "run_nested": self._should_run_nested(),
         }
@@ -2312,6 +2509,7 @@ class SyntheticControl:
                 penalization=self.penalization,
                 perfect_fit=self.perfect_fit,
                 v_method=self.v_method,
+                _custom_v=self._custom_v,
             )
             task = functools.partial(
                 _placebo_one,
@@ -2400,6 +2598,7 @@ def _placebo_one(
     post_mask: np.ndarray,
     has_predictors: bool,
     run_nested: bool,
+    mspe_mask: Optional[np.ndarray] = None,
 ) -> Dict[str, Any]:
     """Fit the in-space placebo for donor ``i`` (column ``i + 1``).
 
@@ -2423,6 +2622,10 @@ def _placebo_one(
     if not has_predictors:
         X_placebo = Y_pre_p
         X_placebo_donors = Y_pre_d
+    if mspe_mask is not None:
+        # the outcome rows the weights are fitted to (mspe_period=)
+        Y_pre_p = Y_placebo[mspe_mask]
+        Y_pre_d = Y_placebo_donors[mspe_mask]
 
     try:
         sol = solve(

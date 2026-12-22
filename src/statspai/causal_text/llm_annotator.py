@@ -1,17 +1,24 @@
-"""LLM-annotator measurement-error correction (Egami et al. 2023).
+"""Measurement-error correction for a regressor labelled by an LLM.
 
-When a downstream causal estimate uses a *treatment* indicator that
-came from an LLM (or any imperfect classifier) rather than from a
-human, the resulting OLS / IPW / DR coefficient is *attenuated* by the
-LLM's misclassification rate.  Egami, Hinck, Stewart & Wei (2024)
-formalise this and propose corrections that recover the true
-coefficient when a small human-validated subset is available.
+When the regressor of an OLS regression comes from an LLM (or any
+imperfect classifier) rather than from a human, its coefficient is
+biased, usually toward zero.  This module corrects it by regression
+calibration on a human-validated subset: it estimates how the human
+label moves with the LLM label and rescales the coefficient.
 
-This module implements two correction paths:
+This is not design-based supervised learning (DSL), the estimator of
+Egami, Hinck, Stewart & Wei (2023).  DSL builds a doubly robust
+pseudo-label from the known probability that each document was sampled
+for human coding, and stays valid when the LLM's errors depend on the
+outcome or on the covariates.  The correction here needs two assumptions
+that DSL does not: the LLM's error is unrelated to the outcome given the
+true label (non-differential), and the validated rows are representative
+of the full sample.
 
-* **Binary treatment** — Hausman-style correction (Aigner 1973;
-  Hausman, Abrevaya & Scott-Morton 1998).  Under non-differential
-  error, ``E[Y | T_obs]`` moves with ``T_obs`` only through
+The module has three correction paths:
+
+* **Binary treatment.**  Under non-differential error,
+  ``E[Y | T_obs]`` moves with ``T_obs`` only through
   ``P(T_true = 1 | T_obs)``, so
 
       β_obs = [P(T_true=1 | T_obs=1) - P(T_true=1 | T_obs=0)] · β_true.
@@ -24,6 +31,9 @@ This module implements two correction paths:
   balanced treatment with symmetric error rates; in general
   ``λ = (1 - p_01 - p_10) · Var(T_true) / Var(T_obs)``.  ``p_01`` and
   ``p_10`` are still reported as diagnostics.
+
+  With covariates the divisor is the slope of the human label on the LLM
+  label given the covariates, estimated on the validated rows.
 
 * **Multi-class treatment** (``K ≥ 3``) — inverse-confusion-matrix
   correction.  The KxK confusion matrix ``M[i, j] = P(T_obs=j |
@@ -38,7 +48,16 @@ This module implements two correction paths:
   KxK transformation built from ``Q`` (intercept and K-1 contrasts).
   Recovering ``θ_true = T⁻¹ θ_obs`` yields per-class corrected
   contrasts; the head-line ``.estimate`` uses the smallest non-
-  reference class and the full vector ships in ``.detail``.
+  reference class and the full vector ships in ``.detail``.  With
+  covariates the true-class dummies are imputed from a linear calibration
+  on the validated rows and the outcome regression is run on them.
+
+* **Continuous score.**  Regression calibration (Fuller 1987; Carroll et
+  al. 2006).
+
+``method='hausman'`` is the historical name of the two discrete paths.
+Hausman, Abrevaya & Scott-Morton (1998) treat a misclassified *outcome*,
+where the attenuation is ``1 - p_01 - p_10``.
 
 Standard-error options
 ----------------------
@@ -61,11 +80,15 @@ sampling noise, which is of the same order.
 
 References
 ----------
+Related work, not implemented here:
+
 Egami, N., Hinck, M., Stewart, B.M., & Wei, H. (2023). "Using imperfect
 surrogates for downstream inference: Design-based supervised learning
 for social science applications of large language models."  *Advances in
 Neural Information Processing Systems 36 (NeurIPS 2023)*.
 arXiv:2306.04746. [@egami2023imperfect]
+
+Methods used or discussed above:
 
 Hausman, J., Abrevaya, J., & Scott-Morton, F. (1998). "Misclassification
 of the dependent variable in a discrete-response setting."  *Journal of
@@ -86,7 +109,7 @@ doi:10.2307/1412159. [@spearman1904proof]
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -95,6 +118,7 @@ from scipy import stats as sp_stats
 from .._aliases import accepts_aliases
 from ..core.results import CausalResult
 from ..exceptions import NumericalInstability
+from ._common import ols_hc1
 
 __all__ = ["llm_annotator_correct", "LLMAnnotatorResult"]
 
@@ -284,6 +308,21 @@ def _build_frames(
     use_full = df.dropna(subset=["T_llm", "y"]).copy()
     if cov_cols:
         use_full = use_full[use_full[cov_cols].notna().all(axis=1)]
+    if cov_cols and len(use_full) >= 2:
+        # A covariate that the others reproduce adds no information. It is
+        # left out here with a note, so that every regression below counts
+        # the parameters it really estimates.
+        from ..core._collinear import drop_collinear_names
+
+        use_full[cov_cols] = use_full[cov_cols].astype(np.float64)
+        names = {c: c[len("_cov_") :] for c in cov_cols}
+        kept, _ = drop_collinear_names(
+            use_full[cov_cols].rename(columns=names),
+            [names[c] for c in cov_cols],
+            "sp.llm_annotator_correct",
+            stacklevel=4,
+        )
+        cov_cols = [f"_cov_{c}" for c in kept]
     if len(use_full) < 20:
         from ..exceptions import DataInsufficient
 
@@ -307,24 +346,19 @@ def _build_frames(
 # ----------------------------------------------------------------------
 
 
-def _ols_hc1(X: np.ndarray, y: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-    """Solve OLS with HC1 (small-sample-corrected) sandwich covariance.
-
-    Returns ``(beta, cov)``.
-    """
-    n, p = X.shape
-    XtX = X.T @ X
-    try:
-        XtX_inv = np.linalg.pinv(XtX)
-    except np.linalg.LinAlgError as exc:
-        raise NumericalInstability(f"OLS normal equations singular: {exc}") from exc
-    beta = XtX_inv @ (X.T @ y)
-    resid = y - X @ beta
-    # HC1 sandwich via the canonical core primitive (CLAUDE.md §4);
-    # n/max(n-p,1) factor. Byte-identical to the prior inline computation.
-    from ..core._vcov import sandwich_vcov
-
-    cov = sandwich_vcov(XtX_inv, X * resid[:, None], correction="hc1")
+def _ols_hc1(
+    X: np.ndarray, y: np.ndarray, treat_idx: Sequence[int] = (1,)
+) -> Tuple[np.ndarray, np.ndarray]:
+    """OLS with HC1 covariance, ``(beta, cov)``; see :func:`ols_hc1`."""
+    beta, cov, _ = ols_hc1(
+        X,
+        y,
+        treat_idx,
+        not_identified="sp.llm_annotator_correct: the label is constant or an "
+        "exact linear combination of the covariates, so its coefficient is "
+        "not identified.",
+        recovery_hint="Drop the covariate that reproduces the label.",
+    )
     return beta, cov
 
 
@@ -446,6 +480,31 @@ def _coef_transform(Q: np.ndarray) -> np.ndarray:
     return T
 
 
+def _partial_calibration_slope(
+    val: pd.DataFrame, cov_cols: List[str], t_true: np.ndarray
+) -> Tuple[float, float]:
+    """Coefficient on ``T_llm`` (and its HC1 variance) in the validation
+    regression ``T_human ~ [1, T_llm, X]``."""
+    n_val = len(val)
+    X_cal = np.hstack(
+        [
+            np.ones((n_val, 1)),
+            val["T_llm"].astype(np.float64).values[:, None],
+            val[cov_cols].astype(np.float64).values,
+        ]
+    )
+    if n_val <= X_cal.shape[1]:
+        from ..exceptions import DataInsufficient
+
+        raise DataInsufficient(
+            f"The calibration regression needs more validation rows "
+            f"({n_val}) than parameters ({X_cal.shape[1]}).",
+            recovery_hint="Label more rows by hand or drop covariates.",
+        )
+    gamma, cov_gamma = _ols_hc1(X_cal, t_true)
+    return float(gamma[1]), float(max(cov_gamma[1, 1], 0.0))
+
+
 # ----------------------------------------------------------------------
 # Binary correction (Hausman 1998)
 # ----------------------------------------------------------------------
@@ -489,13 +548,28 @@ def _correct_binary(
     ppv = float(val_t_human[val_t_llm == 1].mean())
     q0 = float(val_t_human[val_t_llm == 0].mean())
     correction_factor = ppv - q0
+    var_lambda = ppv * (1.0 - ppv) / n_llm1 + q0 * (1.0 - q0) / n_llm0
+    if cov_cols:
+        # With covariates in the outcome regression the attenuation of
+        # the coefficient on T_obs is the *partial* slope of T_true on
+        # T_obs given the covariates (the linear projection of T_true on
+        # [1, T_obs, X]), not the unconditional gap in predictive values:
+        # Y = a + b T + c'X + e with e orthogonal to (T_obs, X) projects
+        # onto (1, T_obs, X) as a + b L[T | T_obs, X] + c'X. Through
+        # 1.60.0 the unconditional gap was used here too, which leaves
+        # the estimate attenuated whenever the covariates predict the
+        # treatment.
+        correction_factor, var_lambda = _partial_calibration_slope(
+            val, cov_cols, val_t_human.astype(np.float64)
+        )
     if correction_factor <= 0:
         from ..exceptions import IdentificationFailure
 
         raise IdentificationFailure(
             f"Predictive values (P(T=1|T_obs=1)={ppv:.3f}, "
             f"P(T=1|T_obs=0)={q0:.3f}; p_01={p_01:.3f}, "
-            f"p_10={p_10:.3f}) imply the LLM label has no information "
+            f"p_10={p_10:.3f}; calibration slope "
+            f"{correction_factor:.3f}) imply the LLM label has no information "
             "about the true treatment. "
             "Correction is not identified; consider re-prompting the "
             "LLM or hand-labelling."
@@ -516,7 +590,6 @@ def _correct_binary(
     # values come from disjoint validation rows, binomial each.
     var_p01 = p_01 * (1.0 - p_01) / max(n_human0, 1)
     var_p10 = p_10 * (1.0 - p_10) / max(n_human1, 1)
-    var_lambda = ppv * (1.0 - ppv) / n_llm1 + q0 * (1.0 - q0) / n_llm0
     extra_var = (corrected_estimate**2) * var_lambda / correction_factor**2
     base_var = corrected_se**2
     if base_var > 0:
@@ -532,6 +605,11 @@ def _correct_binary(
         "ppv": ppv,
         "p_true1_given_obs0": q0,
         "correction_factor": float(correction_factor),
+        "calibration": (
+            "partial slope of T_human on T_llm given the covariates"
+            if cov_cols
+            else "P(T=1 | T_obs=1) - P(T=1 | T_obs=0)"
+        ),
         "agreement": agreement,
         "n_validation": int(len(val)),
         "n_full": int(n),
@@ -596,7 +674,7 @@ def _correct_multiclass(
 
     X, y, treat_idx = _design_multiclass(use_full, cov_cols, classes)
     n = len(use_full)
-    beta, cov = _ols_hc1(X, y)
+    beta, cov = _ols_hc1(X, y, treat_idx.tolist())
 
     # Build the K-vector θ_obs = [α; β_1; ...; β_{K-1}] from the OLS
     # coefficients (intercept + K-1 dummies; covariates trail).
@@ -622,6 +700,37 @@ def _correct_multiclass(
     corrected_betas = theta_true[1:].copy()
     se_betas_naive = np.sqrt(np.maximum(np.diag(cov_theta_obs)[1:], 0.0))
     se_betas_corrected = np.sqrt(np.maximum(np.diag(cov_theta_true)[1:], 0.0))
+    if cov_cols:
+        # With covariates the map from true to observed contrasts is the
+        # linear projection of the true-class dummies on [1, observed
+        # dummies, X], not the unconditional posterior Q (see
+        # _correct_binary). Regression calibration: fit that projection
+        # on the validation rows, impute the dummies for every row and
+        # run the outcome regression on the imputed dummies. Without
+        # covariates the projection is saturated and equals Q, so the
+        # two routes coincide; through 1.60.0 the unconditional route was
+        # used with covariates as well.
+        X_val, _, _ = _design_multiclass(val, cov_cols, classes)
+        if len(val) <= X_val.shape[1]:
+            from ..exceptions import DataInsufficient
+
+            raise DataInsufficient(
+                f"The calibration regression needs more validation rows "
+                f"({len(val)}) than parameters ({X_val.shape[1]}).",
+                recovery_hint="Label more rows by hand or drop covariates.",
+            )
+        th_val = val["T_human"].values
+        D_true = np.column_stack(
+            [(th_val == classes[k]).astype(np.float64) for k in range(1, K)]
+        )
+        Gamma = np.column_stack(
+            [_ols_hc1(X_val, d, treat_idx.tolist())[0] for d in D_true.T]
+        )
+        X_rc = X.copy()
+        X_rc[:, treat_idx] = X @ Gamma
+        beta_rc, cov_rc = _ols_hc1(X_rc, y, treat_idx.tolist())
+        corrected_betas = beta_rc[treat_idx].copy()
+        se_betas_corrected = np.sqrt(np.maximum(np.diag(cov_rc)[treat_idx], 0.0))
 
     # Headline contrast: smallest non-reference class.
     head_idx = 0
@@ -990,13 +1099,21 @@ def llm_annotator_correct(
     bootstrap_seed: Optional[int] = None,
     alpha: float = 0.05,
 ) -> LLMAnnotatorResult:
-    """Correct a downstream causal coefficient for LLM annotation noise.
+    """Correct an OLS coefficient for noise in an LLM-labelled regressor.
 
-    Implements three correction paths sharing the same API:
+    This is regression calibration on a human-validated subset. It is not
+    design-based supervised learning (DSL; Egami et al. 2023), which uses
+    the known probability of human coding and allows the LLM's errors to
+    depend on the outcome. Here the errors must be unrelated to the outcome
+    given the true label, and the validated rows must be representative of
+    the full sample. If either fails the corrected coefficient is biased.
+
+    Three correction paths share the same API:
 
     * **Binary T** — ``β_corrected = β_obs / λ`` with
       ``λ = P(T_true=1 | T_obs=1) - P(T_true=1 | T_obs=0)`` estimated on
-      the validation rows.
+      the validation rows, or by the partial slope of the human label
+      on the LLM label when there are covariates.
     * **Multi-class T** (``K ≥ 3``) — inverse-confusion-matrix
       correction.  The treatment is dummy-encoded with the smallest
       label as reference; per-class contrasts are recovered via a
@@ -1023,12 +1140,14 @@ def llm_annotator_correct(
         with both LLM and human labels are required; for discrete
         paths every true class must appear at least once.
     covariates : pd.DataFrame, optional
-        Additional control variables for the OLS regression.
+        Additional control variables for the OLS regression. A column that
+        the others reproduce is left out with a warning.
     method : {'auto', 'hausman', 'reliability'}, default 'auto'
         Correction method.  ``'auto'`` routes integer-like labels with
         few distinct values to the discrete Hausman / confusion-matrix
         path and anything else to the continuous regression-calibration
-        path.  ``'hausman'`` forces the discrete path; ``'reliability'``
+        path.  ``'hausman'`` (a historical name, see the module
+        docstring) forces the discrete path; ``'reliability'``
         forces the continuous path.
     bootstrap : bool, default False
         If True, run a bias-corrected percentile bootstrap that
@@ -1087,10 +1206,21 @@ def llm_annotator_correct(
     >>> bool(abs(rc.estimate - 30) < abs(rc.naive_estimate - 30))
     True
 
+    Notes
+    -----
+    The small-sample factor of the HC1 variances is ``n / (n - rank)``.
+
+    .. versionchanged:: 1.61.0
+        The factor counted the columns of the design, so redundant
+        covariates (a full set of dummies, a duplicate) inflated every
+        standard error. A covariate with values near 1e7 or more could also
+        change the estimate, because the normal equations were solved with a
+        truncated pseudo-inverse. Both are corrected.
+
     References
     ----------
-    Egami, Hinck, Stewart & Wei (NeurIPS 2023) — arXiv:2306.04746.
-    [@egami2023imperfect]
+    Related work, not implemented here: Egami, Hinck, Stewart & Wei
+    (NeurIPS 2023), arXiv:2306.04746. [@egami2023imperfect]
     Hausman, Abrevaya & Scott-Morton (J. Econometrics 1998).
     [@hausman1998misclassification]
     Fuller (1987), *Measurement Error Models*, Wiley —
@@ -1179,7 +1309,7 @@ def llm_annotator_correct(
     diag["method_family"] = (
         "regression-calibration (Fuller 1987; Carroll et al. 2006)"
         if continuous
-        else "llm-annotator-mec (Egami et al. 2023)"
+        else "regression-calibration (misclassified regressor, validated subset)"
     )
     diag["first_order_se"] = first_order_se
     diag["first_order_ci"] = (float(fo_ci_lo), float(fo_ci_hi))

@@ -33,7 +33,7 @@ Chapman & Hall/CRC. Chapter 13.
 """
 
 import warnings
-from typing import Any, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -46,7 +46,40 @@ from ..exceptions import DataInsufficient, MethodIncompatibility
 from .basic_tests import _check_alpha
 
 
-@_expands_categorical("covariates")
+def _split_treat_interactions(
+    covariates: List[str], treat: str, data: pd.DataFrame
+) -> Tuple[List[str], List[str]]:
+    """Separate ``'treat:x'`` / ``'x:treat'`` entries from the covariates.
+
+    Returns the remaining covariates and the modifier columns ``x``.
+    """
+    rest: List[str] = []
+    modifiers: List[str] = []
+    for entry in covariates:
+        parts = (
+            [p.strip() for p in entry.split(":")]
+            if isinstance(entry, str) and entry not in data.columns
+            else []
+        )
+        if len(parts) < 2 or treat not in parts:
+            rest.append(entry)
+            continue
+        others = [p for p in parts if p != treat]
+        if len(others) != 1 or others[0] not in data.columns:
+            raise MethodIncompatibility(
+                f"g_computation: covariate {entry!r} must be the treatment "
+                "times one numeric column of the data.",
+                recovery_hint="Build the modifier as a column first (an "
+                "indicator per level for a categorical one), then pass "
+                f"'{treat}:<column>'.",
+                diagnostics={"covariate": entry},
+            )
+        if others[0] not in modifiers:
+            modifiers.append(others[0])
+    return rest, modifiers
+
+
+@_expands_categorical("covariates", treat_interactions=True)
 def g_computation(
     data: pd.DataFrame,
     y: str,
@@ -64,6 +97,7 @@ def g_computation(
     se_method: str = "bootstrap",
     outcome_model: str = "linear",
     contrast: str = "difference",
+    cluster: Optional[str] = None,
 ) -> CausalResult:
     """
     G-computation (parametric g-formula) estimator.
@@ -76,7 +110,13 @@ def g_computation(
     treat : str
         Treatment variable. Binary (0/1), discrete, or continuous.
     covariates : list of str
-        Baseline covariates to adjust for.
+        Baseline covariates to adjust for. Besides column names the list
+        takes the formula terms ``'C(edu)'``, ``'I(age**2)'`` and
+        ``'age:wt'``, and ``'<treat>:x'`` for an outcome model in which
+        the effect of the treatment varies with the numeric column ``x``
+        (Stata ``i.treat#c.x``). That product follows the treatment to
+        each counterfactual value. Not with ``by_arm=True``, which
+        interacts the treatment with every covariate.
     estimand : {'ATE', 'ATT', 'ATC', 'dose_response'}, default 'ATE'
         - ``'ATE'``: E[Q(1,X) - Q(0,X)] (requires binary D)
         - ``'ATT'``: E[Q(1,X) - Q(0,X) | D=1]
@@ -105,6 +145,10 @@ def g_computation(
         For ATE/ATT, ``estimate`` is the contrast; for dose-response,
         ``estimate`` is E[Q(d,X)] at the first ``treat_values`` level
         and the full curve lives in ``detail`` and ``model_info['curve']``.
+        For the ATE / ATT / ATC, ``model_info['potential_outcome_means']``
+        is ``{1: E[Q(1, X)], 0: E[Q(0, X)]}`` over the target population
+        (the key :func:`sp.aipw` uses); with ``contrast='difference'``
+        the estimate is their difference.
 
     Examples
     --------
@@ -184,6 +228,14 @@ def g_computation(
         the p-value tests a ratio of one; ``model_info`` holds
         ``log_estimate`` and ``log_se``. Not for
         ``estimand='dose_response'``.
+    cluster : str, optional
+        Column of cluster labels. With ``se_method='analytic'`` the
+        influence function is summed within clusters, which is Stata
+        ``teffects ra ..., vce(cluster c)`` (and ``teffects ipwra`` with
+        ``ps_covariates=``; no ``G / (G - 1)`` factor). With the bootstrap
+        whole clusters are resampled. Rows with a missing label are
+        dropped; ``model_info['n_clusters']`` reports the count. The point
+        estimate does not change.
 
     Notes
     -----
@@ -233,6 +285,14 @@ def g_computation(
             "treatment; a dose-response curve reports E[Y(d)] at each dose.",
             recovery_hint="Drop contrast=, or use estimand 'ATE' / 'ATT' / 'ATC'.",
         )
+    covariates, modifiers = _split_treat_interactions(list(covariates), treat, data)
+    if modifiers and by_arm:
+        raise MethodIncompatibility(
+            "g_computation(by_arm=True) fits one regression per arm, which "
+            "already interacts the treatment with every covariate.",
+            recovery_hint="Drop the 'treat:x' entries or by_arm=True.",
+            diagnostics={"interactions": [f"{treat}:{m}" for m in modifiers]},
+        )
     if by_arm:
         return _by_arm(
             data,
@@ -248,6 +308,7 @@ def g_computation(
             n_boot=n_boot,
             alpha=alpha,
             seed=seed,
+            cluster=cluster,
         )
     if ps_covariates is not None or se_method == "analytic":
         raise MethodIncompatibility(
@@ -256,10 +317,27 @@ def g_computation(
             recovery_hint="Add by_arm=True.",
         )
 
-    df = data[[y, treat] + list(covariates)].dropna().reset_index(drop=True)
+    _cols = list(dict.fromkeys([y, treat, *covariates, *modifiers]))
+    if cluster is not None:
+        _cols = list(dict.fromkeys([*_cols, cluster]))
+    df = data[_cols].dropna().reset_index(drop=True)
+    clusters = _cluster_codes(df, cluster)
     Y = df[y].values.astype(float)
     D = _treatment_as_float(df[treat], function="g_computation")
-    X = df[covariates].values.astype(float)
+    # The last ``n_mod`` columns of X are the effect modifiers of the
+    # 'treat:x' entries. They enter the outcome model only through their
+    # product with the treatment, which follows the treatment to each
+    # counterfactual value (``_design``).
+    n_mod = len(modifiers)
+    X = df[list(covariates) + list(modifiers)].values.astype(float)
+
+    def _design(d_col: np.ndarray, X_: np.ndarray) -> np.ndarray:
+        d_col = np.asarray(d_col, dtype=float).reshape(-1, 1)
+        if n_mod == 0:
+            return np.column_stack([d_col, X_])
+        main, mod = X_[:, : X_.shape[1] - n_mod], X_[:, X_.shape[1] - n_mod :]
+        return np.column_stack([d_col, main, d_col * mod])
+
     n = len(Y)
     if outcome_model != "linear":
         from ._glm_adjustment import check_outcome, fit_glm, glm_mean
@@ -313,7 +391,7 @@ def g_computation(
         grid_: np.ndarray,
     ) -> np.ndarray:
         """Fit Q(D,X) on (Y_, D_, X_), return n_obs × len(grid_) predictions."""
-        design = np.column_stack([D_.reshape(-1, 1), X_])
+        design = _design(D_, X_)
         if outcome_model != "linear":
             ones = np.ones((X_.shape[0], 1))
             coef = fit_glm(
@@ -321,7 +399,7 @@ def g_computation(
             )
             preds = np.empty((X_.shape[0], len(grid_)))
             for k, d_val in enumerate(grid_):
-                eta = np.column_stack([ones, np.full_like(ones, d_val), X_]) @ coef
+                eta = np.column_stack([ones, _design(ones * d_val, X_)]) @ coef
                 preds[:, k] = glm_mean(eta, outcome_model)[0]
             return preds
         if ml_Q is None:
@@ -333,7 +411,7 @@ def g_computation(
             preds = np.empty((X_.shape[0], len(grid_)))
             for k, d_val in enumerate(grid_):
                 d_col = np.full((X_.shape[0], 1), d_val)
-                new_design = np.column_stack([d_col, X_])
+                new_design = _design(d_col, X_)
                 preds[:, k] = fit.predict(
                     sm.add_constant(new_design, has_constant="add")
                 )
@@ -346,7 +424,7 @@ def g_computation(
             preds = np.empty((X_.shape[0], len(grid_)))
             for k, d_val in enumerate(grid_):
                 d_col = np.full((X_.shape[0], 1), d_val)
-                new_design = np.column_stack([d_col, X_])
+                new_design = _design(d_col, X_)
                 preds[:, k] = model.predict(new_design)
             return preds
 
@@ -354,8 +432,10 @@ def g_computation(
         Y_: np.ndarray,
         D_: np.ndarray,
         X_: np.ndarray,
+        preds: Optional[np.ndarray] = None,
     ) -> np.ndarray:
-        preds = _fit_and_predict(Y_, D_, X_, grid)
+        if preds is None:
+            preds = _fit_and_predict(Y_, D_, X_, grid)
         if contrast != "difference":
             if estimand == "ATE":
                 target = np.ones(len(D_), dtype=bool)
@@ -382,8 +462,23 @@ def g_computation(
         # dose_response
         return np.asarray(preds.mean(axis=0), dtype=float)
 
-    point = _point_estimates(Y, D, X)
+    preds_full = _fit_and_predict(Y, D, X, grid)
+    point = _point_estimates(Y, D, X, preds_full)
     binary_contrast = estimand in ("ATE", "ATT", "ATC")
+    po_means: Optional[Dict[int, float]] = None
+    if binary_contrast:
+        # standardised means of the two predictions over the target
+        # population: the potential-outcome means (the key sp.aipw uses)
+        target = (
+            np.ones(len(D), dtype=bool)
+            if estimand == "ATE"
+            else D == (1 if estimand == "ATT" else 0)
+        )
+        if target.any():
+            po_means = {
+                1: float(np.mean(preds_full[target, 1])),
+                0: float(np.mean(preds_full[target, 0])),
+            }
     if contrast != "difference" and not np.isfinite(point[0]):
         raise MethodIncompatibility(
             f"g_computation: contrast={contrast!r} is not defined for these "
@@ -393,12 +488,14 @@ def g_computation(
             "/ 'poisson' so that the predictions stay in range.",
         )
 
+    from ._glm_adjustment import resample_rows
+
     rng = np.random.default_rng(seed)
     boot = np.full((n_boot, len(point)), np.nan)
     n_failed = 0
     first_err: Optional[str] = None
     for b in range(n_boot):
-        idx = rng.integers(0, n, size=n)
+        idx = resample_rows(rng, n, clusters)
         try:
             if binary_contrast and np.unique(D[idx]).size < 2:
                 # no contrast of arms can be fitted on one arm
@@ -449,6 +546,11 @@ def g_computation(
         "ml_Q": type(ml_Q).__name__ if ml_Q is not None else "OLS",
         "grid": grid.tolist(),
     }
+    if clusters is not None:
+        model_info["cluster"] = cluster
+        model_info["n_clusters"] = int(clusters.max()) + 1
+    if po_means is not None:
+        model_info["potential_outcome_means"] = po_means
     if outcome_model != "linear":
         model_info["outcome_model"] = outcome_model
         model_info["ml_Q"] = {"logit": "Logit", "poisson": "Poisson"}[outcome_model]
@@ -519,6 +621,7 @@ def g_computation(
                 "seed": seed,
                 "outcome_model": outcome_model,
                 "contrast": contrast,
+                "cluster": cluster,
             },
             data=data,
             overwrite=False,
@@ -530,6 +633,20 @@ def g_computation(
 
 #: Suffix of the estimand label for each contrast.
 _CONTRAST_LABEL = {"difference": "", "ratio": " (ratio)", "odds_ratio": " (odds ratio)"}
+
+
+def _cluster_codes(df: pd.DataFrame, cluster: Optional[str]) -> Optional[np.ndarray]:
+    """Integer cluster codes of the estimation rows (``None`` without clusters)."""
+    if cluster is None:
+        return None
+    codes = np.asarray(pd.factorize(df[cluster])[0])
+    if len(codes) == 0 or codes.max() < 1:
+        raise DataInsufficient(
+            "g_computation: cluster= needs at least two clusters.",
+            recovery_hint="Drop cluster=, or use a column with several groups.",
+            diagnostics={"cluster": cluster},
+        )
+    return codes
 
 
 def _by_arm_glm(
@@ -544,15 +661,22 @@ def _by_arm_glm(
     n_boot: int,
     alpha: float,
     seed: Optional[int],
+    clusters: Optional[np.ndarray] = None,
 ) -> CausalResult:
     """Per-arm logistic / Poisson (or linear, for a ratio) outcome models."""
-    from ._glm_adjustment import check_outcome, contrast_of_means, glm_by_arm
+    from ._glm_adjustment import (
+        check_outcome,
+        contrast_of_means,
+        glm_by_arm,
+        influence_se,
+        resample_rows,
+    )
 
     check_outcome(Y, outcome_model)
     n = len(Y)
     fit = glm_by_arm(Y, D, X, estimand=estimand, model=outcome_model)
     pom, psi = fit["pom"], fit["psi"]
-    est, se, log_est, log_se = contrast_of_means(pom, psi, contrast)
+    est, se, log_est, log_se = contrast_of_means(pom, psi, contrast, clusters)
     z_crit = float(stats.norm.ppf(1 - alpha / 2))
     info: dict = {
         "estimator": "Regression adjustment (outcome regression per arm)",
@@ -564,8 +688,8 @@ def _by_arm_glm(
         "contrast": contrast,
         "pomean0": float(pom[0]),
         "pomean1": float(pom[1]),
-        "pomean0_se": float(np.sqrt(np.mean(psi[:, 0] ** 2) / n)),
-        "pomean1_se": float(np.sqrt(np.mean(psi[:, 1] ** 2) / n)),
+        "pomean0_se": influence_se(psi[:, 0], clusters),
+        "pomean1_se": influence_se(psi[:, 1], clusters),
         "ml_Q": {"linear": "OLS", "logit": "Logit", "poisson": "Poisson"}[
             outcome_model
         ],
@@ -577,7 +701,7 @@ def _by_arm_glm(
         rng = np.random.default_rng(seed)
         draws = np.full(n_boot, np.nan)
         for b in range(n_boot):
-            idx = rng.integers(0, n, size=n)
+            idx = resample_rows(rng, n, clusters)
             try:
                 bfit = glm_by_arm(
                     Y[idx], D[idx], X[idx], estimand=estimand, model=outcome_model
@@ -639,8 +763,10 @@ def _by_arm(
     n_boot: int,
     alpha: float,
     seed: Optional[int],
+    cluster: Optional[str] = None,
 ) -> CausalResult:
     """``g_computation(by_arm=True)``: an outcome regression per arm."""
+    from ._glm_adjustment import resample_rows
     from ._regression_adjustment import regression_adjustment
 
     if estimand not in ("ATE", "ATT") or ml_Q is not None:
@@ -651,8 +777,11 @@ def _by_arm(
             "machine-learning outcome model.",
         )
     ps = list(ps_covariates) if ps_covariates is not None else None
-    columns = list(dict.fromkeys([y, treat, *covariates, *(ps or [])]))
-    df = data[columns].dropna().reset_index(drop=True)
+    columns = [y, treat, *covariates, *(ps or [])]
+    if cluster is not None:
+        columns.append(cluster)
+    df = data[list(dict.fromkeys(columns))].dropna().reset_index(drop=True)
+    clusters = _cluster_codes(df, cluster)
     Y = df[y].to_numpy(dtype=float)
     D = _treatment_as_float(df[treat], function="g_computation")
     if not set(np.unique(D)).issubset({0.0, 1.0}):
@@ -673,7 +802,7 @@ def _by_arm(
                 recovery_hint="Drop ps_covariates=, or use sp.aipw for a "
                 "doubly robust estimate with a binary outcome.",
             )
-        return _by_arm_glm(
+        res = _by_arm_glm(
             Y,
             D,
             X,
@@ -684,8 +813,15 @@ def _by_arm(
             n_boot=n_boot,
             alpha=alpha,
             seed=seed,
+            clusters=clusters,
         )
-    tau, se, extra = regression_adjustment(Y, D, X, estimand=estimand, Z=Z)
+        if clusters is not None:
+            res.model_info["cluster"] = cluster
+            res.model_info["n_clusters"] = int(clusters.max()) + 1
+        return res
+    tau, se, extra = regression_adjustment(
+        Y, D, X, estimand=estimand, Z=Z, clusters=clusters
+    )
     z_crit = float(stats.norm.ppf(1 - alpha / 2))
     info = {
         "estimator": (
@@ -701,11 +837,14 @@ def _by_arm(
         "pomean0_se": extra["pomean0_se"],
         "ml_Q": "OLS",
     }
+    if clusters is not None:
+        info["cluster"] = cluster
+        info["n_clusters"] = int(clusters.max()) + 1
     if se_method == "bootstrap":
         rng = np.random.default_rng(seed)
         draws = np.full(n_boot, np.nan)
         for b in range(n_boot):
-            idx = rng.integers(0, n, size=n)
+            idx = resample_rows(rng, n, clusters)
             try:
                 draws[b] = regression_adjustment(
                     Y[idx],

@@ -1,53 +1,49 @@
 \section{Software architecture}\label{sec:architecture}
 
-\statspai{} is implemented in \proglang{Python} on top of
-\pkg{NumPy} \citep{harris2020array}, \pkg{SciPy}
+A call to \statspai{} passes through four layers. The registry describes the
+function, a dispatcher selects the estimator, a result object stores the
+fit, and the reporting layer formats the output. The \proglang{Python}
+implementation uses \pkg{NumPy} \citep{harris2020array}, \pkg{SciPy}
 \citep{virtanen2020scipy}, \pkg{pandas} \citep{mckinney2010data},
 \pkg{statsmodels} \citep{seabold2010statsmodels}, \pkg{scikit-learn}
 \citep{pedregosa2011scikit}, and \pkg{linearmodels}
-\citep{sheppard2025linearmodels}, with optional backends kept behind
-extras and lazy imports. The architecture has four layers: registry,
-dispatcher, result object, and output pipeline.
+\citep{sheppard2025linearmodels}. Users install optional backends
+separately. The package imports them on demand.
 
 \subsection{Why an integration package?}\label{sec:design-principles}\label{sec:why-integration}
 
-A reasonable alternative is to compose \pkg{statsmodels},
-\pkg{linearmodels}, \pkg{DoubleML}, \pkg{EconML}, \pkg{DoWhy}, and
-method-specific \proglang{R} or \proglang{Stata} bridges directly.
-For a single specialized model that is often the right choice. The
-friction appears when a project moves across identification designs,
-because diagnostics, citations, validation status, error handling, export
-formats, and agent schemas then stop sharing one contract. The package is
-therefore organized by identification design, not by the historical
-boundaries of \proglang{R} and \proglang{Stata} packages. Each design
-reports its own diagnostics: balance and overlap, first-stage strength,
-cohort support and event-study paths, bandwidth and density checks, donor
-weights and placebos, and cross-fit diagnostics. What the designs share
-is a post-estimation surface. They do not share identification
-assumptions.
+A researcher can combine \pkg{statsmodels}, \pkg{linearmodels},
+\pkg{DoubleML}, \pkg{EconML}, and \pkg{DoWhy} with calls to \proglang{R} or
+\proglang{Stata}. Each change of package may require new code to extract
+diagnostics, handle errors, cite methods, and export results. \statspai{}
+standardizes these tasks while retaining the assumptions and diagnostics
+specific to each design. For example, matching calls report balance and
+overlap, IV fits report first-stage strength, and staggered DiD fits
+describe cohort support and event-time effects. Other designs require
+bandwidth and density checks, donor weights and placebos, or cross-fitting
+diagnostics.
 
 \subsection{Registry and discovery layer}\label{sec:registry}
 
-The central data structure is a registry of \code{FunctionSpec}
-records. Each entry carries a canonical function path, category, tags,
-stability and validation status, parameter metadata, result class,
-reference key, example call, and optional fields such as assumptions,
-preconditions, failure modes, alternatives, and limitations. The registry
-powers \code{sp.help()}, \code{sp.list\_functions()},
+Each registry entry is a \code{FunctionSpec} record. It identifies the
+function path, category, tags, stability, validation status, parameters,
+result class, bibliography key, and example call. Optional fields describe
+assumptions, preconditions, failure modes, alternatives, and limitations.
+The same records supply \code{sp.help()}, \code{sp.list\_functions()},
 \code{sp.search\_functions()}, \code{sp.describe\_function()},
-\code{sp.function\_schema()}, \code{sp.agent\_card()}, an import-free
-\code{schemas/} bundle, and the MCP tool catalogue. One suite member,
-\code{sp.fast.feols}, sits in the \code{sp.fast} namespace and is not
-registered on its own.
+\code{sp.function\_schema()}, and \code{sp.agent\_card()}. They also
+generate the MCP catalogue and the \code{schemas/} files, which users can
+read without importing the package. One estimator in our suite,
+\code{sp.fast.feols}, lacks a separate registry entry.
 
-The evidence label is not a paper-only artifact, but it does not arrive
-unasked. A fit prints no label and its summary carries none. A user or
-agent obtains it by a separate call. \code{sp.help(name)} shows a
-\code{Stability}/\code{Validation} header with the attached evidence
-notes, \code{sp.describe\_function(name)} returns the same fields as a
-dictionary (Listing~\ref{lst:validation-tier-output}), and
-\code{sp.validation\_scope(fit)} reads the fitted configuration.
+Users must request the evidence label explicitly. Neither the printed fit
+nor its summary displays it. For a function, \code{sp.help(name)} prints the
+stability and validation fields with evidence notes.
+\code{sp.describe\_function(name)} returns them as a dictionary
+(Listing~\ref{lst:validation-tier-output}). For a particular fit,
+\code{sp.validation\_scope(fit)} checks the options recorded at estimation.
 
+\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[caption={The evidence label is available through the
 same discovery surface used by users and agents; this excerpt is
 generated from \code{sp.describe\_function("callaway\_santanna")}. ``Bit-exact''
@@ -72,61 +68,66 @@ clustervars accepts a cluster that varies within unit only with
 panel=False (repeated cross-sections, as Stata csdid without
 ivar()); on a panel the influence functions are per unit
 \end{lstlisting}
+\end{minipage}\par
 
 \subsection{Family dispatchers}\label{sec:dispatcher}
 
-Family dispatchers reduce method sprawl without hiding assumptions.
-\code{sp.synth} dispatches classical, synthetic difference-in-differences
-(SDID), augmented, generalized, matrix-completion, penalized, and related
-synthetic-control variants. \code{sp.decompose} covers Blinder--Oaxaca,
-Gelbach, Fairlie, RIF, DFL, Machado--Mata, Melly, and related
-decompositions. \code{sp.dml} dispatches partially-linear (PLR),
-partially-linear IV, interactive (IRM), and local average treatment
-effect (LATE) variants. The allowed values of each selecting keyword (\code{method=}, or
-\code{model=} for \code{sp.dml}) are enumerated in the registry schema.
+A dispatcher groups related estimators under one function. The
+\code{method=} argument to \code{sp.synth} selects classical, augmented,
+generalized, penalized, or matrix-completion methods, synthetic
+difference-in-differences (SDID), and related variants. In
+\code{sp.decompose}, it selects among Blinder--Oaxaca, Gelbach, Fairlie,
+RIF, DFL, Machado--Mata, Melly, and other decompositions. For \code{sp.dml},
+\code{model=} selects a partially linear model (PLR), its IV counterpart, an
+interactive model (IRM), or a local average treatment effect (LATE)
+specification. The registry schema lists the available choices.
 
-Signatures are not uniform across families. A port keeps the argument
-names of the reference it follows (\code{d} and \code{X} in \code{sp.psm},
-\code{outcome} and \code{unit} in \code{sp.synth}), and what the families
-share is the result surface of Section~\ref{sec:results}, not the call.
-Inference uses one common keyword, \code{vce=}, but the menu differs by
-entry point. \code{sp.regress} and \code{sp.ivreg} take classical,
-heteroskedasticity-robust (HC1 to HC3), one- and two-way cluster-robust
-(CR1), bias-reduced CR2/CR3 \citep{pustejovsky2018small}, the wild cluster
-bootstrap \citep{cameron2008bootstrap,roodman2019fast}, and Conley spatial
-errors \citep{conley1999estimation}. The fixed-effects entry points omit
-HC2 and HC3, and \code{sp.panel} uses \code{vce=} only for its extended
-menu (CR2/CR3, wild, jackknife, and Conley). An option a function does not
-support raises an error. A matrix in continuous integration counts the
-cells that are natively wired and pinned to a reference
-(\code{reghdfe} \citealp{correia2017linear}, \code{boottest}, \code{acreg}
-\citealp{colella2023acreg}, \code{ppmlhdfe} \citealp{correia2020fast},
-\pkg{clubSandwich} \citealp{pustejovsky2026clubsandwich}, \pkg{sandwich}
-\citealp{zeileis2020sandwich}), and that count is not allowed to fall. Not every
-cell is pinned, and Section~\ref{sec:validation-tiers} shows how to ask.
+Argument names generally follow the reference implementation. For example,
+\code{sp.psm} takes \code{d} and \code{X}, whereas \code{sp.synth} takes
+\code{outcome} and \code{unit}. Even a shared keyword such as \code{vce=}
+has different domains. Both \code{sp.regress} and \code{sp.ivreg} offer
+classical, heteroskedasticity-robust (HC1--HC3), one- and two-way
+cluster-robust (CR1), and bias-reduced CR2/CR3 inference
+\citep{pustejovsky2018small}, the wild cluster bootstrap
+\citep{cameron2008bootstrap,roodman2019fast}, and Conley spatial errors
+\citep{conley1999estimation}. Fixed-effects functions omit HC2 and HC3. In
+\code{sp.panel}, \code{vce=} selects only extended options (CR2/CR3, wild,
+jackknife, and Conley). Unsupported choices raise an error.
+
+Continuous
+integration tracks pairs of functions and covariance estimators for which a
+native implementation has a fixed reference comparison. References include
+\code{reghdfe} \citep{correia2017linear}, \code{boottest}, \code{acreg}
+\citep{colella2023acreg}, \code{ppmlhdfe} \citep{correia2020fast},
+\pkg{clubSandwich} \citep{pustejovsky2026clubsandwich}, and \pkg{sandwich}
+\citep{zeileis2020sandwich}. The test fails if the count falls.
+Section~\ref{sec:validation-tiers} explains how to check an individual pair.
 
 \subsection{Result objects and output}\label{sec:results}\label{sec:output}\label{sec:workflow}
 
-Most estimators return either \code{EconometricResults} or
-\code{CausalResult}, which share summaries, plotting, dictionary and JSON
-payloads, LaTeX and DOCX export, citations, audits, diagnostics, and
-degradation records. This is why a mixed OLS/IV/DML table can be passed to
-\code{sp.regtable} (or its \proglang{R}-style alias
-\code{sp.modelsummary}), and why an MCP agent can keep only a result
-handle. Not every class has joined this surface in full. \code{CausalForest} has
-its own methods and enters a table through its average effect. Publication output renders mixed result classes as
-LaTeX, Markdown, HTML, Word, Excel, or JSON. The layers combine into a
-workflow with the same stages for human users and agents: detect
-(\code{sp.detect\_design}, \code{sp.preflight}), fit (the dispatchers),
-inspect (\code{summary()}, \code{sp.audit()}, sensitivity functions), and
-report (\code{sp.regtable}, \code{cite()}, \code{sp.paper()}).
+Most estimators return an \code{EconometricResults} or \code{CausalResult}
+object. Both expose summaries, plots, dictionaries, JSON, LaTeX and DOCX
+exports, citations, audits, diagnostics, and records of degraded
+computations. Thus \code{sp.regtable} (also called \code{sp.modelsummary})
+can combine OLS, IV, and DML fits. Some classes implement only part of this
+interface. For example, \code{CausalForest} supplies its average effect to a
+table and provides separate methods for other outputs.
 
-\subsection{Performance backbone}\label{sec:perfbackbone}
+Users and agents
+can inspect a design with \code{sp.detect\_design} or \code{sp.preflight},
+fit it through a dispatcher, and review the fit with \code{summary()},
+\code{sp.audit()}, and sensitivity functions. An MCP client can refer to the
+fit by a handle. Reporting tools include \code{sp.regtable}, \code{cite()},
+and \code{sp.paper()}. Mixed tables can be exported as LaTeX, Markdown,
+HTML, Word, Excel, or JSON.
 
-The performance-critical path is high-dimensional fixed-effect (HDFE)
-absorption. Since 1.40.0 it runs in a compiled Rust kernel, published
-separately as \pkg{statspai-hdfe}, which is a required dependency where a
-wheel exists. Elsewhere the package falls back to \pkg{NumPy} and
-\pkg{Numba} \citep{lam2015numba}. The two paths solve the projection to
-the same tolerance but not bit for bit. Section~\ref{sec:compdetails}
-reports which evidence ran on which path and how far apart they are.
+\subsection{Fixed-effect absorption}\label{sec:perfbackbone}
+
+Absorbing high-dimensional fixed effects (HDFE) accounts for much of the
+work in large panel regressions. Since version 1.40.0, \statspai{} has used
+a compiled Rust kernel distributed as \pkg{statspai-hdfe}. This dependency
+is required on platforms with a wheel. Other platforms use \pkg{NumPy} and
+\pkg{Numba} \citep{lam2015numba}. Both implementations use the same
+projection tolerance, although rounding can differ.
+Section~\ref{sec:compdetails} identifies the implementation used for each
+comparison and quantifies the differences.

@@ -1,36 +1,33 @@
 \section{The agent-facing registry API}\label{sec:agent}
 
-\statspai{} exposes the surface a \proglang{Python} user calls to LLM
-agents through typed schemas and an MCP server. The agent layer is a
-software interface. Section~\ref{sec:agentbench} reports the mechanical
-evidence for it and what that evidence does not show. No claim is made about
-agent behaviour.
+Through this software interface, an agent can inspect a function before calling it, retain the fitted result
+on the MCP server, and use that result in later calls. We describe each step
+and test the interface in Section~\ref{sec:agentbench}.
 
 \subsection{Schemas and agent cards}\label{sec:why-schema}\label{sec:fn-schema}
 
-A tool-using agent needs a typed object with parameter names, types,
-defaults, required fields, and enumerated choices, not a prose help page.
-\code{sp.function\_schema(name)} returns that object in the OpenAI tool
-format. \code{sp.describe\_function(name)} and \code{sp.agent\_card(name)}
-return planning metadata such as assumptions, preconditions, failure
-modes, alternatives, and references. Generating a schema from a typed
-signature is a solved problem. What is specific here is that the schema is
-the statistical registry itself, so it carries the validation status of the
-function and leads to the same evidence a human reader gets.
+Before fitting a model, a client can request
+\code{sp.function\_schema(name)}. The returned OpenAI tool definition
+specifies parameter names, types, required fields, and available defaults
+and choices. To assess whether a method suits the question, the client can
+retrieve assumptions, preconditions, failure modes, alternatives, and
+references through \code{sp.describe\_function(name)} and
+\code{sp.agent\_card(name)}. The registry links these descriptions to the
+validation evidence available to a human user.
 
 \subsection{Typed errors and the MCP server}\label{sec:exception-envelope}\label{sec:mcp}
 
-Most estimator failures inherit from \code{StatsPAIError}, and
-\code{to\_dict()} returns \code{kind}, \code{message},
-\code{recovery\_hint}, \code{alternative\_functions}, and
-\code{diagnostics}. Some failures still arrive as plain \proglang{Python}
-exceptions. The MCP server adds \code{error\_kind} (such as
-\code{assumption\_violation} or \code{numerical\_instability}) and a
-\code{remediation} category (such as \code{weak\_instrument} or
-\code{collinearity}), so an agent can branch without scraping English
-messages. Listing~\ref{lst:typed-error} shows the record a misspelled
-column produces.
+Listing~\ref{lst:typed-error} shows how a client can recover from a
+misspelled column name. Most estimator errors derive from
+\code{StatsPAIError}. Its \code{to\_dict()} method returns \code{kind},
+\code{message}, \code{recovery\_hint}, \code{alternative\_functions}, and
+\code{diagnostics}. The MCP server adds \code{error\_kind} (e.g.,
+\code{assumption\_violation} or \code{numerical\_instability}) and
+\code{remediation} (e.g., \code{weak\_instrument} or \code{collinearity}).
+Clients can act on these fields directly. Some failures still raise ordinary
+\proglang{Python} exceptions.
 
+\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[caption={A typed error, as a dictionary. An MCP client
 receives this record with the additional \code{error\_kind} and
 \code{remediation} fields.},label={lst:typed-error},captionpos=b]
@@ -43,40 +40,37 @@ receives this record with the additional \code{error\_kind} and
 >>> record["recovery_hint"][:39]
 "'expr' not found; did you mean 'exper'?"
 \end{lstlisting}
+\end{minipage}\par
 
-The \code{statspai-mcp} server exposes registered functions as MCP tools.
-Tool inputs are generated from the registry schemas, outputs are JSON-safe
-payloads plus \code{result\_id} handles, and failures use the record
-above. By default \code{tools/list} serves a curated profile, because a
-manifest with one tool per registered function is larger than an agent's
-context holds. The profile lists hand-written estimator, workflow, and
-pipeline tools and three meta-tools (\code{search\_functions},
-\code{describe\_function}, \code{call\_function}), through which every
-registered function stays reachable. \code{-{}-profile full} serves the
-762 estimator-level tools; plots, datasets, and utilities stay out by
-design. Chained tools for auditing, Honest-DiD sensitivity, generic
-sensitivity analysis, Bacon decomposition, and citation accept result
-handles, so an agent does not have to carry coefficient or covariance
-arrays through its context.
+The \code{statspai-mcp} server derives tool inputs from registry schemas and
+returns JSON-compatible results with \code{result\_id} handles. To limit the
+context required for discovery, \code{tools/list} defaults to a selection of
+estimator, workflow, and pipeline tools. Three additional tools,
+\code{search\_functions}, \code{describe\_function}, and
+\code{call\_function}, provide access to the entire registry. The
+\code{-{}-profile full} option lists 985 estimator-level tools, excluding
+plots, datasets, and utilities. Clients can pass a result handle directly to
+audits, Honest-DiD and other sensitivity analyses, Bacon decomposition, and
+citation tools. The coefficient and covariance arrays remain on the server.
 
 \subsection{Questions, audits, and citations}\label{sec:causal-question}\label{sec:cite}\label{sec:agent-compare}
 
-\code{sp.causal\_question(...)} accepts a requested estimand, treatment,
-outcome, data, optional design, covariates, and instruments, and returns a
-\code{CausalQuestion}. Its \code{.identify()} gives the plan and its
-\code{.estimate()} an \code{EstimationResult} wrapping the fitted
-estimator. \code{sp.audit(result)} produces a checklist of the design
-evidence a reader will expect for a fitted result and points to follow-up
-functions. Each check carries one of four statuses: passed, failed,
-missing, or not applicable. The last is decided from the fit's own
-metadata by an explicit rule. An over-identification test is not applicable
-to a just-identified IV model, and the audit says why. The rules are not
-complete. Generic fits can still be sent after checks that do not suit
-them, so an audit is a prompt and not a verdict.
+Users can start with an estimand, treatment, outcome, and data, optionally
+supplying a design, covariates, and instruments.
+\code{sp.causal\_question(...)} stores these inputs in a
+\code{CausalQuestion}. Its \code{.identify()} method proposes a plan and
+\code{.estimate()} returns an \code{EstimationResult} containing the fit.
 
-Every citation the package emits comes from a curated \code{paper.bib}.
-Function specs store bibliography keys, result objects expose
-\code{cite(format=...)}, and a missing key raises an error instead of
-producing a plausible-looking reference. This addresses a known failure of
-LLM agents, invented references. It checks that a key exists in the file.
-It does not check the file, and the entries are verified by hand.
+
+After estimation, \code{sp.audit(result)} lists relevant checks and
+follow-up functions. It marks each check as passed, failed, missing, or not
+applicable. Explicit rules use the fit metadata to explain, for example, why
+a just-identified IV model precludes an overidentification test. The rules
+remain incomplete. For generic fits, users should verify that the proposed
+checks apply.
+
+The package retrieves citations from a curated \code{paper.bib}. Function
+records store keys, and fitted objects expose \code{cite(format=...)}. A
+missing key raises an error, reducing the risk that an agent supplies an
+invented reference. Lookup establishes only that the key exists.
+Bibliographic verification remains manual.

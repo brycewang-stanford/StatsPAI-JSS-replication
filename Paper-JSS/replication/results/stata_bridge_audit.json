@@ -66,7 +66,7 @@
       "identification_note": "",
       "module": "05_sunab",
       "py_stata_only": false,
-      "row_count": 8,
+      "row_count": 10,
       "stata_algorithm": "",
       "stata_bridge_status": "",
       "stata_command": "eventstudyinteract Y rel_dummies, cohort(first_treat) control_cohort(nevertreat) absorb(i.countyreal i.year) vce(cluster countyreal)",
@@ -150,10 +150,10 @@
       "identification_note": "",
       "module": "11_psm",
       "py_stata_only": false,
-      "row_count": 4,
+      "row_count": 5,
       "stata_algorithm": "",
       "stata_bridge_status": "",
-      "stata_command": "teffects psmatch (re78) (treat ..., logit), atet nneighbor(1)",
+      "stata_command": "teffects psmatch (re78) (treat ..., logit), atet nneighbor(1); psmatch2 treat ..., outcome(re78) logit neighbor(1) ai(1) ties",
       "stata_version": 18
     },
     {
@@ -402,10 +402,10 @@
       "identification_note": "",
       "module": "30_oaxaca",
       "py_stata_only": false,
-      "row_count": 10,
+      "row_count": 14,
       "stata_algorithm": "",
       "stata_bridge_status": "",
-      "stata_command": "oaxaca log_wage educ exper, by(female) [vce(robust) fixed]",
+      "stata_command": "oaxaca log_wage educ exper, by(female) [vce(robust) fixed] [weight(1) detail]",
       "stata_version": 18
     },
     {
@@ -1172,7 +1172,7 @@
       "identification_note": "",
       "module": "88_rdbwselect",
       "py_stata_only": false,
-      "row_count": 64,
+      "row_count": 68,
       "stata_algorithm": "",
       "stata_bridge_status": "",
       "stata_command": "rdbwselect y x, c(0) bwselect(mserd)",
@@ -1219,21 +1219,36 @@
       "stata_bridge_status": "",
       "stata_command": "biprobit (y1 = x1 x3) (y2 = x2 x3), tolerance(1e-12) ltolerance(1e-14) nrtolerance(1e-14)",
       "stata_version": 18
+    },
+    {
+      "edition": "MP",
+      "has_do_file": true,
+      "has_python_reference": true,
+      "has_r_reference": true,
+      "identification_note": "",
+      "module": "92_lpdid_nonabsorbing",
+      "py_stata_only": false,
+      "row_count": 18,
+      "stata_algorithm": "",
+      "stata_bridge_status": "",
+      "stata_command": "",
+      "stata_version": 18
     }
   ],
   "status": "PASS",
   "summary": {
-    "do_files": 87,
+    "do_files": 88,
     "license_boundary": "Frozen JSON/do-file/provenance audit only; re-running Stata requires a separate Stata license.",
     "pending_bridge_scripts": [],
     "py_stata_only_modules": [],
-    "r_joined_stata_modules": 87,
-    "repro_report_modules": 87,
-    "result_files": 87,
-    "stata_modules": 87
+    "r_joined_stata_modules": 88,
+    "repro_report_modules": 88,
+    "result_files": 88,
+    "stata_modules": 88
   },
   "warnings": [
     "82_staggered has neither stata_command, identification_note, nor stata_bridge_status",
-    "83_lpdid has neither stata_command, identification_note, nor stata_bridge_status"
+    "83_lpdid has neither stata_command, identification_note, nor stata_bridge_status",
+    "92_lpdid_nonabsorbing has neither stata_command, identification_note, nor stata_bridge_status"
   ]
 }

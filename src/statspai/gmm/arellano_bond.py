@@ -95,6 +95,15 @@ def xtabond(
     constant: Optional[bool] = None,
     h: int = 3,
     iv_equation: Optional[str] = None,
+    time_dummy_rule: Optional[str] = None,
+    iv_instruments: Optional[Sequence[str]] = None,
+    instrumented: Optional[Sequence[str]] = None,
+    sample: Optional[str] = None,
+    iv_missing: str = "drop",
+    singular_weight: str = "refuse",
+    small: bool = False,
+    artests: int = 2,
+    sigma2_divisor: str = "n-k",
 ) -> CausalResult:
     """
     Arellano-Bond / Blundell-Bond dynamic panel GMM estimator.
@@ -211,9 +220,10 @@ def xtabond(
     time_dummies : bool, default False
         Add period dummies as regressors *and* as their own standard
         instruments. Dummies of periods that the lags remove from the
-        transformed equation are left out; with a constant one more is
-        omitted from the regressors and kept as an instrument, as Stata's
-        ``xtdpd`` does. Roodman (2009) recommends these as
+        transformed equation are left out (in system GMM see
+        ``time_dummy_rule`` for the first level-equation period); with a
+        constant one more is omitted from the regressors and kept as an
+        instrument, as Stata's ``xtdpd`` does. Roodman (2009) recommends these as
         a default: they absorb common shocks, which is what makes the
         no-cross-sectional-dependence assumption behind the moment
         conditions plausible.
@@ -260,8 +270,12 @@ def xtabond(
     constant : bool, optional
         Include an intercept. Defaults to ``True`` for ``method='system'``
         (where the level equation identifies it, as in ``xtabond2``) and
-        ``False`` for ``method='difference'`` (where it differences away);
-        requesting it for difference GMM raises ``NotImplementedError``.
+        ``False`` for ``method='difference'`` (where it differences away).
+        ``constant=True`` with difference GMM is Stata's own ``xtabond``
+        default: one more moment, that the level residuals average to zero,
+        identifies ``_cons``. The slopes do not change, because the moment
+        brings one parameter with it. Their classical standard errors move
+        with the ``N - k`` divisor, and ``n_instruments`` goes up by one.
     h : {1, 2, 3}, default 3
         ``xtabond2``'s ``h()``: the a-priori error covariance weighting the
         one-step moments. ``3`` is ``[[MM', M], [M', I]]``; ``2`` zeroes the
@@ -273,6 +287,88 @@ def xtabond(
         default, one combined column; Stata's ``xtdpdsys`` uses ``'diff'``
         (``D.x`` in the differenced equation only). Ignored for difference
         GMM.
+    time_dummy_rule : {'xtabond2', 'xtdpd'}, optional
+        Which periods get a dummy when ``time_dummies=True`` in system GMM.
+        The level equation starts one period before the transformed one.
+        ``'xtabond2'`` (the default of ``sp.xtabond``) keeps that period's
+        dummy, as ``xtabond2 ..., i.year`` does; ``'xtdpd'`` (the default
+        of ``sp.xtdpdsys``) drops it, as Stata's ``xtdpd`` / ``xtdpdsys``
+        do. The two are different models, not two parametrisations of one.
+        Ignored for difference GMM, where both rules coincide.
+
+        .. versionchanged:: 1.48.0
+           ``sp.xtabond(method='system', time_dummies=True)`` used the
+           ``'xtdpd'`` rule although every other default follows
+           ``xtabond2``; pass ``time_dummy_rule='xtdpd'`` for the old
+           estimate.
+    iv_instruments : list of str, optional
+        Extra standard ("IV-style") instruments, one column each, in the
+        lag-operator syntax of ``x``. Like the instruments of ``x`` they
+        enter differenced in the transformed equation (and in levels in the
+        level equation, see ``iv_equation``). ``iv_instruments=['L2.income']``
+        is ``xtabond2 ..., iv(L2.income)`` and the third part
+        ``| lag(income, 2)`` of a ``plm::pgmm`` formula. Not available with
+        ``orthogonal=True`` unless the term is also a regressor.
+    instrumented : list of str, optional
+        Endogenous regressors that get **no** instruments of their own (no
+        GMM-style block): they are identified by ``iv_instruments`` and the
+        other moments only, as a regressor that appears in neither
+        ``gmm()`` nor ``iv()`` of ``xtabond2``. Same lag-operator syntax.
+        Requires ``iv_instruments``.
+    sample : str, optional
+        Name of a 0/1 column marking the estimation sample. Lags, differences
+        and instruments are built on the whole panel; only the equations of
+        the unit-periods with ``sample == 1`` enter the estimation. This is
+        ``xtabond2 ... if sample == 1`` and ``plm::pgmm(..., subset =
+        sample == 1)``; dropping the other rows before the call is a
+        different estimator, because their values can no longer serve as
+        lags or instruments. Missing values count as outside the sample.
+    iv_missing : {'drop', 'zero'}, default 'drop'
+        What an unobserved standard-instrument value does. ``'drop'``
+        removes the equation, as ``xtabond2``'s ``iv()``; ``'zero'`` sets the
+        instrument to zero and keeps the equation, as ``plm::pgmm`` does
+        (and as GMM-style instruments always do).
+    singular_weight : {'refuse', 'invsym', 'pinv'}, default 'refuse'
+        What a multi-step fit does when there are at least as many moment
+        conditions as clusters, so that the efficient weight matrix is
+        singular. ``'refuse'`` raises (the estimate then depends on the
+        choice of generalized inverse). ``'invsym'`` uses the pivoted-sweep
+        inverse of Mata's ``invsym``, which reproduces ``xtabond2``;
+        ``'pinv'`` the Moore-Penrose inverse, which reproduces
+        ``plm::pgmm``. Both warn. The two give different estimates.
+
+        The option also sets the Windmeijer correction whenever the weight
+        is a generalized inverse. ``'invsym'`` and ``'pinv'`` keep the
+        whole one-step covariance in it, as ``xtabond2`` and ``pgmm`` do.
+        The default leaves out the moments the sweep set to zero, as
+        Stata's ``xtdpd`` does. That only matters when the weight is
+        singular although there are more clusters than moments (for example
+        moments dated in sparsely observed periods).
+    small : bool, default False
+        Finite-sample inference, as ``xtabond2 ..., small``: t instead of
+        normal quantiles, and the robust, clustered and two-step covariances
+        times ``(N - 1) / (N - k) * G / (G - 1)``. ``N`` is ``n_obs`` and
+        ``G`` the number of units or clusters. The degrees of freedom are
+        ``N - k`` for the classical one-step covariance, else ``G - 1``, and
+        ``G`` in a model without a constant. They are kept in
+        ``model_info['df_inference']``. The Sargan and Hansen statistics
+        and the serial correlation tests do not change. ``xtabond2`` rescales
+        part of the variance of the serial correlation tests as well when the
+        covariance is classical, and the tests of a ``cluster=`` fit.
+    artests : int, default 2
+        Highest order of the Arellano-Bond test for serial correlation
+        (``xtabond``'s and ``xtabond2``'s ``artests()``). Orders 1 and 2 are
+        always computed; ``artests=3`` adds ``ar3_z`` and ``ar3_p`` to
+        ``model_info`` and a row to ``sp.estat(fit, "abond")``.
+    sigma2_divisor : {'n-k', 'n'}, default 'n-k'
+        Divisor of the error variance, where ``N`` counts the transformed
+        equations. ``'n-k'`` is Stata's ``xtabond``; ``'n'`` is ``xtabond2``.
+        It sets the scale of the Sargan statistic and, for the classical
+        one-step covariance, of the standard errors and of the serial
+        correlation tests. Robust results do not depend on it. With
+        ``small=True`` the covariance and the serial correlation tests use
+        ``n-k`` in any case and the Sargan statistic follows this option, as
+        in ``xtabond2``.
 
     Returns
     -------
@@ -294,8 +390,9 @@ def xtabond(
         ``σ̂² = ê*'ê* / (2 (N* − k))`` over the *transformed* rows only
         (level residuals still contain α_i and carry no information about
         σ²). ``xtabond2`` divides by ``2 N*`` instead, so its Sargan sits a
-        factor ``N*/(N* − k)`` higher; the Hansen J, which has no such free
-        scale, matches ``xtabond2`` exactly.
+        factor ``N*/(N* − k)`` higher; ``sigma2_divisor='n'`` reproduces it.
+        The Hansen J, which has no such free scale, matches ``xtabond2``
+        exactly.
 
     Examples
     --------
@@ -341,10 +438,10 @@ def xtabond(
     fixed effects α_i, then uses lagged levels Y_{i,t-2}, Y_{i,t-3}, ...
     as a block-diagonal set of GMM instruments for ΔY_{i,t-1}.
 
-    No constant / time trend is included (unlike Stata's *default*
+    No constant is included by default (unlike Stata's *default*
     ``xtabond``, which adds a ``_cons`` via a level moment). This matches
-    Stata's ``xtabond ..., noconstant``; the reported ρ / β coefficients
-    are identical to Stata's ``_cons`` run when the series has no drift.
+    Stata's ``xtabond ..., noconstant``; ``constant=True`` gives Stata's
+    default. The ρ / β coefficients are the same in the two runs.
 
     **Missing values are handled per variable, not per row.** A covariate
     that is unobserved at period *t* costs only the equations that need it;
@@ -375,7 +472,10 @@ def xtabond(
       Sargan (one-step) is not robust to heteroskedasticity; prefer the
       two-step Hansen J when that is a concern.
     - **Instrument count**: reported in ``model_info['n_instruments']``;
-      a warning fires when it reaches the number of units.
+      a warning fires when it reaches the number of units. The degrees of
+      freedom of the Sargan and Hansen tests use
+      ``model_info['instrument_rank']``, the number of linearly independent
+      instruments; Stata drops the redundant columns and prints that number.
 
     See Roodman (2009, *Stata Journal*) for practical guidance.
 
@@ -393,6 +493,8 @@ def xtabond(
         )
 
     robust = _require_bool(robust, argument="robust")
+    if time_dummy_rule is None:
+        time_dummy_rule = "xtabond2"
 
     fit = fit_dynamic_panel(
         data,
@@ -418,25 +520,36 @@ def xtabond(
         iter_maxiter=iter_maxiter,
         ah_instrument=ah_instrument,
         constant=constant,
+        time_dummy_rule=time_dummy_rule,
         h=h,
         iv_equation=iv_equation,
         stacklevel=3,
+        iv_instruments=iv_instruments,
+        instrumented=instrumented,
+        sample=sample,
+        iv_missing=iv_missing,
+        singular_weight=singular_weight,
+        small=_require_bool(small, argument="small"),
+        artests=artests,
+        sigma2_divisor=sigma2_divisor,
     )
 
     beta = np.asarray(fit["beta"], dtype=float)
     se = np.asarray(fit["se"], dtype=float)
     names = list(fit["names"])
 
-    z_crit = stats.norm.ppf(1 - alpha / 2)
+    # reference distribution: normal, or t with small=True
+    dist = stats.norm if fit["df_small"] is None else stats.t(fit["df_small"])
+    z_crit = dist.ppf(1 - alpha / 2)
     rho = float(beta[0])
     rho_se = float(se[0])
     z_val = rho / rho_se if rho_se > 0 else np.nan
-    pvalue = float(2 * stats.norm.sf(abs(z_val))) if np.isfinite(z_val) else np.nan
+    pvalue = float(2 * dist.sf(abs(z_val))) if np.isfinite(z_val) else np.nan
     ci = (rho - z_crit * rho_se, rho + z_crit * rho_se)
 
     with np.errstate(divide="ignore", invalid="ignore"):
         z_stats = np.where(se > 0, beta / se, np.nan)
-    pvals = 2 * stats.norm.sf(np.abs(z_stats))
+    pvals = 2 * dist.sf(np.abs(z_stats))
     detail = pd.DataFrame(
         {
             "variable": names,
@@ -485,8 +598,11 @@ def xtabond(
         "ah_instrument": fit["ah_instrument"],
         "n_obs": fit["n_obs"],
         "n_instruments": fit["n_instruments"],
+        "instrument_rank": fit["instrument_rank"],
         "n_regressors": fit["n_params"],
         "gmm_lags": fit["gmm_lags"],
+        "sample": sample,
+        "singular_weight": singular_weight,
         "ar1_z": ar1["z"],
         "ar1_p": ar1["pvalue"],
         "ar2_z": ar2["z"],
@@ -498,12 +614,20 @@ def xtabond(
         "hansen_df": hansen["df"],
         "difference_in_hansen": fit["difference_in_hansen"],
         "hansen_p": hansen["pvalue"],
+        "small_sample": fit["small"],
+        "artests": max(fit["artests"], 2),
+        "sigma2_divisor": sigma2_divisor,
+        "sigma2": fit["sigma2"],
     }
+    for order, test in enumerate(fit["ar_tests"][2:], start=3):
+        model_info[f"ar{order}_z"] = test["z"]
+        model_info[f"ar{order}_p"] = test["pvalue"]
+    if fit["df_small"] is not None:
+        model_info["df_inference"] = fit["df_small"]
     for key, note in (
         ("gap_warning", fit["gap_warning"]),
         ("instrument_warning", fit["instrument_warning"]),
         ("hansen_warning", fit["hansen_warning"]),
-        ("ar_note", fit["ar_note"]),
     ):
         if note:
             model_info[key] = note
@@ -613,6 +737,7 @@ def xtdpdsys(
     """
     kwargs.setdefault("iv_equation", "diff")
     kwargs.setdefault("h", 2)
+    kwargs.setdefault("time_dummy_rule", "xtdpd")
     return xtabond(
         data=data,
         y=y,

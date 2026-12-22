@@ -135,36 +135,28 @@
 \Shorttitle{\statspai{}: Validation-Tiered \proglang{Python} Causal Inference}
 
 \Abstract{
-\statspai{} is a \proglang{Python} package for applied causal inference and
-econometrics. One import provides regression with robust and clustered
-inference, instrumental variables, high-dimensional fixed effects, staggered
-difference-in-differences, regression discontinuity, synthetic control,
-double machine learning, causal forests, and matching. Its mature result classes share
-reporting and sensitivity analysis, and a machine-readable registry
-describes its functions to users and to language-model agents. A package of
-this breadth invites a question that a test suite does not answer for the
-user: was the model just fitted, with this variant and this standard error,
-ever compared with a reference implementation? \statspai{} is designed so
-that the question can be put to the software. Each function carries an
-evidence label, and \code{sp.validation\_scope} reads a fitted object and
-reports which reference runs covered its configuration and which outputs
-they compared. A limited-information maximum likelihood fit with HC3 errors,
-for example, is reported as covered for the coefficient and not covered for
-its standard error. The evidence behind the labels compares
-\RParityModuleCount{} method modules with their \proglang{R} implementations
-on identical data, \StataParityModuleCount{} of them also with
-\proglang{Stata}; \RParityStrictCount{} of the \RParityModuleCount{} agree
-on their headline estimates within the same-data tolerance. A call trace establishes which implementation
-ran in each module, and that none handed the computation to its reference. The causal forest, whose estimates depend
-on a seed, is held to seed-replicated equivalence, and Monte Carlo coverage is reported where
-intervals under-cover as well as where they do not. The reach of the
-strongest checks is limited and stated: the configuration-level query covers
-40 entry points, and the traced modules back \ParityTrackACertifiedCount{}
-of the \RegistryCertified{} functions labelled \code{certified}. Building
-the checks exposed defects that agreement of numbers had missed.
-Seven worked examples, executed as printed, and a licence-free replication path
-accompany the article. The agent-facing interface is evaluated by mechanical
-and contractual checks, not by agent behaviour.
+A reference comparison may establish agreement for a coefficient
+while leaving its standard error unchecked. How can users tell which
+evidence applies to a fitted model? \statspai{}, a \proglang{Python} package
+for causal inference and econometrics, links function-level evidence labels
+to records of the implementations, options, and outputs examined. For 40
+entry points, \code{sp.validation\_scope} reads the fitted object and
+reports coverage by output. For example, the reference comparison for a
+limited-information maximum likelihood fit with HC3 standard errors covers
+only the coefficient. We compare \RParityModuleCount{} method modules with
+\proglang{R} on identical data and \StataParityModuleCount{} of these with
+\proglang{Stata}. Headline estimates agree with \proglang{R} within the
+specified tolerances in \RParityStrictCount{} modules. Call traces show that
+none delegated estimation to its reference. These traces support
+\ParityTrackACertifiedCount{} of the \RegistryCertified{} functions labelled
+\code{certified}. We assess causal forests across random seeds and use
+repeated samples to identify settings in which confidence intervals miss
+their nominal coverage. Checking how the software assigns evidence also
+revealed defects that numerical comparisons alone had missed. Seven
+executable examples illustrate the shared reporting interface across
+designs. We test the machine-readable registry and agent interface for
+consistency and protocol compliance. Agent behaviour remains untested.
+A licence-free replication path rebuilds the article from archived results. Rerunning the \proglang{Stata} comparisons requires a licence.
 }
 
 \Keywords{causal inference, applied econometrics, software validation,
@@ -204,4 +196,6 @@ and contractual checks, not by agent behaviour.
 
 \input{sections/appendix.tex}
 
+% Keep both author addresses together in the JSS end matter.
+\Needspace*{20\baselineskip}
 \end{document}

@@ -236,7 +236,10 @@ REMEDIATIONS: List[Dict[str, Any]] = [
     },
     # --- RD: McCrary / manipulation ---
     {
-        "match": r"(mccrary|manipulation|density discontinuity).{0,40}(reject|significant|detect)",
+        "match": (
+            r"(mccrary|manipulation|density discontinuity).{0,40}(reject|significant|"
+            r"detect)"
+        ),
         "category": "mccrary_reject",
         "diagnosis": (
             "Running-variable density has a discontinuity at the "
@@ -245,7 +248,8 @@ REMEDIATIONS: List[Dict[str, Any]] = [
             "confounded with selection."
         ),
         "fix": (
-            "Try sp.rd_donut to exclude units just around the cutoff, "
+            "Try sp.rdrobust(..., donut=h) to exclude units just around the "
+            "cutoff, "
             "or sp.bounds for partial identification.  Investigate the "
             "mechanism — administrative rounding often causes benign "
             "discontinuities."
@@ -253,7 +257,10 @@ REMEDIATIONS: List[Dict[str, Any]] = [
     },
     # --- DML: orthogonality / score mean ≠ 0 ---
     {
-        "match": r"(orthogonal.{0,20}(fail|violat)|score mean.{0,10}\u2260|score mean.{0,10}!=|dml.*bias)",
+        "match": (
+            r"(orthogonal.{0,20}(fail|violat)|score mean.{0,10}\u2260|"
+            r"score mean.{0,10}!=|dml.*bias)"
+        ),
         "category": "dml_ortho_fail",
         "diagnosis": (
             "Double-ML nuisance estimates did not yield a zero-mean "
@@ -283,7 +290,10 @@ REMEDIATIONS: List[Dict[str, Any]] = [
     },
     # --- Matching / IPW: overlap violation ---
     {
-        "match": r"(overlap.{0,40}(violat|fail|thin|poor)|common support|extreme propensity)",
+        "match": (
+            r"(overlap.{0,40}(violat|fail|thin|poor)|common support|"
+            r"extreme propensity)"
+        ),
         "category": "overlap_violation",
         "diagnosis": (
             "Propensity-score overlap is thin — treated and control "
@@ -323,13 +333,16 @@ REMEDIATIONS: List[Dict[str, Any]] = [
         ),
         "fix": (
             "Tighten the caliper, add interactions / higher-order terms "
-            "to the PS model, or switch to sp.cem (coarsened exact "
-            "matching) or sp.ebalance (entropy balancing)."
+            "to the PS model, or switch to sp.match(..., method='cem') "
+            "(coarsened exact matching) or sp.ebalance (entropy balancing)."
         ),
     },
     # --- Synthetic control: poor pre-fit ---
     {
-        "match": r"(pre.?treatment rmse.{0,20}(large|high)|synth.{0,20}no.?fit|pre.fit poor)",
+        "match": (
+            r"(pre.?treatment rmse.{0,20}(large|high)|synth.{0,20}no.?fit|"
+            r"pre.fit poor)"
+        ),
         "category": "synth_no_pretrend_fit",
         "diagnosis": (
             "Pre-treatment RMSE is large relative to outcome scale — "
@@ -338,8 +351,8 @@ REMEDIATIONS: List[Dict[str, Any]] = [
         ),
         "fix": (
             "Expand the donor pool, add more pre-treatment predictors, "
-            "or switch to sp.synthdid (synthetic DiD) or sp.mscm "
-            "(multiple synthetic controls) which share information "
+            "or switch to sp.sdid (synthetic DiD) or sp.gsynth "
+            "(generalized synthetic control), which share information "
             "across treated units."
         ),
     },
@@ -398,14 +411,18 @@ REMEDIATIONS: List[Dict[str, Any]] = [
             "1-alpha level on validation data."
         ),
         "fix": (
-            "Increase the calibration-set share, use sp.jackknife_plus "
+            "Increase the calibration-set share, use "
+            "sp.conformal_regression(..., method='jackknife+') "
             "(Barber et al. 2021) instead of split-conformal, or "
             "switch to a more flexible nuisance learner."
         ),
     },
     # --- Sample / cohort too thin (expanded) ---
     {
-        "match": r"(thin cohort|single treated|only one treatment|cohort size.{0,10}[=<]\s*1)",
+        "match": (
+            r"(thin cohort|single treated|only one treatment|"
+            r"cohort size.{0,10}[=<]\s*1)"
+        ),
         "category": "small_cohort",
         "diagnosis": (
             "One or more cohorts has too few units to estimate "
@@ -420,7 +437,10 @@ REMEDIATIONS: List[Dict[str, Any]] = [
     },
     # --- Design unknown ---
     {
-        "match": r"(design.{0,20}(not inferr|unknown|ambiguous)|could not.{0,10}identif.{0,10}design)",
+        "match": (
+            r"(design.{0,20}(not inferr|unknown|ambiguous)|"
+            r"could not.{0,10}identif.{0,10}design)"
+        ),
         "category": "identification_unknown",
         "diagnosis": (
             "sp.recommend / sp.causal could not unambiguously infer "
@@ -520,7 +540,8 @@ REMEDIATIONS: List[Dict[str, Any]] = [
         ),
         "fix": (
             "Aggregate cohorts / use simpler estimator / collect more "
-            "data.  For inference, sp.wild_bootstrap or sp.cr2 handle "
+            "data.  For inference, sp.wild_cluster_bootstrap or sp.cr2_se "
+            "handle "
             "few-cluster scenarios better than sandwich."
         ),
     },

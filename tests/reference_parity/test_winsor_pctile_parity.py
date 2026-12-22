@@ -16,7 +16,17 @@ R 4.5.2 (``_fixtures/_generate_winsor_pctile_R.R``): ``quantile(type =
 2)`` on the same grid, and ``farr::winsorize`` / ``farr::truncate`` on
 ``1..100`` at the same two pairs.  R forms ``n * (p / 100)`` with a fuzz
 of four machine epsilons and differs from Stata at 13 of the 12,257 grid
-points; ``method='r'`` follows it.
+points.  ``method='r'`` followed it from 1.46.4 to 1.50 and was removed in
+1.51 (issue #60); the grid stays as the record of where the two differ.
+
+SAS (``method='sas'``): the ``PROC UNIVARIATE`` documentation defines
+``PCTLDEF=5``, the default, as the same type-2 rule with ``np = j + g`` and
+the mean of two order statistics when ``g = 0``.  That rule is checked here
+in exact rational arithmetic on the Stata grid.  One point is also measured:
+SAS 9.4M9 (``_fixtures/_generate_winsor_pctile_SAS.sas``, run by Ian Gow for
+issue #60) returns 7.5 for the 7th percentile of ``1..100``, with
+``PCTLDEF=`` omitted and with ``PCTLDEF=5``, where R returns 8.  The grid
+itself is not a SAS run.
 
 R 4.5.2 with farr 1.0.9000 (``_fixtures/_generate_winsor_infinite_R.R``):
 ``farr::winsorize`` and ``farr::truncate`` on vectors holding ``-Inf`` and
@@ -28,7 +38,9 @@ two, so the comparison is exact equality as well.
 from __future__ import annotations
 
 import json
+import math
 import pathlib
+from fractions import Fraction
 
 import numpy as np
 import pandas as pd
@@ -52,7 +64,11 @@ def _cuts(case):
 
 
 @pytest.mark.parametrize(
-    "method, file", [("stata", "winsor_pctile_Stata.csv"), ("r", "winsor_pctile_R.csv")]
+    "method, file",
+    [
+        ("stata", "winsor_pctile_Stata.csv"),
+        ("sas", "winsor_pctile_Stata.csv"),
+    ],
 )
 def test_percentile_is_the_reference_on_the_whole_grid(method, file):
     grid = pd.read_csv(_FIX / file)
@@ -68,7 +84,52 @@ def test_percentile_is_the_reference_on_the_whole_grid(method, file):
     assert not wrong, wrong[:5]
 
 
-def test_the_two_grids_differ_so_one_method_cannot_serve_both():
+def _pctldef5(n, p):
+    """SAS ``PCTLDEF=5`` on ``1..n`` in exact arithmetic: ``n p / 100 = j +
+    g``; the mean of the j-th and (j+1)-th values if ``g = 0``, else the
+    (j+1)-th (PROC UNIVARIATE, "Calculating Percentiles")."""
+    np_ = n * Fraction(str(p)) / 100
+    j = math.floor(np_)
+    if np_ == j:
+        return float(Fraction(max(j, 1) + min(j + 1, n), 2))
+    return float(j + 1)
+
+
+def test_sas_is_the_documented_pctldef5_rule_in_exact_arithmetic():
+    grid = pd.read_csv(_FIX / "winsor_pctile_Stata.csv")
+    wrong = []
+    for n, rows in grid.groupby("n"):
+        df = pd.DataFrame({"x": np.arange(1.0, n + 1)})
+        for p in rows["p"]:
+            got = sp.winsor(df, ["x"], cuts=(p, 100), method="sas")["x_w"].min()
+            if got != _pctldef5(n, p):
+                wrong.append((n, p, got, _pctldef5(n, p)))
+    assert not wrong, wrong[:5]
+    # the case from issue #60: 1..100 at the 7th percentile
+    assert _pctldef5(100, 7) == 7.5
+
+
+_SAS = json.loads((_FIX / "winsor_pctile_SAS.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("setting", ["default", "pctldef5"])
+def test_sas_matches_the_measured_sas_output(setting):
+    # SAS 9.4M9, PROC UNIVARIATE PCTLPTS=7 on 1..100 (issue #60)
+    want = _SAS["p7"][setting]
+    df = pd.DataFrame({"x": np.arange(1.0, 101)})
+    got = sp.winsor(df, ["x"], cuts=(_SAS["p"], 100), method="sas")["x_w"].min()
+    assert got == want == 7.5
+
+
+@pytest.mark.parametrize("method", ["r", "R"])
+def test_method_r_is_removed_and_points_to_sas(method):
+    df = pd.DataFrame({"x": np.arange(1.0, 101)})
+    with pytest.raises(sp.exceptions.MethodIncompatibility, match="removed") as err:
+        sp.winsor(df, ["x"], cuts=(7, 93), method=method)
+    assert "method='sas'" in err.value.recovery_hint
+
+
+def test_stata_and_r_grids_differ_only_at_uncommon_percentiles():
     keys = ["n", "p"]
     both = pd.read_csv(_FIX / "winsor_pctile_Stata.csv").merge(
         pd.read_csv(_FIX / "winsor_pctile_R.csv"), on=keys, suffixes=("_stata", "_r")
@@ -83,10 +144,10 @@ def test_the_two_grids_differ_so_one_method_cannot_serve_both():
     "method, file, lower",
     [
         ("stata", "winsor_pctile_winsor2_Stata.csv", 7.5),  # 7 and 8 averaged
-        ("r", "winsor_pctile_farr_R.csv", 8.0),  # 100 * 0.07 > 7: the 8th
+        ("sas", "winsor_pctile_winsor2_Stata.csv", 7.5),  # PCTLDEF=5, g = 0
     ],
 )
-def test_winsor2_and_farr_where_n_p_over_100_is_whole(method, file, lower):
+def test_winsor2_where_n_p_over_100_is_whole(method, file, lower):
     ref = pd.read_csv(_FIX / file)
     df = ref[["x"]].astype(float)
     a = sp.winsor(df, ["x"], cuts=(7, 93), method=method)["x_w"]
@@ -99,7 +160,7 @@ def test_winsor2_and_farr_where_n_p_over_100_is_whole(method, file, lower):
 
 @pytest.mark.parametrize("name", _CASES)
 @pytest.mark.parametrize("replace", [False, True])
-@pytest.mark.parametrize("method", ["stata", "r"])
+@pytest.mark.parametrize("method", ["stata", "sas"])
 def test_include_infinite_equals_farr(name, replace, method):
     case = _R[name]
     df = pd.DataFrame({"x": _num(case["x"])})

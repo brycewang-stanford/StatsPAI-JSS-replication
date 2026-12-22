@@ -154,12 +154,18 @@ def compute_data_hash(data: Any, length: int = 12) -> Optional[str]:
                             f"{data.index.name}"
                         ).encode()
                     )
-                    arr = np.ascontiguousarray(arr)
                     digest.update(str(arr.shape).encode())
                     digest.update(str(arr.dtype).encode())
-                    # The array's own buffer: the same bytes as ``tobytes()``
-                    # (so the same digest) without a copy of the frame.
-                    digest.update(memoryview(arr).cast("B"))
+                    # The array's own buffer, row by row: the same bytes as
+                    # ``tobytes()`` (so the same digest) without a copy of
+                    # the frame. A frame stored by column is turned over a
+                    # few thousand rows at a time, which stays in cache.
+                    step = len(arr) or 1
+                    if not arr.flags.c_contiguous:
+                        step = 4096
+                    for lo in range(0, len(arr), step):
+                        part = np.ascontiguousarray(arr[lo : lo + step])
+                        digest.update(memoryview(part).cast("B"))
                     return digest.hexdigest()[:length]
 
             row_h = pd.util.hash_pandas_object(data, index=True).values.tobytes()
@@ -724,8 +730,57 @@ _MISSING_BY_DESIGN = frozenset(
         "transport_weights",
         "mice",
         "heckman",
+        "inla",
+        "bayes_heckman",
+        "bayes_mvn",
     }
 )
+
+
+#: frames that already carried an edge-rows-only listwise note, by id
+_EDGE_NOTED: Dict[int, Any] = {}
+#: (function, incomplete columns) already noted on a bootstrap resample.
+_RESAMPLE_NOTED: set = set()
+#: (function, incomplete columns, columns of the frame) already noted at all;
+#: for rows lost to lags at the edges, the incomplete columns with their counts
+_NOTED: set = set()
+
+
+def _is_shift_column(data: Any, col: Any) -> bool:
+    """Whether ``data[col]`` is a lag, lead or difference of another column.
+
+    Its missing values must be one block at the start (lag, difference)
+    or the end (lead) of the frame, and the rest must equal another
+    numeric column shifted by the block length, or that column's
+    difference. Missing values that merely happen to sit in the first rows
+    are not a lag and keep their note on every fit.
+    """
+    import numpy as np
+    import pandas as pd
+
+    values = pd.to_numeric(data[col], errors="coerce").to_numpy(dtype=float)
+    miss = np.isnan(values)
+    n = len(values)
+    k = int(miss.sum())
+    if k == 0 or k >= n:
+        return False
+    lag = bool(miss[:k].all())
+    lead = bool(miss[n - k :].all())
+    if not (lag or lead):
+        return False
+    body = values[k:] if lag else values[: n - k]
+    for other in data.columns:
+        if other == col or not pd.api.types.is_numeric_dtype(data[other]):
+            continue
+        o = data[other].to_numpy(dtype=float)
+        if lag:
+            cands = (o[: n - k], o[k:] - o[: n - k])
+        else:
+            cands = (o[k:], o[k:] - o[: n - k])
+        for cand in cands:
+            if np.allclose(body, cand, rtol=1e-12, atol=0.0, equal_nan=True):
+                return True
+    return False
 
 
 def _note_listwise_deletion(
@@ -745,6 +800,7 @@ def _note_listwise_deletion(
     sample for other reasons do not match and stay silent. Never raises.
     """
     try:
+        import numpy as np
         import pandas as pd
 
         if function.split(".")[-1] in _MISSING_BY_DESIGN:
@@ -762,7 +818,17 @@ def _note_listwise_deletion(
         if nobs is None or nobs != len(data) - n_dropped:
             return
         by_column = {c: int(n) for c, n in incomplete.sum().items() if n}
+        rows = incomplete.any(axis=1).to_numpy()
+        head = int(np.argmin(rows)) if not rows.all() else len(rows)
+        tail = int(np.argmin(rows[::-1])) if not rows.all() else len(rows)
+        edge_only = (
+            head + tail == n_dropped
+            and n_dropped < len(rows)
+            and all(_is_shift_column(data, c) for c in by_column)
+        )
         info = {"n_rows_dropped_missing": n_dropped, "missing_by_column": by_column}
+        if edge_only:
+            info["edge_rows_only"] = True
         model_info = getattr(result, "model_info", None)
         if isinstance(model_info, dict):
             model_info.setdefault("listwise_deletion", info)
@@ -775,10 +841,71 @@ def _note_listwise_deletion(
         return  # sp.silence(...): recorded in model_info, not warned
 
     name = function.split(".")[-1]
+    edge_note = ""
+    if edge_only:
+        # Rows dropped only at the start / end of the frame are what a lag,
+        # lead or difference leaves (sp.lag, x.shift(1)): one note per frame,
+        # not one per regression (Wooldridge ch. 11, 12 and 18 printed a
+        # dozen each). Interior gaps are reported every time.
+        key = id(data)
+        seen = _EDGE_NOTED.get(key)
+        if seen is not None and seen() is data:
+            return
+        # Expanding windows df.iloc[:t] are new frames with the same lag at
+        # the start: the same note, for every t.
+        ekey = (
+            name,
+            tuple(sorted((str(c), k) for c, k in by_column.items())),
+            tuple(sorted(map(str, data.columns))),
+        )
+        if ekey in _NOTED:
+            return
+        if len(_NOTED) < 4096:
+            _NOTED.add(ekey)
+        try:
+            import weakref
+
+            _EDGE_NOTED[key] = weakref.ref(data)
+        except TypeError:
+            pass
+        edge_note = (
+            " The dropped rows are all at the start or end of the data, as "
+            "lags, leads and differences leave them; further notes of this "
+            "kind for this data are not repeated."
+        )
+    from ..core._spec_counter import is_resample, rows_drawn_with_replacement
+
+    if is_resample(data):
+        # A bootstrap loop fits the same model on a new resample each time
+        # (What If, ch. 12-17: 500 notes for 500 replicates). One note per
+        # function and set of incomplete columns.
+        rkey = (name, tuple(sorted(map(str, by_column))))
+        if rkey in _RESAMPLE_NOTED:
+            return
+        if len(_RESAMPLE_NOTED) < 4096:
+            _RESAMPLE_NOTED.add(rkey)
+        edge_note = (
+            " The data has repeated row labels (a resample drawn with "
+            "replacement); further notes of this kind for this function "
+            "and these columns are not repeated."
+        )
+    elif not edge_only:
+        # The same loop with ``reset_index(drop=True)``: the labels are
+        # unique, the rows are not. A frame of other observations (a Monte
+        # Carlo draw, the next group) has no repeated rows and is noted.
+        nkey = (
+            name,
+            tuple(sorted(map(str, by_column))),
+            tuple(sorted(map(str, data.columns))),
+        )
+        if nkey in _NOTED and rows_drawn_with_replacement(data, used):
+            return
+        if len(_NOTED) < 4096:
+            _NOTED.add(nkey)
     warnings.warn(
         AssumptionWarning(
             f"{name}: {n_dropped} of {len(data)} rows dropped for missing "
-            f"values (listwise deletion) -- by column: {by_column}.",
+            f"values (listwise deletion) -- by column: {by_column}." + edge_note,
             recovery_hint=(
                 "Estimates use complete cases only, which is unbiased only if "
                 "missingness is unrelated to the outcome given the model's "

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import warnings
 from numbers import Real
-from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, cast
 
 import numpy as np
 import pandas as pd
@@ -58,6 +58,7 @@ from ._core import require_bool as _require_bool
 from ._core import weight_influence as _weight_influence
 from ._cs_rcs import cs_repeated_cross_sections as _callaway_santanna_rcs
 from ._cs_rcs import gt_cells as _get_gt_pairs
+from ._cs_tv_weights import check_weights_period, unit_period_weights
 from ._validate import inference_note as _inference_note
 from ._validate import require_constant_cohort as _require_constant_cohort
 from ._validate import warn_zero_cohort_is_a_period as _warn_zero_cohort_is_a_period
@@ -97,6 +98,41 @@ _DEFAULT_PSCORE_TRIM = 0.995
 #: is reached here as ``'ipw_abadie'``. ``'drimp'`` is the improved doubly
 #: robust estimator (``DRDID::drdid_imp_panel``, Stata's ``method(drimp)``).
 _ESTIMATORS = ("dr", "drimp", "ipw", "stdipw", "ipw_abadie", "reg")
+
+#: Stata ``csdid``'s ``method()`` names -> ``estimator=``, read by the
+#: ``method=`` argument and by the ``sp.stata`` / ``sp.from_stata``
+#: translation of ``csdid``. ``method(ipw)`` is Abadie's IPW
+#: (``'ipw_abadie'``), not this function's ``estimator='ipw'``.
+CSDID_METHODS = {
+    "dripw": "dr",
+    "drimp": "drimp",
+    "reg": "reg",
+    "stdipw": "stdipw",
+    "ipw": "ipw_abadie",
+}
+
+
+def _estimator_from_csdid_method(
+    method: Any, estimator: str, *, estimator_explicit: bool
+) -> str:
+    """``method=`` (csdid's vocabulary) -> ``estimator=`` (R ``did``'s)."""
+    if estimator_explicit:
+        raise MethodIncompatibility(
+            "callaway_santanna: pass either estimator= (R did names) or "
+            "method= (Stata csdid names), not both.",
+            recovery_hint="Drop one of estimator= / method=.",
+            diagnostics={"estimator": estimator, "method": method},
+        )
+    key = method.lower() if isinstance(method, str) else method
+    if key not in CSDID_METHODS:
+        raise MethodIncompatibility(
+            f"callaway_santanna: method={method!r} is not a Stata csdid "
+            f"method; csdid's are {sorted(CSDID_METHODS)}. R did's names "
+            f"go in estimator=, one of {list(_ESTIMATORS)}.",
+            recovery_hint="Use method='dripw' (csdid's default) or " "estimator='dr'.",
+            diagnostics={"method": method, "valid": sorted(CSDID_METHODS)},
+        )
+    return CSDID_METHODS[key]
 
 
 def _require_dataframe(data: Any, *, function: str) -> pd.DataFrame:
@@ -296,6 +332,8 @@ def callaway_santanna(
     parity: Optional[Literal["r", "stata"]] = None,
     *,
     missing: MissingPolicy = "drop",
+    weights_period: Literal["constant", "base", "earlier"] = "constant",
+    method: Optional[Literal["dripw", "drimp", "reg", "stdipw", "ipw"]] = None,
 ) -> CausalResult:
     """
     Callaway & Sant'Anna (2021) estimator for staggered DID.
@@ -356,9 +394,29 @@ def callaway_santanna(
         robustness check.
 
         Must be constant within unit; a time-varying column raises
-        :class:`~statspai.exceptions.MethodIncompatibility`. Weights are
+        :class:`~statspai.exceptions.MethodIncompatibility` unless
+        ``weights_period=`` says which period's weight counts. Weights are
         renormalised to mean 1 over the estimation sample, matching
         ``DRDID``/``did``, so the reported ATT is scale-invariant.
+    weights_period : {'constant', 'base', 'earlier'}, default 'constant'
+        Which row's weight an ATT(g, t) uses when ``weights`` changes over
+        time.
+
+        - ``'constant'`` requires one weight per unit and raises otherwise.
+        - ``'base'`` takes the weight of the cell's base period.
+        - ``'earlier'`` takes the weight of the earlier of the cell's two
+          periods, the rule of Stata ``csdid [iw=]``. It differs from
+          ``'base'`` only in the pre-treatment cells of
+          ``base_period='universal'`` (``csdid, long2``), whose base period
+          is the later one.
+
+        The last two weight the cohorts in an aggregate by each unit's mean
+        weight over its observed periods. They drop the rows without a
+        weight, with a warning, and accept an unbalanced panel under
+        ``balance='pair'``; add ``parity='stata'`` to aggregate with csdid's
+        per-cell weight mass, ATT(g, t), standard errors and every ``estat``
+        aggregate then equal csdid's. They need ``panel=True`` and no
+        ``design=``.
     estimator : str, default 'dr'
         Estimation method, one of:
 
@@ -387,6 +445,15 @@ def callaway_santanna(
            ``'ipw'`` means the stabilized estimator. Migrating a
            ``method(ipw)`` script means writing ``estimator='ipw_abadie'``;
            the two differ by O(1e-4) on ``mpdta``.
+    method : {'dripw', 'drimp', 'reg', 'stdipw', 'ipw'}, optional
+        The estimator in Stata ``csdid``'s ``method()`` vocabulary, for
+        code written from a ``csdid`` habit: ``'dripw'`` (csdid's
+        default) is ``estimator='dr'``, ``'drimp'``, ``'reg'`` and
+        ``'stdipw'`` keep their names, and ``'ipw'`` is csdid's Abadie
+        IPW, ``estimator='ipw_abadie'``. Pass it or ``estimator=``, not
+        both. Case is ignored.
+
+        .. versionadded:: 1.56.1
     control_group : str, default 'nevertreated'
         Comparison group: 'nevertreated' or 'notyettreated'. With
         'nevertreated' and fewer than five never-treated units plus one
@@ -733,6 +800,9 @@ def callaway_santanna(
             callaway_santanna, _args, design, function="sp.callaway_santanna"
         )
     data = _require_dataframe(data, function="callaway_santanna")
+    weights_period = check_weights_period(
+        weights_period, weights=weights, panel=panel, design=design
+    )
     variance_convention = _require_string_option(
         variance_convention,
         argument="variance_convention",
@@ -788,6 +858,10 @@ def callaway_santanna(
     # raises there.
     parity = _conv.require_parity(parity, function="callaway_santanna")
     _explicit = _conv.explicit_args()
+    if method is not None:
+        estimator = _estimator_from_csdid_method(
+            method, estimator, estimator_explicit="estimator" in _explicit
+        )
     base_period_explicit = "base_period" in _explicit
     _resolved_conv = _conv.resolve_fit_parity(
         parity,
@@ -930,9 +1004,15 @@ def callaway_santanna(
     # Drop unusable rows before any other validation so the never-treated,
     # cohort, and (g, t)-pair checks below all see the real estimation sample
     # rather than rows the estimator would silently discard.
+    # A weight that belongs to the row (weights_period='base' or
+    # 'earlier') decides with the
+    # outcome whether the row is usable, as Stata's estimation sample does.
+    _row_weight: List[str] = (
+        [cast(str, weights)] if weights_period != "constant" and weights in data else []
+    )
     data = _drop_unusable_rows(
         data,
-        columns=[y, t, i, *(x or [])],
+        columns=[y, t, i, *(x or []), *_row_weight],
         function="callaway_santanna",
     )
     x = _independent_covariates(data, x, function="callaway_santanna")
@@ -1126,6 +1206,15 @@ def callaway_santanna(
             recovery_hint="Pass balance='full' to keep the complete units "
             "(the others then contribute zero but keep their PSUs).",
         )
+    if use_unbalanced and weights_period != "constant":
+        raise MethodIncompatibility(
+            f"callaway_santanna: weights_period={weights_period!r} weights "
+            "within-unit differences, which allow_unbalanced_panel / balance='none' "
+            "does not form.",
+            recovery_hint="Pass balance='pair' (the default) to use every unit "
+            "seen in a cell's two periods, or balance='full' to keep the "
+            "complete units.",
+        )
     if (not panel) or use_unbalanced:
         _rcs_result = _callaway_santanna_rcs(
             data=data,
@@ -1189,8 +1278,17 @@ def callaway_santanna(
 
     # 1. Prepare panel data
     y_wide, unit_info, time_periods, cohorts, n_units, unit_weights = _prepare_panel(
-        data, y, g, t, i, x, weights
+        data, y, g, t, i, x, weights if weights_period == "constant" else None
     )
+    base_weights: Optional[pd.DataFrame] = None
+    if weights_period != "constant":
+        # csdid's rule for a weight that changes within unit: each ATT(g, t)
+        # takes the weight of one of its two rows, the aggregates the unit's
+        # mean weight (did/_cs_tv_weights.py).
+        assert weights is not None
+        unit_weights, base_weights = unit_period_weights(
+            data, i, t, weights, unit_info.index, time_periods
+        )
     cohorts = [c for c in cohorts if not any(c == e for e in excluded_cohorts)]
     unbalanced_panel = bool(y_wide.isna().to_numpy().any())
 
@@ -1245,7 +1343,13 @@ def callaway_santanna(
             n_units,
             notyet_cutoff,
             pscore_trim,
-            unit_weights,
+            (
+                unit_weights
+                if base_weights is None
+                else base_weights[
+                    base_val if weights_period == "base" else min(base_val, t_val)
+                ].to_numpy(dtype=float)
+            ),
             anticipation=anticipation,
             x_wide=x_wide,
         )
@@ -1257,8 +1361,6 @@ def callaway_santanna(
                 )
             )
 
-        pval = 2 * stats.norm.sf(abs(att / se)) if se > 0 else 1.0
-
         gt_results.append(
             {
                 "group": g_val,
@@ -1267,13 +1369,18 @@ def callaway_santanna(
                 "se": se,
                 "ci_lower": att - z_crit * se,
                 "ci_upper": att + z_crit * se,
-                "pvalue": pval,
+                "pvalue": 1.0,
                 "relative_time": t_val - g_val,
             }
         )
         inf_funcs_list.append(inf_func)
 
     detail = pd.DataFrame(gt_results)
+    _att, _se = (detail[c].to_numpy(dtype=float) for c in ("att", "se"))
+    _pos = _se > 0
+    _pvalue = np.ones(len(detail))
+    _pvalue[_pos] = 2 * stats.norm.sf(np.abs(_att[_pos] / _se[_pos]))
+    detail["pvalue"] = _pvalue
     detail, inf_funcs_list, dropped_cells = _drop_unidentified_cells(
         detail, inf_funcs_list
     )
@@ -1489,6 +1596,7 @@ def callaway_santanna(
         ),
         "weights": weights,
         "weighted": weights is not None,
+        "weights_period": weights_period if weights is not None else None,
         "covariates": list(x) if x else None,
         "n_units": n_units,
         # Treated *clusters*, not cohorts: what the few-treated-cluster
@@ -1894,8 +2002,10 @@ def _prepare_unit_weights(
             "share of the target population, so they must be constant "
             "within unit.",
             recovery_hint=(
-                "Use a fixed baseline weight (e.g. base-year population) "
-                "rather than a time-varying one."
+                "Use a fixed baseline weight (e.g. base-year population), "
+                "or pass weights_period='base' to weight each ATT(g, t) by "
+                "the base-period weight, as Stata csdid does with a "
+                "time-varying [iw=]."
             ),
             diagnostics={"weights": weights_col, "n_varying": int(len(varying))},
         )
@@ -1972,6 +2082,13 @@ def _drop_unidentified_cells(
     )
 
 
+def _float_array(column: pd.Series) -> np.ndarray:
+    """A column as float64, with every kind of missing value as NaN."""
+    if column.dtype == np.float64:
+        return column.to_numpy()
+    return column.to_numpy(dtype=float, na_value=np.nan)
+
+
 def _estimate_single_att(
     y_wide: pd.DataFrame,
     unit_info: pd.DataFrame,
@@ -1989,9 +2106,13 @@ def _estimate_single_att(
     anticipation: int = 0,
     x_wide: Optional[Dict[str, pd.DataFrame]] = None,
 ) -> Tuple[float, float, np.ndarray]:
-    """Estimate a single ATT(g,t) and return (att, se, influence_func)."""
+    """Estimate a single ATT(g,t) and return (att, se, influence_func).
 
-    g_series = unit_info[g_col]
+    Everything below runs on arrays: aligned pandas Series operations cost
+    more than the estimator itself on a small panel with many cells.
+    """
+    # Rows of ``y_wide`` and ``unit_info`` are both the sorted unit ids.
+    g_series = unit_info[g_col].to_numpy()
 
     # Treatment indicator: units first treated at g_val
     is_treated = g_series == g_val
@@ -2038,10 +2159,10 @@ def _estimate_single_att(
     if t_val not in y_wide.columns or base_val not in y_wide.columns:
         return 0.0, np.inf, np.zeros(n_total)
 
-    dy = y_wide[t_val] - y_wide[base_val]
+    dy = _float_array(y_wide[t_val]) - _float_array(y_wide[base_val])
 
     # Valid units: in a relevant group AND observed in both periods
-    relevant = (is_treated | is_control) & dy.notna()
+    relevant = (is_treated | is_control) & ~np.isnan(dy)
     x_cell = None
     if x_cols and x_wide is not None:
         # time-varying covariates: the value in the earlier period of the pair
@@ -2054,8 +2175,8 @@ def _estimate_single_att(
     if n_rel < 5:
         return 0.0, np.inf, np.zeros(n_total)
 
-    dy_sub = dy[relevant].values
-    d_sub = is_treated[relevant].values.astype(float)
+    dy_sub = dy[relevant]
+    d_sub = is_treated[relevant].astype(float)
     n1 = d_sub.sum()
     n0 = n_rel - n1
 
@@ -2065,7 +2186,7 @@ def _estimate_single_att(
     if unit_weights is None:
         w_sub = np.ones(int(n_rel), dtype=float)
     else:
-        w_sub = np.asarray(unit_weights, dtype=float)[relevant.values]
+        w_sub = np.asarray(unit_weights, dtype=float)[relevant]
         w_mean = w_sub.mean()
         if w_mean <= 0:
             return 0.0, np.inf, np.zeros(n_total)
@@ -2078,7 +2199,7 @@ def _estimate_single_att(
     x_sub = None
     if x_cols:
         if x_cell is not None:
-            x_sub = x_cell[relevant.to_numpy()]
+            x_sub = x_cell[relevant]
         else:
             x_sub = unit_info.loc[relevant, x_cols].values.astype(float)
         # Drop covariates with zero variance
@@ -2110,8 +2231,7 @@ def _estimate_single_att(
     # n_total / n_rel factor, simple-ATT aggregation treats the shared
     # control influence too weakly and systematically understates SEs.
     inf_full = np.zeros(n_total)
-    relevant_idx = np.where(relevant.values)[0]
-    inf_full[relevant_idx] = inf_local * (n_total / n_rel)
+    inf_full[relevant] = inf_local * (n_total / n_rel)
 
     return att, se, inf_full
 
@@ -2320,6 +2440,11 @@ def _dr_att(
     treated = _drc.HajekMean(a_1, resid)
     comparison = _drc.HajekMean(a_0, resid)
     att = treated.theta - comparison.theta
+    if x is None:
+        # Both nuisance fits are constants, so both gradients are zero:
+        # E[a_0]/E[a_0] - E[a_1]/E[a_1], and E[a_0 (r - eta_c)].
+        influence = treated.influence - comparison.influence
+        return float(att), _drc.se_from_influence(influence), influence
 
     effect = _dr_estimation_effect(
         dy=dy,
@@ -3135,34 +3260,35 @@ def _aggregate_event_study(
 
     rows = []
     psi_cols: List[np.ndarray] = []
+    rel_arr = detail["relative_time"].to_numpy()
+    group_arr = detail["group"].to_numpy()
+    att_arr = detail["att"].to_numpy(dtype=float)
+    se_arr = detail["se"].to_numpy(dtype=float)
+    size_arr = detail["group"].map(cohort_sizes).to_numpy(dtype=float)
     for e in relative_times:
-        mask = detail["relative_time"] == e
-        sub = detail[mask]
-        if len(sub) == 0:
+        col_idx = np.flatnonzero(rel_arr == e)
+        if len(col_idx) == 0:
             continue
 
-        weights = sub["group"].map(cohort_sizes).values.astype(float)
+        weights = size_arr[col_idx]
         w_sum = weights.sum()
         if w_sum == 0:
             continue
         weights = weights / w_sum
 
-        att_e = float(np.average(sub["att"].values, weights=weights))
+        att_e = float(np.average(att_arr[col_idx], weights=weights))
 
         if inf_matrix is not None:
-            col_idx = np.where(mask.values)[0]
             inf_e = inf_matrix[:, col_idx] @ weights
             if unit_cohorts is not None and len(unit_cohorts) == inf_matrix.shape[0]:
                 pg, ind = _cohort_share_context(
-                    sub["group"].values, unit_cohorts, unit_weights
+                    group_arr[col_idx], unit_cohorts, unit_weights
                 )
-                inf_e = inf_e + _weight_influence(pg, ind) @ (
-                    sub["att"].values.astype(float)
-                )
+                inf_e = inf_e + _weight_influence(pg, ind) @ att_arr[col_idx]
             se_e = float(influence_se_did(inf_e, n_total, cluster_ids))
             psi_cols.append(inf_e)
         else:
-            se_e = float(np.sqrt(np.average(sub["se"].values ** 2, weights=weights)))
+            se_e = float(np.sqrt(np.average(se_arr[col_idx] ** 2, weights=weights)))
 
         pval = float(2 * stats.norm.sf(abs(att_e / se_e))) if se_e > 0 else 1.0
 

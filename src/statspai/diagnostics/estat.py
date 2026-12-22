@@ -49,7 +49,7 @@ Sargan / Hansen J, ``"firststage"`` for the first-stage F) take an IV result:
 >>> iv_res = sp.ivreg("y ~ (d ~ z)", data=iv_df)
 >>> fs = sp.estat(iv_res, "firststage", print_results=False)
 >>> fs["statistic_label"], bool(fs["statistic"] > 10)
-('F', True)
+('F(1, 498)', True)
 
 References
 ----------
@@ -71,11 +71,14 @@ import textwrap
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
+import pandas as pd
 from scipy import stats as sp_stats
 
 from ..exceptions import MethodIncompatibility
 from . import _estat_regression as _reg
+from ._estat_count import estat_gof
 from ._estat_did import DID_AGGREGATIONS, estat_did_aggregate
+from .gqtest import _gq_from_estat
 
 # ======================================================================
 #  Line characters for pretty-printing
@@ -114,13 +117,21 @@ def estat(
     test : str
         Name of the diagnostic test.  One of ``'hettest'``, ``'white'``,
         ``'imtest'`` (White's test with the skewness and kurtosis parts),
+        ``'gqtest'`` (Goldfeld-Quandt, ordered by the regressor named in
+        ``variables``; :func:`statspai.gqtest` has the other options),
         ``'reset'``, ``'ovtest'``, ``'bgodfrey'``, ``'durbinalt'`` (Durbin's
         alternative test), ``'archlm'`` (Engle's LM test for ARCH effects),
         ``'dwatson'``, ``'vif'``, ``'beta'`` (standardized coefficients, Stata
         ``regress, beta``),
         ``'ic'``, ``'linktest'``, ``'normality'``, ``'leverage'``,
         ``'endogenous'``, ``'overid'``, ``'firststage'``,
-        ``'classification'`` (after ``sp.logit`` / ``sp.probit``), ``'all'``.
+        ``'classification'`` (after ``sp.logit`` / ``sp.probit``; after a
+        fit with ``weights_as='frequency'`` and whole-number weights, the
+        counts are weighted as Stata's ``[fweight=]``), ``'gof'`` (after
+        ``sp.poisson`` or ``sp.glm(family='poisson')`` the deviance and
+        Pearson goodness-of-fit tests; after ``sp.logit`` / ``sp.probit``
+        :func:`statspai.logit_gof`; after ``sp.ologit`` and the other
+        ordered models :func:`statspai.ordinal_gof`), ``'all'``.
         After ``sp.var``: ``'varlmar'`` (LM test for residual
         autocorrelation, at lag orders 1 .. ``lags``),
         ``'varwle'`` (lag exclusion), ``'varstable'`` (eigenvalues),
@@ -141,7 +152,7 @@ def estat(
     powers : int, default 3
         Highest power added by the RESET test (``3`` adds the square and the
         cube, as R's ``lmtest::resettest``; Stata's ``estat ovtest`` is
-        ``powers=4``).
+        ``powers=4`` or ``version='stata'``).
     alpha : float, default 0.05
         Significance level for interpretation strings.
     variables : {'rhs', 'fitted'}, list of str or ndarray, optional
@@ -151,16 +162,31 @@ def estat(
         regressors of the model. With ``'white'``, ``variables='fitted'``
         is the special form of White's test: the squared residuals on the
         fitted values and their squares, two restrictions whatever the
-        number of regressors.
-    version : {'iid', 'normal', 'fstat'}, default 'iid'
+        number of regressors. ``'gqtest'``: the variable to order by.
+        ``'endogenous'`` after ``sp.xtivreg(method='fe')``: the endogenous
+        regressors to test, the others staying instrumented (a chi-squared
+        statistic, Stata's ``dmexogxt varlist``). Other tests refuse
+        ``variables``.
+    version : {'iid', 'normal', 'fstat', 'stata'}, default 'iid'
         ``'iid'`` is Koenker's N R-squared, valid without normal errors;
         ``'normal'`` (``'hettest'`` only) is the original score statistic,
         the default of Stata's ``estat hettest``; ``'fstat'`` is the F
         statistic of the auxiliary regression, for ``'hettest'``,
-        ``'bgodfrey'``, ``'durbinalt'`` and ``'archlm'``.
+        ``'white'``, ``'bgodfrey'``, ``'durbinalt'`` and ``'archlm'``.
+        ``'stata'`` asks for what Stata 18 computes without options:
+        ``'hettest'`` becomes the ``'normal'`` test on the fitted values
+        (or on ``variables`` when given), ``'reset'`` uses ``powers=4``,
+        and ``'ic'`` after ``sp.glm`` with a gamma or inverse Gaussian
+        family takes the likelihood at dispersion 1. For the four other
+        tests above, and for ``'ic'`` after any other fit, the default is
+        already Stata's. Any other test refuses a ``version`` other than
+        ``'iid'``.
     rhs : bool, default False
-        ``'reset'`` only: add powers of the regressors instead of powers of
-        the fitted values (Stata's ``estat ovtest, rhs``).
+        ``'reset'``: add powers of the regressors instead of powers of the
+        fitted values (Stata's ``estat ovtest, rhs``). ``'hettest'``: the
+        same as ``variables='rhs'`` (Stata's ``estat hettest, rhs``), which
+        is already the default here; it cannot be combined with another
+        ``variables``. Other tests refuse ``rhs=True``.
     fill : {'zero', 'drop'}, default 'zero'
         ``'bgodfrey'`` only: the lagged residual of the first ``lags``
         observations is set to zero (the default of Stata and of R's
@@ -240,6 +266,85 @@ def estat(
         is_dynamic_panel_result,
     )
 
+    # version= is read by five tests only; elsewhere it was dropped without
+    # a word (sp.estat(r, 'reset', version='fstat') gave the chi2 form).
+    _versioned = ("hettest", "white", "bgodfrey", "durbinalt", "archlm")
+    version = str(version).lower()
+    stata = version == "stata"
+    if stata and test in _versioned + ("reset", "ic"):
+        if test == "hettest":
+            version = "normal"
+            if variables is None and not rhs:
+                variables = "fitted"
+        else:
+            version = "iid"
+        if test == "reset":
+            if powers not in (3, 4):
+                raise MethodIncompatibility(
+                    f"sp.estat reset: version='stata' is powers=4; got "
+                    f"powers={powers!r}.",
+                    recovery_hint="Pass powers= without version=.",
+                )
+            powers = 4
+    if version != "iid" and test not in _versioned:
+        raise MethodIncompatibility(
+            f"sp.estat {test}: version={version!r} is not an option of this " "test.",
+            recovery_hint="version= applies to "
+            + ", ".join(repr(t) for t in _versioned)
+            + " (and 'stata' to 'reset' and 'ic'); leave it out for this test.",
+        )
+
+    # variables= likewise: a subset named for another test was dropped, and
+    # the joint test came back under its name.
+    panel_iv = (getattr(result, "model_info", None) or {}).get("model_type") == (
+        "Panel IV"
+    )
+    if (
+        variables is not None
+        and test not in ("hettest", "white", "gqtest")
+        and not (test == "endogenous" and panel_iv)
+    ):
+        hint = (
+            "variables= applies to 'hettest', 'white' and 'gqtest'; leave it "
+            "out for this test."
+        )
+        if test == "endogenous":
+            hint = (
+                "The test here is joint over every endogenous regressor. To "
+                "test some of them, refit with the others instrumented and "
+                "add the first-stage residuals of the tested ones as "
+                "regressors: their joint significance is the test."
+            )
+        raise MethodIncompatibility(
+            f"sp.estat {test}: variables= is not an option of this test.",
+            recovery_hint=hint,
+        )
+    if test == "white" and variables is not None and not isinstance(variables, str):
+        raise MethodIncompatibility(
+            "sp.estat white: variables= takes 'rhs' or 'fitted'; White's test "
+            "uses every regressor.",
+            recovery_hint="Use 'hettest' with a list to test chosen regressors.",
+        )
+
+    # rhs= is read by 'reset' and 'hettest' only; elsewhere it was dropped
+    # without a word.
+    if rhs and test not in ("reset", "hettest", "all"):
+        raise MethodIncompatibility(
+            f"sp.estat {test}: rhs=True is not an option of this test.",
+            recovery_hint="rhs= applies to 'reset' (ovtest) and 'hettest'; "
+            "leave it out for this test.",
+        )
+    if rhs and test == "hettest":
+        if variables is not None and not (
+            isinstance(variables, str) and variables == "rhs"
+        ):
+            raise MethodIncompatibility(
+                "sp.estat hettest: rhs=True and variables= both choose what "
+                "the error variance may depend on.",
+                recovery_hint="Pass one of them: rhs=True is variables='rhs'.",
+            )
+        variables = "rhs"
+
     _dispatch = {
         "abond": lambda: estat_abond(result, alpha=alpha),
         "sargan": lambda: estat_sargan(result, alpha=alpha),
@@ -250,38 +355,45 @@ def estat(
         "white": lambda: _reg.white(
             result,
             variables=variables if isinstance(variables, str) else None,
+            version=version,
             alpha=alpha,
         ),
         "imtest": lambda: _reg.imtest(result, alpha=alpha),
+        "gqtest": lambda: _gq_from_estat(result, variables, alpha),
         "reset": lambda: _reg.reset(result, powers=powers, rhs=rhs, alpha=alpha),
         "bgodfrey": lambda: _reg.bgodfrey(
             result,
             lags=lags,
             fill=fill,
-            version="fstat" if version == "fstat" else "iid",
+            version=version,
             alpha=alpha,
         ),
         "beta": lambda: _reg.beta(result),
         "durbinalt": lambda: _reg.durbinalt(
             result,
             lags=lags,
-            version="fstat" if version == "fstat" else "iid",
+            version=version,
             alpha=alpha,
         ),
         "archlm": lambda: _reg.archlm(
             result,
             lags=lags,
-            version="fstat" if version == "fstat" else "iid",
+            version=version,
             alpha=alpha,
         ),
         "dwatson": lambda: _estat_dwatson(result, alpha=alpha),
         "vif": lambda: _reg.vif(result, alpha=alpha),
-        "ic": lambda: _reg.information_criteria(result),
-        "classification": lambda: _reg.classification(result, threshold=threshold),
+        "ic": lambda: _reg.information_criteria(
+            result, version="stata" if stata else "iid"
+        ),
+        "classification": lambda: _estat_classification(result, threshold=threshold),
+        "gof": lambda: estat_gof(result),
         "linktest": lambda: _estat_linktest(result, alpha=alpha),
         "normality": lambda: _estat_normality(result, alpha=alpha),
         "leverage": lambda: _estat_leverage(result, alpha=alpha),
-        "endogenous": lambda: _estat_endogenous(result, alpha=alpha),
+        "endogenous": lambda: _estat_endogenous(
+            result, alpha=alpha, variables=variables
+        ),
         "overid": lambda: _estat_overid(result, alpha=alpha),
         "firststage": lambda: _estat_firststage(result, alpha=alpha),
         "ptrends": lambda: _estat_did_test(result, "ptrends", alpha=alpha),
@@ -301,8 +413,6 @@ def estat(
     if test in _var_tests:
         needs = "companion" if test.startswith("vec") else "lag_exclusion"
         if not hasattr(result, needs):
-            from ..exceptions import MethodIncompatibility
-
             raise MethodIncompatibility(
                 f"sp.estat: {test!r} applies to a model fitted by "
                 + ("sp.vec." if test.startswith("vec") else "sp.var."),
@@ -339,7 +449,7 @@ def estat(
         available = ", ".join(sorted(_dispatch.keys()) + ["all"])
         raise ValueError(f"Unknown estat test '{test}'. Available: {available}")
 
-    out = _dispatch[test]()
+    out = _with_df_keys(_dispatch[test]())
 
     if print_results:
         _print_result(out)
@@ -458,7 +568,7 @@ def _estat_dwatson(result: Any, *, alpha: float = 0.05) -> Dict[str, Any]:
             "first-order autocorrelation."
         )
 
-    return {
+    out: Dict[str, Any] = {
         "test": "Durbin-Watson test",
         "H0": "No first-order autocorrelation",
         "H1": "First-order autocorrelation present",
@@ -467,6 +577,22 @@ def _estat_dwatson(result: Any, *, alpha: float = 0.05) -> Dict[str, Any]:
         "range": "[0, 4]; d = 2 means no autocorrelation",
         "interpretation": interp,
     }
+    # p-value against positive autocorrelation (R lmtest::dwtest; Stata's
+    # estat dwatson reports none): exact below 100 observations, normal
+    # approximation above. Needs the design matrix of an unweighted fit.
+    info = getattr(result, "data_info", None) or {}
+    X = info.get("X")
+    w, _ = _reg.weights_of(result)
+    if X is not None and w is None:
+        from .dwtest import dw_pvalue
+
+        X = np.asarray(X, dtype=float)
+        if X.shape[0] == resid.shape[0]:
+            pv = dw_pvalue(resid, X, alternative="greater")
+            out["pvalue"] = pv["pvalue"]
+            out["pvalue_method"] = pv["method"]
+            out["alternative"] = "greater"
+    return out
 
 
 # ------------------------------------------------------------------
@@ -511,6 +637,90 @@ def _glm_newton(
         if np.max(np.abs(step)) < 1e-12 * (1.0 + np.max(np.abs(beta))):
             break
     return beta, np.linalg.inv(hess)
+
+
+def _frequency_weights(result: Any) -> Optional[np.ndarray]:
+    """Row weights of a fit that used Stata ``[fweight=]`` semantics.
+
+    ``weights_as='frequency'`` with whole-number weights, row-aligned with
+    the stored fitted values, whose sum is the fit's ``N``. ``None`` for
+    anything else (unweighted, undeclared, sampling or fractional weights).
+    """
+    model = getattr(result, "model_info", None) or {}
+    info = getattr(result, "data_info", None) or {}
+    if str(model.get("weights_as") or "").lower() != "frequency":
+        return None
+    w = info.get("fit_weights")
+    prob = info.get("fitted_values")
+    if w is None or prob is None:
+        return None
+    w = np.asarray(w, dtype=float)
+    if w.shape != np.shape(prob) or not np.all(np.isfinite(w)):
+        return None
+    if not np.array_equal(w, np.round(w)) or np.any(w < 0):
+        return None
+    nobs = info.get("nobs")
+    if nobs is not None and int(round(float(w.sum()))) != int(nobs):
+        return None
+    return w
+
+
+def _estat_classification(
+    result: Any, *, threshold: Optional[float] = None
+) -> Dict[str, Any]:
+    """``estat classification``; frequency weights count each row ``w`` times.
+
+    Stata accepts ``[fweight=]`` (each row stands for ``w`` identical
+    observations, so the table equals the one on the expanded data) and
+    refuses ``pweight`` / ``iweight``; the unweighted path and every refusal
+    are :func:`._estat_regression.classification`.
+    """
+    w = _frequency_weights(result)
+    if w is None:
+        return _reg.classification(result, threshold=threshold)
+    info = result.data_info
+    model = getattr(result, "model_info", None) or {}
+    if model.get("family") != "binomial":
+        return _reg.classification(result, threshold=threshold)
+    cut = 0.5 if threshold is None else float(threshold)
+    y = np.asarray(info["y"], dtype=float) != 0
+    positive = np.asarray(info["fitted_values"], dtype=float) >= cut
+
+    def count(mask: np.ndarray) -> int:
+        return int(round(float(np.sum(w[mask]))))
+
+    tp, fp = count(positive & y), count(positive & ~y)
+    fn, tn = count(~positive & y), count(~positive & ~y)
+
+    def share(a: int, b: int) -> float:
+        return a / b if b else float("nan")
+
+    table = pd.DataFrame(
+        {"D": [tp, fn, tp + fn], "~D": [fp, tn, fp + tn]},
+        index=["classified +", "classified -", "Total"],
+    )
+    table["Total"] = table["D"] + table["~D"]
+    total = tp + fp + fn + tn
+    return {
+        "test": "Classification table",
+        "threshold": cut,
+        "table": table,
+        "tp": tp,
+        "fp": fp,
+        "fn": fn,
+        "tn": tn,
+        "sensitivity": share(tp, tp + fn),
+        "specificity": share(tn, tn + fp),
+        "ppv": share(tp, tp + fp),
+        "npv": share(tn, tn + fn),
+        "correctly_classified": share(tp + tn, total),
+        "weights": "frequency",
+        "interpretation": (
+            f"{100 * share(tp + tn, total):.2f}% of the {total} observations "
+            f"(frequency-weighted) are classified correctly at the threshold "
+            f"{cut:g}."
+        ),
+    }
 
 
 def _estat_linktest(result: Any, *, alpha: float = 0.05) -> Dict[str, Any]:
@@ -804,8 +1014,52 @@ def _iv_stat(result: Any, *keys: str) -> Any:
     return None
 
 
-def _estat_endogenous(result: Any, *, alpha: float = 0.05) -> Dict[str, Any]:
+def _estat_endogenous(
+    result: Any, *, alpha: float = 0.05, variables: Any = None
+) -> Dict[str, Any]:
     """Durbin-Wu-Hausman endogeneity test (for IV results)."""
+    mi = getattr(result, "model_info", None) or {}
+    if mi.get("model_type") == "Panel IV":
+        # sp.xtivreg: the Davidson-MacKinnon test of SSC dmexogxt, which
+        # the fit computes after method='fe'
+        dm = mi.get("dmexog")
+        if dm is None or "statistic" not in dm:
+            raise MethodIncompatibility(
+                "sp.estat endogenous: after sp.xtivreg the test is the "
+                "Davidson-MacKinnon test of Stata's dmexogxt, defined after "
+                "method='fe' with at least one endogenous regressor (and "
+                f"regress=False); this fit is method={mi.get('method')!r}"
+                + (f" ({dm['error']})" if dm is not None else "")
+                + ".",
+                recovery_hint="Refit with sp.xtivreg(..., method='fe').",
+            )
+        if variables is not None:
+            from ..panel._xtivreg_dmexog import dm_exogeneity_subset
+
+            dm = dm_exogeneity_subset(dm, variables)
+        df_num, df_den = dm["df"]
+        reject_dm = bool(dm["pvalue"] < alpha)
+        return {
+            "test": dm["test"],
+            "H0": dm["H0"],
+            "H1": "Endogeneity matters: use the IV fixed-effects estimator",
+            "tested": list(dm["tested"]),
+            "statistic": float(dm["statistic"]),
+            "statistic_label": (
+                f"chi2({int(df_num)})"
+                if df_den is None
+                else f"F({int(df_num)}, {int(df_den)})"
+            ),
+            "df": int(df_num) if df_den is None else (int(df_num), int(df_den)),
+            "pvalue": float(dm["pvalue"]),
+            "interpretation": (
+                f"REJECT H0 at {alpha:.0%}: the endogenous regressors matter; "
+                "the IV fixed-effects estimator is warranted."
+                if reject_dm
+                else f"Cannot reject H0 at {alpha:.0%}: fixed-effects OLS "
+                "(xtreg, fe) may be consistent."
+            ),
+        }
     # sp.ivreg / sp.iv record the Wu-Hausman F test in ``diagnostics``;
     # ``model_info`` keys are the older spelling.
     dwh = _iv_stat(result, "wu_hausman", "dwh_statistic", "Hausman F-stat")
@@ -945,6 +1199,8 @@ def _estat_did_test(result: Any, which: str, *, alpha: float = 0.05) -> Dict[str
         "statistic": float(stored["F"]),
         "statistic_label": f"F({int(stored['df'])}, {int(stored['df_denom'])})",
         "df": (int(stored["df"]), int(stored["df_denom"])),
+        "df1": int(stored["df"]),
+        "df2": int(stored["df_denom"]),
         "pvalue": pvalue,
         "interpretation": (
             f"REJECT H0 at {alpha:.0%}."
@@ -1005,6 +1261,8 @@ def _estat_overid(result: Any, *, alpha: float = 0.05) -> Dict[str, Any]:
         "statistic": float(sargan),
         "statistic_label": label,
         "df": int(sargan_df) if sargan_df is not None else None,
+        "df1": int(sargan_df) if sargan_df is not None else None,
+        "df2": None,
         "pvalue": float(sargan_pval) if sargan_pval is not None else None,
         "interpretation": interp,
     }
@@ -1142,6 +1400,7 @@ def _estat_firststage(result: Any, *, alpha: float = 0.05) -> Dict[str, Any]:
             out["pvalue"] = float(stage["f_pvalue"])
         if same and isinstance(stage.get("f_df"), tuple):
             out["df1"], out["df2"] = (int(v) for v in stage["f_df"])
+            out["df"] = (out["df1"], out["df2"])
             out["statistic_label"] = f"F({out['df1']}, {out['df2']})"
         if stage.get("partial_r_squared") is not None:
             out["partial_r2"] = float(stage["partial_r_squared"])
@@ -1181,6 +1440,20 @@ def _estat_firststage(result: Any, *, alpha: float = 0.05) -> Dict[str, Any]:
 # ======================================================================
 #  "all" -- run every applicable test
 # ======================================================================
+
+
+def _with_df_keys(out: Any) -> Any:
+    """Give every test ``df``, ``df1`` and ``df2``, as ``sp.test`` reports
+    them: ``df2`` is None for a chi-squared test, ``df`` the pair for an F."""
+    if not isinstance(out, dict):
+        return out
+    df = out.get("df")
+    if isinstance(df, (int, np.integer)) and "df1" not in out:
+        out["df1"], out["df2"] = int(df), None
+    elif "df1" in out and "df" not in out:
+        one, two = out["df1"], out.get("df2")
+        out["df"] = one if two is None else (one, two)
+    return out
 
 
 def _estat_all(
@@ -1244,7 +1517,11 @@ def _estat_all(
         _iv_stat(result, "Hausman F-stat", "wu_hausman", "dwh_statistic") is not None
     )
     if is_iv:
-        outputs.append(_estat_endogenous(result, alpha=alpha))
+        # after sp.xtivreg the endogeneity test exists for method='fe' only
+        if model_type != "panel iv" or "statistic" in (
+            result.model_info.get("dmexog") or {}
+        ):
+            outputs.append(_estat_endogenous(result, alpha=alpha))
         outputs.append(_estat_overid(result, alpha=alpha))
         outputs.append(_estat_firststage(result, alpha=alpha))
 
@@ -1260,6 +1537,7 @@ def _estat_all(
             }
         )
 
+    outputs = [_with_df_keys(item) for item in outputs]
     if print_results:
         _print_all(outputs)
 

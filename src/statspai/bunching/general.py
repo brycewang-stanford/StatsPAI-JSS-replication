@@ -1,14 +1,19 @@
 """
-General Bunching Designs (Song 2025, arXiv 2411.03625).
+Bunching ratio under two polynomial counterfactuals.
 
-Saez (2010)'s small-kink approximation is the first-order term of a
-higher-order bunching expansion. The general bunching design framework
-makes the higher-order corrections explicit:
+The module bins the running variable, fits a polynomial counterfactual
+density that leaves out the two bins at the cutoff, and reports
 
-    elasticity ≈ small-kink + α₁ * h + α₂ * h² + ...
+    ratio = excess mass in those two bins / (n * density * bandwidth^2)
 
-where h is the kink size (in log-marginal-rate units). This module
-fits the higher-order series and reports the bias-corrected elasticity.
+twice: with a quadratic counterfactual (``naive_elasticity``) and with
+a polynomial of ``polynomial_order`` (``bias_corrected_elasticity``). The standard
+error and interval of the second come from a bootstrap.
+
+The ratio is this module's own summary. It is not the estimator of the
+general bunching design of Song (2025, arXiv 2411.03625), which
+motivated the comparison of counterfactual orders, and it is not an
+elasticity in tax-rate units: no kink size enters it.
 """
 
 from __future__ import annotations
@@ -17,19 +22,21 @@ from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
-from ..core._bootstrap import bootstrap_se as _bootstrap_se
 import pandas as pd
 from scipy import stats
+
 from .._result_serialize import ResultProtocolMixin
+from ..core._bootstrap import bootstrap_se as _bootstrap_se
 
 
 @dataclass
 class GeneralBunchingResult(ResultProtocolMixin):
-    """Output of high-order bunching design.
+    """Bunching ratio under two polynomial counterfactuals.
 
-    Carries the naive (Saez first-order) elasticity, the high-order
-    bias-corrected elasticity, its bootstrap standard error and confidence
-    interval, the fitted polynomial order, and the sample size.
+    ``naive_elasticity`` is the ratio with a quadratic counterfactual and
+    ``bias_corrected_elasticity`` the one with a polynomial of
+    ``polynomial_order``, with its bootstrap standard error and interval.
+    The names are historical: neither is an elasticity.
 
     Examples
     --------
@@ -57,13 +64,13 @@ class GeneralBunchingResult(ResultProtocolMixin):
 
     def summary(self) -> str:
         return (
-            "General Bunching Design (high-order corrected)\n"
+            "Bunching ratio: excess mass / (n x density x bandwidth^2)\n"
             "=" * 42 + "\n"
             f"  N            : {self.n_obs}\n"
             f"  Poly order   : {self.polynomial_order}\n"
-            f"  Naive ε      : {self.naive_elasticity:+.4f}\n"
-            f"  Corrected ε  : {self.bias_corrected_elasticity:+.4f} "
-            f"(SE {self.se:.4f})\n"
+            f"  Order 2      : {self.naive_elasticity:+.4f}\n"
+            f"  Order {self.polynomial_order:<7}: "
+            f"{self.bias_corrected_elasticity:+.4f} (SE {self.se:.4f})\n"
             f"  95% CI       : [{self.ci[0]:+.4f}, {self.ci[1]:+.4f}]\n"
         )
 
@@ -80,7 +87,15 @@ def general_bunching(
     seed: int = 0,
 ) -> GeneralBunchingResult:
     """
-    High-order bunching design with bias correction.
+    Bunching ratio under a quadratic and a higher-order counterfactual.
+
+    Reports excess mass in the two bins at the cutoff divided by
+    ``n * density * bandwidth**2``, with the counterfactual density from
+    a quadratic (``naive_elasticity``) and from a polynomial of
+    ``polynomial_order`` (``bias_corrected_elasticity``) fitted to the other bins. The
+    field names are historical: no kink size enters, so the ratio is not
+    an elasticity in tax-rate units, and the function does not implement
+    the estimator of Song (2025).
 
     Parameters
     ----------
@@ -100,8 +115,8 @@ def general_bunching(
     Returns
     -------
     GeneralBunchingResult
-        Naive (Saez first-order) and high-order bias-corrected elasticities
-        with a bootstrap SE and confidence interval.
+        The quadratic-counterfactual ratio and the higher-order ratio,
+        the latter with a bootstrap SE and confidence interval.
 
     Examples
     --------
@@ -148,7 +163,6 @@ def general_bunching(
         f_at = float(np.mean(counts[fit_mask]) / max(n * bin_width, 1e-9))
         if f_at == 0 or bandwidth == 0:
             return float("nan")
-        # First-order (Saez): elasticity ≈ excess / (n * f * bandwidth^2)
         eps_first = excess / (n * f_at * bandwidth**2)
         return float(eps_first)
 
@@ -161,8 +175,9 @@ def general_bunching(
         idx = rng.integers(0, n, size=n)
         try:
             boot[b] = _elasticity(R[idx], order=polynomial_order)
-        except Exception:
-            pass
+        except (np.linalg.LinAlgError, ValueError):
+            # The draw stays NaN; _bootstrap_se counts it and reports it.
+            continue
     se = _bootstrap_se(boot, label="bunching.general")
     z_crit = float(stats.norm.ppf(1 - alpha / 2))
     ci = (corrected - z_crit * se, corrected + z_crit * se)

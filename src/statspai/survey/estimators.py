@@ -10,8 +10,8 @@ parity tests compare them with the outputs of R ``survey::svymean``,
 from __future__ import annotations
 
 import warnings
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, List, Optional, Tuple, Union
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -19,7 +19,7 @@ from scipy import stats as sp_stats
 
 from .._input_validation import check_columns
 from .._result_serialize import ResultProtocolMixin
-from ..exceptions import DataInsufficient, MethodIncompatibility
+from ..exceptions import ConvergenceFailure, DataInsufficient, MethodIncompatibility
 
 if TYPE_CHECKING:
     from .design import SurveyDesign
@@ -41,11 +41,55 @@ class SurveyResult(ResultProtocolMixin):
     deff: pd.Series  # design effect
     dof: float  # degrees of freedom
     alpha: float = 0.05
+    #: design-based covariance matrix of ``estimate`` (rows in its order)
+    var_cov: Optional[np.ndarray] = None
+    #: number of rows that enter the estimate (the domain rows under
+    #: ``subpop``, Stata ``e(N_sub)``; ``None`` for results of replicate
+    #: designs)
+    nobs: Optional[int] = None
+    #: number of rows of the design whose strata and PSUs enter the
+    #: variance (Stata ``e(N)``; under ``subpop`` every row of the strata
+    #: with domain members); equals ``nobs`` without a domain and with
+    #: complete data
+    nobs_design: Optional[int] = None
+    #: what post-estimation needs to re-evaluate a :func:`svyglm` fit:
+    #: ``family``, ``link`` (the default prediction ``sp.margins`` uses),
+    #: ``formula``, ``dependent_var`` and the sampling ``weights`` it
+    #: averages with (as Stata ``margins`` after ``svy:``); empty for
+    #: means and totals
+    model_info: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def params(self) -> pd.Series:
         """The estimates, under the name every other result uses."""
         return self.estimate
+
+    def vcov(self) -> pd.DataFrame:
+        """Design-based covariance matrix of the estimates, labelled.
+
+        The linearised (or replicate) variance behind :attr:`std_error`,
+        Stata ``e(V)`` after ``svy:``; ``sp.lincom`` / ``sp.test`` /
+        ``sp.nlcom`` read it.
+        """
+        names = list(self.estimate.index)
+        if self.var_cov is None or np.shape(self.var_cov) != (len(names), len(names)):
+            raise MethodIncompatibility(
+                "this survey result stores no covariance matrix of its estimates.",
+                recovery_hint="Refit with the current StatsPAI version.",
+            )
+        return pd.DataFrame(
+            np.asarray(self.var_cov, dtype=float), index=names, columns=names
+        )
+
+    @property
+    def data_info(self) -> dict:
+        """What post-estimation reads: the covariance and the design df
+        (Stata reports t with the design degrees of freedom after ``svy:``)."""
+        info = {"var_cov": self.var_cov, "df_inference": self.dof}
+        if self.model_info:  # an svyglm fit: what margins re-evaluates it with
+            info["dependent_var"] = self.model_info.get("dependent_var")
+            info["nobs"] = self.model_info.get("nobs", self.nobs)
+        return info
 
     @property
     def std_errors(self) -> pd.Series:
@@ -111,11 +155,51 @@ def _refuse_missing(
         raise MethodIncompatibility(
             f"{function}: {int(bad.any(axis=1).sum())} row(s) have a missing "
             f"value in {cols}; the estimate would be NaN.",
-            recovery_hint="Treat them as outside the domain with "
-            "subpop=data[col].notna() (keeps their strata and PSUs in the "
-            "variance, as R svymean(na.rm=TRUE)), or impute them.",
+            recovery_hint="Pass missing='drop' to use the complete cases (the "
+            "default of Stata svy:, which leaves the rows out of the estimation "
+            "sample and counts strata and PSUs on the rest), or treat them as "
+            "outside the domain with subpop=data[col].notna() (keeps their "
+            "strata and PSUs in the variance, as R svymean(na.rm=TRUE)).",
             diagnostics={"columns": cols},
         )
+
+
+def _complete_case_design(
+    design: "SurveyDesign",
+    vals: np.ndarray,
+    subpop: Any,
+    missing: str,
+    function: str,
+) -> Tuple["SurveyDesign", Any]:
+    """``missing='drop'``: the design restricted to rows with every variable."""
+    if missing not in ("error", "drop"):
+        raise MethodIncompatibility(
+            f"{function}: missing must be 'error' or 'drop', got {missing!r}.",
+            recovery_hint="Pass missing='drop' for Stata's complete cases.",
+        )
+    ok = np.isfinite(vals).all(axis=1)
+    if missing == "error" or ok.all():
+        return design, subpop
+    if getattr(design, "_calibration", None) is not None:
+        raise MethodIncompatibility(
+            f"{function}: missing='drop' is not available on a calibrated "
+            "design: the calibration was to the totals of all its rows.",
+            recovery_hint="Drop the incomplete rows before building and "
+            "calibrating the design.",
+        )
+    if not ok.any():
+        raise MethodIncompatibility(
+            f"{function}: no row has every variable observed.",
+            recovery_hint="Check the variables.",
+        )
+    from .design import SurveyDesign
+
+    base = design.data.drop(columns=["__weight__"], errors="ignore")
+    kw: Dict[str, Any] = dict(design._init_kwargs)
+    sub = SurveyDesign(base.loc[ok], weights=design.weights[ok], **kw)
+    if subpop is not None and not isinstance(subpop, str):
+        subpop = np.asarray(subpop)[ok]
+    return sub, subpop
 
 
 def _design_vcov(scores: np.ndarray, design: "SurveyDesign") -> np.ndarray:
@@ -219,7 +303,9 @@ def _calibration_residuals(scores: np.ndarray, w: np.ndarray, cal: dict) -> np.n
     """
     X = cal["X"]
     rw = np.sqrt(cal["reg_weights"])
-    a = scores / w[:, None]
+    # zero-weight rows have zero scores; their influence is zero as well
+    with np.errstate(divide="ignore", invalid="ignore"):
+        a = np.where(w[:, None] > 0, scores / w[:, None], 0.0)
     coef, *_ = np.linalg.lstsq(X * rw[:, None], a * rw[:, None], rcond=None)
     resid: np.ndarray = w[:, None] * (a - X @ coef)
     return resid
@@ -296,6 +382,18 @@ def _design_dof(
     return max(float(n_psu - strata_in.size), 1.0)
 
 
+def _design_nobs(design: "SurveyDesign", dom: Optional[np.ndarray] = None) -> int:
+    """Rows of the design behind the variance: Stata ``e(N)`` after ``svy:``.
+
+    For a domain Stata omits the strata without domain members (as the
+    design df does, :func:`_design_dof`) and counts every row of the rest.
+    """
+    if dom is None:
+        return int(design.n)
+    strata_in = np.unique(design._strata_codes[dom])
+    return int(np.isin(design._strata_codes, strata_in).sum())
+
+
 def _deff_denominator(
     values: np.ndarray, weights: np.ndarray, mode: str, total: bool
 ) -> np.ndarray:
@@ -341,6 +439,7 @@ def svymean(
     deff: str = "wor",
     subpop: Any = None,
     subpop_df: str = "stata",
+    missing: str = "error",
 ) -> SurveyResult:
     """
     Survey-weighted mean with design-corrected standard errors.
@@ -380,9 +479,21 @@ def svymean(
         Stata then counts every PSU of the remaining strata, R
         ``degf(subset(...))`` only PSUs with a domain member.
 
+    missing : {"error", "drop"}, default "error"
+        Rows with a missing value in ``variables``. ``"error"`` refuses
+        them. ``"drop"`` uses the complete cases, the default of Stata
+        ``svy:``: the design is rebuilt on those rows, so strata and PSUs
+        are counted on them (``subpop=data[col].notna()`` instead keeps the
+        incomplete rows' strata and PSUs in the variance, as R
+        ``svymean(na.rm=TRUE)``). Linearisation designs only.
+
     Returns
     -------
     SurveyResult
+        ``nobs`` is the number of rows that enter the estimate (Stata
+        ``e(N_sub)`` under ``subpop``); ``nobs_design`` the number of rows
+        of the design behind the variance, Stata ``e(N)`` (under
+        ``subpop`` the rows of the strata with domain members).
 
     Examples
     --------
@@ -405,7 +516,15 @@ def svymean(
     if getattr(design, "is_replicate_design", False):
         from ._replicate_stats import rep_mean_total
 
+        if missing != "error":
+            raise MethodIncompatibility(
+                "missing='drop' is available on linearisation designs only.",
+                recovery_hint="Drop the incomplete rows before building the "
+                "replicate design.",
+            )
         return rep_mean_total(variables, design, alpha, subpop, total=False)
+    var_names, vals = _resolve_vars(variables, design.data, "sp.svymean")
+    design, subpop = _complete_case_design(design, vals, subpop, missing, "sp.svymean")
     var_names, vals = _resolve_vars(variables, design.data, "sp.svymean")
     dom = _domain_mask(design, subpop)
     _refuse_missing(vals, var_names, dom, "sp.svymean")
@@ -420,7 +539,8 @@ def svymean(
     # zero outside the domain
     scores = w[:, None] * (vals_d - means[None, :]) / w_sum
 
-    design_var = np.diag(_design_vcov(scores, design))
+    V_full = _design_vcov(scores, design)
+    design_var = np.diag(V_full)
     se = np.sqrt(design_var)
 
     if dom is None:
@@ -439,6 +559,9 @@ def svymean(
         deff=pd.Series(deff_v, index=var_names),
         dof=dof,
         alpha=alpha,
+        var_cov=V_full,
+        nobs=int(design.n if dom is None else np.sum(dom)),
+        nobs_design=_design_nobs(design, dom),
     )
 
 
@@ -449,6 +572,7 @@ def svytotal(
     deff: str = "wor",
     subpop: Any = None,
     subpop_df: str = "stata",
+    missing: str = "error",
 ) -> SurveyResult:
     """
     Survey-weighted total with design-corrected standard errors.
@@ -485,9 +609,21 @@ def svytotal(
         Stata then counts every PSU of the remaining strata, R
         ``degf(subset(...))`` only PSUs with a domain member.
 
+    missing : {"error", "drop"}, default "error"
+        Rows with a missing value in ``variables``. ``"error"`` refuses
+        them. ``"drop"`` uses the complete cases, the default of Stata
+        ``svy:``: the design is rebuilt on those rows, so strata and PSUs
+        are counted on them (``subpop=data[col].notna()`` instead keeps the
+        incomplete rows' strata and PSUs in the variance, as R
+        ``svymean(na.rm=TRUE)``). Linearisation designs only.
+
     Returns
     -------
     SurveyResult
+        ``nobs`` is the number of rows that enter the estimate (Stata
+        ``e(N_sub)`` under ``subpop``); ``nobs_design`` the number of rows
+        of the design behind the variance, Stata ``e(N)`` (under
+        ``subpop`` the rows of the strata with domain members).
 
     Examples
     --------
@@ -510,7 +646,15 @@ def svytotal(
     if getattr(design, "is_replicate_design", False):
         from ._replicate_stats import rep_mean_total
 
+        if missing != "error":
+            raise MethodIncompatibility(
+                "missing='drop' is available on linearisation designs only.",
+                recovery_hint="Drop the incomplete rows before building the "
+                "replicate design.",
+            )
         return rep_mean_total(variables, design, alpha, subpop, total=True)
+    var_names, vals = _resolve_vars(variables, design.data, "sp.svytotal")
+    design, subpop = _complete_case_design(design, vals, subpop, missing, "sp.svytotal")
     var_names, vals = _resolve_vars(variables, design.data, "sp.svytotal")
     dom = _domain_mask(design, subpop)
     _refuse_missing(vals, var_names, dom, "sp.svytotal")
@@ -522,7 +666,8 @@ def svytotal(
     # Linearised scores for total: z_i = w_i * y_i (zero outside the domain)
     scores = w[:, None] * vals_d
 
-    design_var = np.diag(_design_vcov(scores, design))
+    V_full = _design_vcov(scores, design)
+    design_var = np.diag(V_full)
     se = np.sqrt(design_var)
 
     if dom is None:
@@ -541,6 +686,9 @@ def svytotal(
         deff=pd.Series(deff_v, index=var_names),
         dof=dof,
         alpha=alpha,
+        var_cov=V_full,
+        nobs=int(design.n if dom is None else np.sum(dom)),
+        nobs_design=_design_nobs(design, dom),
     )
 
 
@@ -598,7 +746,14 @@ def svyglm(
 
     Returns
     -------
-    SurveyResult with regression coefficient estimates.
+    SurveyResult
+        The regression coefficients. ``nobs`` is the number of rows that enter the estimate: the complete
+        cases in the domain, Stata ``e(N_sub)`` under ``subpop``.
+        ``nobs_design`` is the number of rows of the design behind the
+        variance (under ``subpop`` every row of the strata with domain
+        members): Stata ``e(N)`` when no formula variable is missing
+        (Stata drops rows with a missing variable from ``e(N)``; here they
+        stay in the design with zero scores, as in R).
 
     Examples
     --------
@@ -676,10 +831,13 @@ def svyglm(
             recovery_hint="Use family='gaussian', or check the outcome.",
             diagnostics={"n_negative": int((y < 0).sum())},
         )
+    model_info = _glm_model_info(formula, family, y_df, design, pos)
     if getattr(design, "is_replicate_design", False):
         from ._replicate_stats import rep_glm
 
-        return rep_glm(y, X, var_names, pos, design, family, alpha, dof, dom)
+        rep = rep_glm(y, X, var_names, pos, design, family, alpha, dof, dom)
+        rep.model_info = model_info
+        return rep
 
     if family == "gaussian":
         params, working_residuals = _wls_fit(y, X, w)
@@ -729,7 +887,48 @@ def svyglm(
         deff=pd.Series(deff_v, index=var_names),
         dof=dof_v,
         alpha=alpha,
+        var_cov=vcov,
+        nobs=int(len(pos)),
+        nobs_design=_design_nobs(design, dom),
+        model_info=model_info,
     )
+
+
+_GLM_LINKS = {"gaussian": "identity", "binomial": "logit", "poisson": "log"}
+
+
+def _glm_model_info(
+    formula: str, family: str, y_df: pd.DataFrame, design: Any, pos: np.ndarray
+) -> Dict[str, Any]:
+    """The record ``sp.margins`` reads off an svyglm fit.
+
+    Without the link, margins after a binomial fit differentiated the
+    linear index (the logit coefficient, 0.037, for Stata's 0.0084).
+    """
+    if family not in _GLM_LINKS:
+        raise ValueError(
+            f"Unknown family: {family}. Use 'gaussian', 'binomial', or 'poisson'."
+        )
+    wcol = getattr(design, "_weight_col", None)
+    weights: Any = (
+        wcol
+        if isinstance(wcol, str) and wcol != "__weight__"
+        else np.asarray(design.weights, dtype=float)[pos]
+    )
+    dep = y_df.columns[0] if y_df.shape[1] == 1 else None
+    replicate = bool(getattr(design, "is_replicate_design", False))
+    return {
+        "family": family,
+        "link": _GLM_LINKS[family],
+        "formula": formula,
+        "dependent_var": dep if isinstance(dep, str) else None,
+        "weights": weights,
+        "nobs": int(len(pos)),
+        "survey_design": {
+            "variance": "replicate" if replicate else "linearized",
+            "weights": wcol,
+        },
+    }
 
 
 # ====================================================================== #
@@ -787,6 +986,15 @@ def _irls_fit(
             ylog = np.where(y > 0, y * np.log(y / mu), 0.0)
         return float(2 * np.sum(w * (ylog - (y - mu))))
 
+    # The estimates do not depend on the scale of the weights; normalise
+    # them to mean one so the starting values and the deviance criterion
+    # do not either.  With raw sampling weights in the thousands, the old
+    # start ``(w y + 0.5) / (w + 1)`` put every mu within 1e-4 of 0 or 1,
+    # |eta| ~ 10, and the first step diverged to |beta| ~ 1e10 with only
+    # an overflow warning (Mitchell, NHANES II ``svy: logit``).
+    w = np.asarray(w, dtype=float)
+    w_mean = float(np.mean(w)) if w.size else 1.0
+    w = w / w_mean if w_mean > 0 else w
     if family == "binomial":
         mu = (w * y + 0.5) / (w + 1)
         eta = np.log(mu / (1 - mu))
@@ -794,6 +1002,7 @@ def _irls_fit(
         mu = y + 0.1
         eta = np.log(mu)
     dev_old = np.inf
+    converged = False
     for _ in range(max_iter):
         mu, var_mu = _mu_var(eta)
         z = eta + (y - mu) / var_mu
@@ -802,8 +1011,32 @@ def _irls_fit(
         eta = X @ beta
         dev = _dev(_mu_var(eta)[0])
         if abs(dev - dev_old) / (abs(dev) + 0.1) < tol:
+            converged = True
             break
         dev_old = dev
+    eta_hat = X @ beta
+    if family == "binomial" and np.all(np.isfinite(eta_hat)):
+        # A fitted probability at the clip (1e-10 from 0 or 1) means the
+        # likelihood has no finite maximum: complete or quasi-complete
+        # separation.  The relative-deviance rule then "converges" with
+        # the coefficients drifting off to infinity.
+        if np.any(np.abs(eta_hat) > -np.log(1e-10) - 1e-9):
+            raise ConvergenceFailure(
+                "svyglm(family='binomial'): some fitted probabilities are 0 or "
+                "1 (complete or quasi-complete separation); the estimates do "
+                "not exist.",
+                recovery_hint="Find the regressor that predicts the outcome "
+                "perfectly and drop it, or drop the observations it predicts "
+                "(Stata's logit does the latter).",
+            )
+    if not converged or not np.all(np.isfinite(beta)):
+        raise ConvergenceFailure(
+            f"svyglm(family={family!r}): IRLS did not converge in {max_iter} "
+            "iterations (the estimates may be infinite: complete separation, "
+            "or a category with no variation in the outcome).",
+            recovery_hint="Check for separation (a regressor that predicts the "
+            "outcome perfectly) and drop or merge the offending categories.",
+        )
 
     mu, var_mu = _mu_var(X @ beta)
     return beta, y - mu, var_mu

@@ -23,6 +23,26 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "starting value.",
         }
     ],
+    "acd": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop them before fitting.",
+            "symptom": "acd: the durations contain missing or infinite values.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop zero durations or aggregate simultaneous events "
+            "(Tsay adjusts them before fitting).",
+            "symptom": "acd: every duration must be positive; <int(np.sum(dur <= "
+            "0))> are zero or negative.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "ACD(1,1) is order=(1, 1).",
+            "symptom": "acd: order=<order> needs r >= 1 lagged durations and s "
+            ">= 0.",
+        },
+    ],
     "akm": [
         {
             "exception": "statspai.MethodIncompatibility",
@@ -49,6 +69,30 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "firm's only link) and no leave-one-out residual.",
         },
     ],
+    "ar_yw": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use ic='aic' (R ar) or ic='bic' (astsa spec.ic BIC).",
+            "symptom": "sp.ar_yw: ic=<ic> is not 'aic' or 'bic'.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Use a longer series.",
+            "symptom": "sp.ar_yw: <n> observation(s); an autoregression needs "
+            "at least 3.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Lower order_max or use a longer series.",
+            "symptom": "sp.ar_yw: order_max=<top> needs more than <top + 1> "
+            "observations; the series has <n>.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Check the series.",
+            "symptom": "sp.ar_yw: the series has no variation.",
+        },
+    ],
     "ardl": [
         {
             "exception": "statspai.MethodIncompatibility",
@@ -71,6 +115,66 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "exception": "statspai.DataInsufficient",
             "remedy": "Check the columns.",
             "symptom": "ardl: no row has all of the series observed.",
+        },
+    ],
+    "arfima": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "'mle' is Stata's arfima; 'whittle' the "
+            "frequency-domain approximation.",
+            "symptom": "sp.arfima: method=<method> is not 'mle' or " "'whittle'.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "'c' estimates a constant, 'n' none.",
+            "symptom": "sp.arfima: trend=<trend> is not 'c' or 'n'.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use method='mle', or regress first and pass the " "residuals.",
+            "symptom": "sp.arfima: method='whittle' does not take " "regressors.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Use at least 20 observations and twice the parameters.",
+            "symptom": "sp.arfima: <n> observations for <n_par> parameters; "
+            "long memory is not identified in so short a series.",
+        },
+    ],
+    "arma_acf": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "sp.arma_roots(ar) shows the roots; a stationary "
+            "model needs every AR root outside the unit circle.",
+            "symptom": "arma_acf: the AR polynomial has a root of modulus "
+            "<modulus>, on or inside the unit circle; the "
+            "process is not stationary and has no "
+            "autocorrelation function.",
+        }
+    ],
+    "arma_spectrum": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "The innovation variance, e.g. sigma2=1.",
+            "symptom": "arma_spectrum: sigma2=<sigma2> is not a " "positive number.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use the default of 500.",
+            "symptom": "arma_spectrum: n_freq=<n_freq> is not an "
+            "integer of at least 2.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Observations per unit of time; 1 keeps "
+            "everything per observation.",
+            "symptom": "arma_spectrum: frequency=<frequency> is not a "
+            "positive number.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use 'cycles' (astsa, TSA) or 'radians' " "(textbook).",
+            "symptom": "arma_spectrum: scale=<scale> is not 'cycles' " "or 'radians'.",
         },
     ],
     "as_svrepdesign": [
@@ -178,8 +282,9 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
         {
             "exception": "statspai.MethodIncompatibility",
             "remedy": "Use cut_grid='auto'.",
-            "symptom": "bart_causal: cut_grid must be 'auto', 'quantile' "
-            "or 'uniform'; got <cut_grid>.",
+            "symptom": "bart_causal: cut_grid must be 'auto', "
+            "'quantile', 'uniform' or 'range'; got "
+            "<cut_grid>.",
         },
         {
             "exception": "statspai.MethodIncompatibility",
@@ -202,8 +307,61 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
     "bayes_arima": [
         {
             "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use init='stationary' for the exact likelihood.",
+            "symptom": "sp.bayes_arima: init=<init> is not 'stationary' "
+            "or 'conditional'.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
             "remedy": "Pass data=<DataFrame>, or pass y as an array.",
             "symptom": "y=<y> names a column, but data= was not given.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "For instance lambda p: -0.5 * p['ar.L1'] ** 2.",
+            "symptom": "sp.bayes_arima: log_prior must be a function of " "a dict.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Put every prior into log_prior.",
+            "symptom": "sp.bayes_arima: log_prior replaces mean_prior "
+            "and sigma2_prior.",
+        },
+    ],
+    "bayes_custom": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass logpost=lambda theta, data: ...",
+            "symptom": "sp.bayes_custom: logpost must be a callable "
+            "returning the log posterior density.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass sampler= as well.",
+            "symptom": "sp.bayes_custom: grad= is for sampler='nuts' or "
+            "'hmc' and grid= for sampler='griddy'.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass starting values with a finite log " "posterior.",
+            "symptom": "sp.bayes_custom: the log posterior at init= is "
+            "<lp0>; start the chain inside the support.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "sp.bayes_custom(..., proposal_cov=[0.1, 0.1])",
+            "symptom": "sp.bayes_custom: the Laplace covariance at the "
+            "posterior mode is not available (<exc>). Pass "
+            "proposal_cov= (for example a diagonal of "
+            "plausible posterior variances).",
+        },
+    ],
+    "bayes_shrink": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop g_prior=, or pass prior='pointmass'.",
+            "symptom": "sp.bayes_shrink: g_prior is a positive number "
+            "and belongs to prior='pointmass'.",
         }
     ],
     "bds": [
@@ -274,14 +432,20 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
         },
         {
             "exception": "statspai.MethodIncompatibility",
-            "remedy": "Add the fixed effects to controls as indicator "
-            "columns, or use method='classic'.",
-            "symptom": "binscatter(method='binsreg') does not absorb " "fixed effects",
+            "remedy": "Pass ties='stata' for the bins of Stata.",
+            "symptom": "binscatter: ties must be None or 'stata', not " "<ties>",
         },
         {
             "exception": "statspai.MethodIncompatibility",
-            "remedy": "Use method='classic' for weighted bin means.",
-            "symptom": "binscatter(method='binsreg') does not take " "weights",
+            "remedy": "Drop ties= or quantiles=False.",
+            "symptom": "binscatter: ties='stata' is about quantile bins, "
+            "but quantiles=False asks for bins of equal width",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Add the fixed effects to controls as indicator "
+            "columns, or use method='classic'.",
+            "symptom": "binscatter(method='binsreg') does not absorb " "fixed effects",
         },
     ],
     "blp_instruments": [
@@ -317,6 +481,32 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "number, 'auto' or None.",
         },
     ],
+    "boxcox_ar": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "'mle' is TSA's default; 'yule-walker' is faster.",
+            "symptom": "sp.boxcox_ar: method=<method> is not 'mle' or "
+            "'yule-walker'.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "e.g. level=0.95.",
+            "symptom": "sp.boxcox_ar: level=<level> is not between 0 and " "1.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Add a constant to make the series positive, or "
+            "analyse it untransformed.",
+            "symptom": "sp.boxcox_ar: the Box-Cox transformation needs a "
+            "positive series; <int(np.sum(x <= 0.0))> values "
+            "are zero or negative.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Use a longer series.",
+            "symptom": "sp.boxcox_ar: <n> observations.",
+        },
+    ],
     "boxcox_lambda": [
         {
             "exception": "statspai.MethodIncompatibility",
@@ -343,6 +533,15 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "its cycles (it is constant), so there is no "
             "spread to stabilise.",
         },
+    ],
+    "c_statistic": [
+        {
+            "exception": "statspai.IdentificationFailure",
+            "remedy": "Test fewer instruments at a time.",
+            "symptom": "<what>: without <tested> the equation has "
+            "<len(keep)> instruments for <X.shape[1]> "
+            "regressors and is not identified.",
+        }
     ],
     "cate_gain_curve": [
         {
@@ -398,6 +597,35 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "symptom": "Unknown causal_discovery method <method>. "
             "Expected one of: <sorted(valid)>.",
         }
+    ],
+    "centrography": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use 'crimestat' or 'none'.",
+            "symptom": "centrography: unknown ellipse_correction "
+            "<ellipse_correction>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass one weight per point.",
+            "symptom": "centrography: weights must be n finite "
+            "non-negative numbers with a positive sum.",
+        },
+    ],
+    "check_zeroinflation": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Refit without weights=.",
+            "symptom": "check_zeroinflation: the fit used "
+            "weights; the zero counts are defined for "
+            "unweighted observations.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Fit the model with sp.poisson, sp.nbreg " "or sp.glm.",
+            "symptom": "check_zeroinflation: the fit does not "
+            "store its outcome (data_info['y']).",
+        },
     ],
     "choo_siow": [
         {
@@ -474,6 +702,42 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "symptom": "ci: <name> must be coded 0 / 1 for a proportion.",
         },
     ],
+    "cips": [
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Lower lags or drop the short units.",
+            "symptom": "<fn>: the CADF regression could not be run for "
+            "<len(failed)> unit(s) (too few periods for lags=<lags> "
+            "and type=<type>, or collinear regressors; first: "
+            "<failed[:5]>).",
+        }
+    ],
+    "clark_west": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "h is the forecast horizon of the errors.",
+            "symptom": "clark_west: h must be a positive integer, got " "<h>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Leave it out for h - 1.",
+            "symptom": "clark_west: hac_lags must be a non-negative "
+            "integer, got <hac_lags>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "alpha=0.05 is the usual level.",
+            "symptom": "clark_west: alpha must lie strictly between 0 and "
+            "1, got <alpha>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Align the two error series on their dates first.",
+            "symptom": "clark_west: e1 has <a.shape[0]> errors and e2 has "
+            "<b.shape[0]>; the two forecasts must cover the "
+            "same periods.",
+        },
+    ],
     "classical_decompose": [
         {
             "exception": "statspai.MethodIncompatibility",
@@ -527,7 +791,37 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "remedy": "Drop or fill them before predicting.",
             "symptom": "conformal_regression: newdata has rows "
             "with missing regressors.",
-        }
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "folds=10 is usual.",
+            "symptom": "conformal_regression: folds must be a "
+            "whole number from 2 to <available>, the "
+            "number of rows; got <folds>.",
+        },
+    ],
+    "corr2data": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass the number of rows, e.g. n=1000.",
+            "symptom": "sp.corr2data: n must be an integer, got <n>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "cov= already fixes the standard deviations.",
+            "symptom": "sp.corr2data: pass corr= or cov=, not both.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop sds=, or pass corr= with sds=.",
+            "symptom": "sp.corr2data: sds= cannot be combined with cov=; "
+            "the covariance matrix holds the variances.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Check the entries above and below the diagonal.",
+            "symptom": "sp.corr2data: the matrix must be finite and " "symmetric.",
+        },
     ],
     "corrgram": [
         {
@@ -551,6 +845,54 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "symptom": "sp.corrgram: the series is constant.",
         },
     ],
+    "cronbach_alpha": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass a list of two or more item columns.",
+            "symptom": "cronbach_alpha: a scale needs at least two " "items.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "missing='pairwise' is the default of Stata's " "alpha.",
+            "symptom": "cronbach_alpha: missing must be 'casewise' or "
+            "'pairwise'; got <missing>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop constant items from the scale.",
+            "symptom": "cronbach_alpha: item(s) <flat> do not vary.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Score the item as a number first.",
+            "symptom": "cronbach_alpha: item <c> is not numeric.",
+        },
+    ],
+    "cross_spectrum": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Align the two series first.",
+            "symptom": "sp.cross_spectrum: the series have <xa.size> "
+            "and <ya.size> observations; they must cover "
+            "the same periods.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "A cross-spectrum needs at least four " "observations.",
+            "symptom": "sp.cross_spectrum: <n> observations.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass e.g. spans=9 or spans=(5, 5).",
+            "symptom": "sp.cross_spectrum: spans=<spans> must be " "positive integers.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass spans of at least 3.",
+            "symptom": "sp.cross_spectrum: without smoothing the "
+            "squared coherence is 1 at every frequency.",
+        },
+    ],
     "ctree": [
         {
             "exception": "statspai.DataInsufficient",
@@ -561,6 +903,34 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "exception": "statspai.DataInsufficient",
             "remedy": "A tree needs data to test on.",
             "symptom": "ctree: fewer than two observations.",
+        },
+    ],
+    "cumby_huizinga": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "'estimator' for the 2SLS influence function, "
+            "'efficient' to reproduce Stata's actest.",
+            "symptom": "<what>: d_weight=<d_weight> is not "
+            "'estimator' or 'efficient'.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass vce='robust' (heteroskedasticity) or " "vce='iid'.",
+            "symptom": "<what>: the test is for a single time series "
+            "and is not defined for a cluster-robust "
+            "covariance.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Lower q or s.",
+            "symptom": "<what>: <T> observations cannot identify "
+            "autocorrelations up to lag <q + s>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "q >= 0 is the MA order under H0, s >= 1 the "
+            "number of lags tested.",
+            "symptom": "<what>: <name> must be an integer; got " "<value>.",
         },
     ],
     "cumulative_periodogram_test": [
@@ -603,6 +973,33 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "<len(covariates)> covariates.",
         },
     ],
+    "cv_error": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass an sp.regress formula.",
+            "symptom": "sp.cv_error: formula must be a string 'y ~ x', got "
+            "<formula>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass the estimation data.",
+            "symptom": "sp.cv_error: data must be a pandas DataFrame.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Check the missing values of the model variables.",
+            "symptom": "sp.cv_error: <n> complete rows; cross-validation "
+            "needs three.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Drop those rows or use k-fold cross-validation.",
+            "symptom": "sp.cv_error: <int((h >= 1 - 1e-10).sum())> rows "
+            "have leverage 1, so their leave-one-out prediction "
+            "is undefined (a factor level or a parameter fitted "
+            "by one row).",
+        },
+    ],
     "ddc": [
         {
             "exception": "statspai.MethodIncompatibility",
@@ -641,6 +1038,73 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "exception": "statspai.MethodIncompatibility",
             "remedy": "increase the panel dimensions",
             "symptom": "need n_units >= 1, n_periods >= 1 and n_states >= " "2",
+        },
+    ],
+    "did_multiplegt_stat": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass estimator='was' or estimator=('as', " "'was').",
+            "symptom": "did_multiplegt_stat: estimator must be "
+            "'as', 'was' or both; got <estimator>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Recode the treatment as a number.",
+            "symptom": "did_multiplegt_stat: treatment column "
+            "<treat> must be numeric.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Aggregate to one row per unit and period " "first.",
+            "symptom": "did_multiplegt_stat: the data hold more "
+            "than one row for some unit and period.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Check that the treatment takes repeated "
+            "values and that some units keep it; for a "
+            "continuous treatment pass "
+            "exact_match=False.",
+            "symptom": "did_multiplegt_stat: no period has "
+            "switchers with stayers at the same "
+            "previous treatment.",
+        },
+    ],
+    "discrim": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use variance='unbiased' or variance='ml'.",
+            "symptom": "sp.discrim: unknown variance <variance>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "x=['x1', 'x2'].",
+            "symptom": "sp.discrim: give at least one predictor in x.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Name the group variable.",
+            "symptom": "sp.discrim: y=<y> is not a column of the data.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Check the group variable.",
+            "symptom": "sp.discrim: <y> has <n_groups> group(s); "
+            "discrimination needs two.",
+        },
+    ],
+    "dispersiontest": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use 'greater' (overdispersion), 'less' or " "'two.sided'.",
+            "symptom": "dispersiontest: alternative=<alternative> is "
+            "not one of <_ALTERNATIVES>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use trafo=None, 1 or 2.",
+            "symptom": "dispersiontest: trafo=<trafo> is not None, a "
+            "number or a callable.",
         },
     ],
     "diversity_index": [
@@ -690,6 +1154,61 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "symptom": "doctor: timeout must be a positive number of seconds, "
             "got <timeout>",
         }
+    ],
+    "dwtest": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Refit without weights to run this test.",
+            "symptom": "dwtest: not available after a weighted fit; the null "
+            "distribution is that of unweighted least-squares "
+            "residuals.",
+        }
+    ],
+    "eacf": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Row 0 alone is the sample ACF: use sp.corrgram.",
+            "symptom": "sp.eacf: ar_max must be at least 1.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Lower ar_max / ma_max or use a longer series.",
+            "symptom": "sp.eacf: <n> observations for ar_max=<nar>, ma_max=<nma "
+            "- 1>.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Autocorrelations need variation.",
+            "symptom": "sp.eacf: the series is constant.",
+        },
+        {
+            "exception": "statspai.NumericalInstability",
+            "remedy": "Lower ar_max or ma_max.",
+            "symptom": "sp.eacf: the iterated regressions produced non-finite "
+            "values.",
+        },
+    ],
+    "ecdf": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Encode it as a number first.",
+            "symptom": "ecdf: the variable is not numeric.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Set them to missing or drop them.",
+            "symptom": "ecdf: the variable holds infinite values.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Check the data.",
+            "symptom": "ecdf: no non-missing observations.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "sp.ecdf(df, 'income')",
+            "symptom": "ecdf: name the column with x= when data is a " "DataFrame.",
+        },
     ],
     "efc_welfare": [
         {
@@ -749,6 +1268,32 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "symptom": "esize: each group needs at least two observations.",
         }
     ],
+    "estat": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use 'hettest' with a list to test chosen regressors.",
+            "symptom": "sp.estat white: variables= takes 'rhs' or 'fitted'; "
+            "White's test uses every regressor.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "rhs= applies to 'reset' (ovtest) and 'hettest'; leave "
+            "it out for this test.",
+            "symptom": "sp.estat <test>: rhs=True is not an option of this " "test.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass one of them: rhs=True is variables='rhs'.",
+            "symptom": "sp.estat hettest: rhs=True and variables= both choose "
+            "what the error variance may depend on.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass powers= without version=.",
+            "symptom": "sp.estat reset: version='stata' is powers=4; got "
+            "powers=<powers>.",
+        },
+    ],
     "evidence_without_injustice": [
         {
             "exception": "statspai.MethodIncompatibility",
@@ -806,7 +1351,40 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "symptom": "keep_draws must be True, False or " "'auto'.",
         },
     ],
+    "extremal_index": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use 'intervals', 'runs' or 'blocks'.",
+            "symptom": "extremal_index: method=<method> is not " "supported.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Lower the threshold.",
+            "symptom": "extremal_index: <n_exc> exceedance(s) of the "
+            "threshold; at least 2 are needed.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "run_length is the number of non-exceedances "
+            "that end a cluster.",
+            "symptom": "extremal_index: run_length=<run_length> must "
+            "be a positive integer.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "E.g. block=21 for months of trading days.",
+            "symptom": "extremal_index: method='blocks' needs block= "
+            "(a positive integer).",
+        },
+    ],
     "factor": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "order='r' sorts ML factors by explained variance "
+            "(factanal); order='stata' by diag(L' Psi^-1 L) "
+            "(Stata).",
+            "symptom": "sp.factor: order=<order> is not 'r' or 'stata'.",
+        },
         {
             "exception": "statspai.MethodIncompatibility",
             "remedy": "Use 'pf', 'ipf', 'pcf' or 'ml'.",
@@ -823,10 +1401,96 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "remedy": "Pass n_factors=; compare fits with lr_factors, aic and " "bic.",
             "symptom": "sp.factor: method='ml' needs n_factors.",
         },
+    ],
+    "fisher_test": [
         {
             "exception": "statspai.MethodIncompatibility",
-            "remedy": "Drop a variable that is a linear combination of the " "others.",
-            "symptom": "sp.factor: the correlation matrix is singular.",
+            "remedy": "alternative='two-sided' is Stata's Fisher's " "exact.",
+            "symptom": "fisher_test: alternative must be 'two-sided', "
+            "'less' or 'greater', got <alternative>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "alpha=0.05 gives a 95% interval.",
+            "symptom": "fisher_test: alpha must be in (0, 1), got " "<alpha>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use alternative='two-sided'.",
+            "symptom": "fisher_test: a one-sided alternative needs a 2 x "
+            "2 table; this one is <obs.shape[0]> x "
+            "<obs.shape[1]>.",
+        },
+    ],
+    "fit_distribution": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "'lmom' is for dist='gld' and 'gld_rs'.",
+            "symptom": "fit_distribution: method=<method> must be " "'ml' or 'lmom'.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "It applies to 'gld' and 'gld_rs'; use " "method='ml'.",
+            "symptom": "fit_distribution: method='lmom' is not "
+            "available for dist=<dist>.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Provide a longer sample.",
+            "symptom": "fit_distribution: <data.size> observations "
+            "cannot identify the <n_params> parameters "
+            "of dist=<dist>.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Check the input series.",
+            "symptom": "fit_distribution: the sample is constant, "
+            "so no scale can be fitted.",
+        },
+    ],
+    "fitstat": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use it after sp.logit / probit / ologit / oprobit / "
+            "mlogit / poisson / nbreg / zip_model / zinb / hurdle "
+            "/ tobit.",
+            "symptom": "fitstat: this result stores no model and "
+            "intercept-only log-likelihoods.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Refit with the current estimator.",
+            "symptom": "fitstat: the result does not record its number of "
+            "observations.",
+        },
+    ],
+    "fluctuation_test": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "alpha=0.05 or 0.10 are the usual levels.",
+            "symptom": "fluctuation_test: alpha must lie strictly "
+            "between 0 and 1, got <alpha>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Giacomini and Rossi tabulate windows of 10% "
+            "to 90% of the out-of-sample period.",
+            "symptom": "fluctuation_test: window must be an integer "
+            "in [2, <P>], got <window>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Leave it out for floor(P ** (1/3)).",
+            "symptom": "fluctuation_test: hac_lags must be an "
+            "integer in [0, <P - 1>], got <hac_lags>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "demean=True (the default) centres the loss "
+            "differential before its long-run variance is "
+            "estimated.",
+            "symptom": "fluctuation_test: demean must be True or "
+            "False, got <demean>.",
         },
     ],
     "forest_support": [
@@ -868,6 +1532,21 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "remedy": "More harmonics than half the period are " "collinear.",
             "symptom": "fourier_terms: K=<K> must be between 1 and "
             "period/2 = <per / 2>.",
+        },
+    ],
+    "fracpoly": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass scale=True, or shift the variable.",
+            "symptom": "fracpoly: <variable> has nonpositive values; "
+            "fractional polynomials need x > 0 (Stata: "
+            "'incorrectly scaled').",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Rename them before the call.",
+            "symptom": "fracpoly: data already has columns <clash> (Stata: "
+            "'already exist').",
         },
     ],
     "full_match": [
@@ -920,17 +1599,69 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "<list(_MODELS)>; got <list(modelx)>.",
         },
     ],
+    "gev_fit": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use method='ml' for the r largest values per block.",
+            "symptom": "gev_fit: r=<r> must be a positive integer, and 1 "
+            "with method='pwm'.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Use shorter blocks or a longer series.",
+            "symptom": "gev_fit: <maxima.size> maxima cannot identify the "
+            "three GEV parameters.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Give block=, or a table with one row per block.",
+            "symptom": "gev_fit: r=<keep> needs several values per block.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "E.g. block=21 for monthly maxima of daily data.",
+            "symptom": "gev_fit: block=<block> must be a positive integer.",
+        },
+    ],
+    "gformula_survival": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass another name as time_var= and use it " "in the formula.",
+            "symptom": "<fn>: time_var=<time_var> is already a "
+            "column of the data; the period index is "
+            "generated.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Drop or impute them first; the "
+            "standardisation averages over every row.",
+            "symptom": "<fn>: <int(bad)> rows have missing "
+            "duration, event, treatment, weight or id "
+            "values.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Round follow-up up to whole periods (e.g. " "months).",
+            "symptom": "<fn>: duration must be a positive whole " "number of periods.",
+        },
+        {
+            "exception": "statspai.IdentificationFailure",
+            "remedy": "Drop redundant terms from the formula.",
+            "symptom": "<fn>: the hazard model's regressors are " "collinear.",
+        },
+    ],
     "glmnet": [
         {
             "exception": "statspai.MethodIncompatibility",
-            "remedy": "Other families are not implemented.",
-            "symptom": "glmnet: family must be 'gaussian' or 'binomial', got "
-            "<family>.",
+            "remedy": "For counts use sp.gamma_lasso(family='poisson').",
+            "symptom": "glmnet: family must be 'gaussian', 'binomial' or "
+            "'multinomial', got <family>.",
         },
         {
             "exception": "statspai.MethodIncompatibility",
             "remedy": "Use rule='min'.",
-            "symptom": "glmnet: rule must be 'min' or '1se', got <rule>.",
+            "symptom": "glmnet: rule must be 'min', '1se', 'aic', 'aicc' or "
+            "'bic', got <rule>.",
         },
         {
             "exception": "statspai.MethodIncompatibility",
@@ -939,8 +1670,112 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
         },
         {
             "exception": "statspai.MethodIncompatibility",
-            "remedy": "Encode categorical predictors as indicators.",
-            "symptom": "glmnet: the outcome and predictors must be numeric.",
+            "remedy": "Pass x=[...].",
+            "symptom": "glmnet: x (the predictor names) is required with a "
+            "DataFrame.",
+        },
+    ],
+    "gpd_fit": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "E.g. threshold=0.01, or nextremes=100.",
+            "symptom": "gpd_fit: give exactly one of threshold= and " "nextremes=.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Lower the threshold.",
+            "symptom": "gpd_fit: only <excess.size> observation(s) lie "
+            "beyond the threshold; at least 3 are needed to fit "
+            "two parameters.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Choose a number of exceedances smaller than n.",
+            "symptom": "gpd_fit: nextremes=<nextremes> must lie in [3, <n - " "1>].",
+        },
+    ],
+    "gph": [
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Use a longer series or another bandwidth.",
+            "symptom": "sp.gph: <k> frequencies from <n> observations; between 3 "
+            "and <(n - 1) // 2> are needed.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Check the series.",
+            "symptom": "sp.gph: the series is constant.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Use other frequencies (bandwidth=) or check the series.",
+            "symptom": "sp.gph: a periodogram ordinate is zero, so its logarithm "
+            "is not defined.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "m = n ** bandwidth frequencies; 0.5 is R's default.",
+            "symptom": "sp.gph: bandwidth=<bandwidth> is not between 0 and 1.",
+        },
+    ],
+    "gqtest": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "'greater' tests a variance rising with order_by.",
+            "symptom": "gqtest: alternative must be one of <_ALTERNATIVES>, "
+            "got <alternative>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Refit without weights to run this test.",
+            "symptom": "gqtest: not available after a weighted fit.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use point= nearer 0.5 or a smaller fraction=.",
+            "symptom": "gqtest: inadmissible break point, or too many central "
+            "observations left out: each segment needs more "
+            "observations than the <k> coefficients.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Check the model and the break point.",
+            "symptom": "gqtest: the first segment is fitted exactly (zero "
+            "residual sum of squares), so the ratio is not "
+            "defined.",
+        },
+    ],
+    "guard": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass 'warn', 'strict' or 'off'.",
+            "symptom": "sp.guard: mode must be one of <_MODES>; got <mode>.",
+        }
+    ],
+    "gw_test": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "alpha=0.05 is the usual level.",
+            "symptom": "gw_test: alpha must lie strictly between 0 and 1, "
+            "got <alpha>.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "More forecast periods are needed.",
+            "symptom": "gw_test: <n> periods for <q> instruments.",
+        },
+        {
+            "exception": "statspai.NumericalInstability",
+            "remedy": "Drop a redundant instrument.",
+            "symptom": "gw_test: the instruments times the loss differential "
+            "are collinear, so the second-moment matrix cannot be "
+            "inverted.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "One row of h_t per forecast period.",
+            "symptom": "gw_test: the instruments have <H.shape[0]> rows for "
+            "<d.size> loss differentials, or missing values.",
         },
     ],
     "hausman": [
@@ -960,6 +1795,54 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "symptom": "sp.hausman: sigmamore / sigmaless need the "
             "disturbance variance of both models, which a result "
             "does not store.",
+        },
+    ],
+    "hclust": [
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Check the missing values of the variables.",
+            "symptom": "sp.hclust: <len(frame)> complete rows; clustering "
+            "needs two.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use metric='sqeuclidean' with ward.D, centroid and "
+            "median linkage.",
+            "symptom": "sp.hclust: the <method> update produced undefined "
+            "heights on <metric> distances.",
+        },
+    ],
+    "hetprobit": [
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "The outcome needs both zeros and ones.",
+            "symptom": "hetprobit: the outcome does not vary.",
+        }
+    ],
+    "hetregress": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use method='ml' (default) or method='twostep'.",
+            "symptom": "hetregress: method=<method> is not 'ml' or " "'twostep'.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use method='ml' for robust or cluster standard " "errors.",
+            "symptom": "hetregress: method='twostep' has the conventional "
+            "covariance only (as Stata's twostep).",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use method='ml'.",
+            "symptom": "hetregress: an OLS residual is exactly zero, so "
+            "ln(e^2) is not defined for the variance "
+            "equation.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop the redundant variable.",
+            "symptom": "hetregress: the <what>= variables are collinear "
+            "(with each other or the constant).",
         },
     ],
     "hierarchy": [
@@ -989,6 +1872,31 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "missing series-period cells).",
         },
     ],
+    "hill": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "'standard' uses X(k+1) as the reference, 'evir' X(k).",
+            "symptom": "hill: convention=<convention> must be 'standard' or " "'evir'.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "E.g. k=100, or k=range(15, 200) for a Hill plot.",
+            "symptom": "hill: k must be an integer number of order statistics.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Choose fewer order statistics.",
+            "symptom": "hill: k must lie in [<lo>, <n - 1 + offset>] for n=<n> "
+            "under convention=<convention>.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Use fewer order statistics (smaller k), or shift the "
+            "series so that the tail is positive.",
+            "symptom": "hill: the reference order statistic for k=<kk> is "
+            "<ref>; the Hill estimator needs positive values.",
+        },
+    ],
     "hill_climb": [
         {
             "exception": "statspai.DataInsufficient",
@@ -1007,14 +1915,56 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "zip(cols, flags) if f]>).",
         },
     ],
+    "histogram": [
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Drop them, or pass missing='drop'.",
+            "symptom": "histogram: <name> has <n_dropped> missing values.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop or recode the infinite values.",
+            "symptom": "histogram: <name> has an infinite value.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "sp.histogram(df, 'x')",
+            "symptom": "histogram: name the column when data is a " "DataFrame.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass the series alone: sp.histogram(x).",
+            "symptom": "histogram: column= applies only when data is a " "DataFrame.",
+        },
+    ],
+    "huber_location": [
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Check the input.",
+            "symptom": "huber_location: no non-missing values.",
+        }
+    ],
     "hypotheses": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop joint=, or drop equivalence=.",
+            "symptom": "hypotheses: equivalence= is a test of one "
+            "estimate at a time; it cannot be combined with "
+            "joint=.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Keep vcov=True in the call that made the table.",
+            "symptom": "hypotheses: a joint test needs standard errors, "
+            "which this table does not have.",
+        },
         {
             "exception": "statspai.MethodIncompatibility",
             "remedy": 'E.g. sp.hypotheses(fit, "x1 = 0") or '
             "sp.hypotheses(fit, joint=['x1', 'x2']).",
             "symptom": "hypotheses: pass a hypothesis (or joint=True / "
             "joint=[names]).",
-        }
+        },
     ],
     "icc": [
         {
@@ -1050,6 +2000,39 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "symptom": "ui must be 'auto', 'jupyter', 'window' or " "'none', got <ui>",
         }
     ],
+    "ipolate": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Choose a new name; Stata's generate() does not "
+            "overwrite either.",
+            "symptom": "sp.ipolate: generate=<generate> is already a column "
+            "of the data.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Interpolation needs numbers on both axes; convert a "
+            "date to a number of periods (df[t].dt.year, or a "
+            "Period's ordinal) first.",
+            "symptom": "sp.ipolate: <label>=<name> is not numeric (dtype "
+            "<col.dtype>).",
+        },
+    ],
+    "iv_redundancy": [
+        {
+            "exception": "statspai.IdentificationFailure",
+            "remedy": "Drop the collinear instruments from the list.",
+            "symptom": "<what>: <tested> are collinear given the other " "instruments.",
+        }
+    ],
+    "ivmte_bounds": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass criterion_tol=1e-4 (R ivmte's default) or "
+            "leave it at None for the residual-slack rule.",
+            "symptom": "sp.ivmte_bounds: criterion_tol=<criterion_tol> "
+            "must be a finite number that is not negative.",
+        }
+    ],
     "jackknife": [
         {
             "exception": "statspai.MethodIncompatibility",
@@ -1068,12 +2051,40 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "symptom": "sp.jackknife: the cluster variable has missing " "values.",
         },
     ],
+    "jarque_bera": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Encode it as a number first.",
+            "symptom": "jarque_bera: <name> is not numeric.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Drop them, or pass missing='drop'.",
+            "symptom": "jarque_bera: <name> has <n_dropped> missing " "values.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop or recode the infinite values.",
+            "symptom": "jarque_bera: <name> has an infinite value.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Check the variable.",
+            "symptom": "jarque_bera: <name> needs at least 3 "
+            "observations that are not all equal.",
+        },
+    ],
     "johansen_lrtest": [
         {
             "exception": "statspai.MethodIncompatibility",
             "remedy": "Test one hypothesis per call.",
             "symptom": "johansen_lrtest: give exactly one of beta=, "
             "beta_known=, loading=.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Give the matrix H in beta=.",
+            "symptom": "johansen_lrtest: restricted_vectors= goes " "with beta=.",
         },
         {
             "exception": "statspai.MethodIncompatibility",
@@ -1107,6 +2118,43 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "remedy": "Drop predict=, or pass method='ppmlhdfe'.",
             "symptom": "jwdid(predict=<predict>) needs a nonlinear method(); "
             "the linear model has a single scale.",
+        },
+    ],
+    "kmeans": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass the number of groups, e.g. k=3.",
+            "symptom": "sp.kmeans: k=<k> must be a positive whole number.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Use fewer groups or more observations.",
+            "symptom": "sp.kmeans: <n> complete rows for k=<k> groups.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop n_init or use start='krandom'.",
+            "symptom": "sp.kmeans: n_init > 1 needs random starts "
+            "(start='krandom').",
+        },
+    ],
+    "ksmirnov": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "sp.ksmirnov(df, 'y', cdf='normal', cdf_params=(0, " "1))",
+            "symptom": "ksmirnov: pass by= for the two-sample test or cdf= "
+            "for the one-sample test.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop cdf_params=.",
+            "symptom": "ksmirnov: cdf_params= goes with cdf=.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop one of the two arguments.",
+            "symptom": "ksmirnov: give by= (two samples) or cdf= (one "
+            "sample), not both.",
         },
     ],
     "ktau": [
@@ -1203,6 +2251,36 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "equal size.",
         },
     ],
+    "lowess": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass the variables as columns of a DataFrame.",
+            "symptom": "sp.lowess: data must be a pandas DataFrame.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use convention='stata' or convention='r'.",
+            "symptom": "sp.lowess: unknown convention <convention>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass the share of the sample used in each local fit.",
+            "symptom": "sp.lowess: bwidth=<bwidth> must lie in (0, 1].",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Set them to missing or drop those rows.",
+            "symptom": "sp.lowess: y or x holds infinite values.",
+        },
+    ],
+    "lprobust": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use 'mse-dpi', or pass h= directly.",
+            "symptom": "lprobust: bwselect must be one of <_BWSELECT>; got "
+            "<method>.",
+        }
+    ],
     "lrvar": [
         {
             "exception": "statspai.DataInsufficient",
@@ -1234,6 +2312,75 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "symptom": "ltmle_msm: <n> rows are too few.",
         }
     ],
+    "malmquist": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "'dea' takes inputs and outputs in levels.",
+            "symptom": "malmquist: method must be 'sfa' or 'dea'; got " "<method>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass method='dea', or leave them out.",
+            "symptom": "malmquist: rts= and orientation= apply to "
+            "method='dea' only.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use method='dea' for several outputs.",
+            "symptom": "malmquist: method='sfa' takes one output column.",
+        },
+    ],
+    "march_test": [
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Lower lags or use a longer series.",
+            "symptom": "march_test: too few observations remain for the "
+            "robust test.",
+        }
+    ],
+    "match_analyses": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass the table the analyses take.",
+            "symptom": "data must be a DataFrame",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass one of the names in analyses.",
+            "symptom": "reference <reference> is not one of the " "analyses",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use 'nothing', 'sign' or 'scale'.",
+            "symptom": "up_to=<up_to> is not supported",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Agreement on the full data alone can be a " "coincidence.",
+            "symptom": "n_subsets must be a positive integer",
+        },
+    ],
+    "match_distance": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Call data.reset_index(drop=True) first.",
+            "symptom": "match_distance: the index of data has "
+            "duplicate labels, so the rows and columns of "
+            "the matrix could not name the units.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "For instance terms=[{'type': 'mahalanobis', "
+            "'on': ['x1', 'x2']}].",
+            "symptom": "match_distance: give at least one term.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass the matrix to the matcher directly.",
+            "symptom": "match_distance: terms must be dicts; a matrix "
+            "is already a distance.",
+        },
+    ],
     "meta_regression": [
         {
             "exception": "statspai.MethodIncompatibility",
@@ -1258,6 +2405,105 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "remedy": "Use fewer moderators or more studies (k > p).",
             "symptom": "<who>: <k> studies cannot identify <p> "
             "coefficients and a residual variance.",
+        },
+    ],
+    "mhbounds": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass e.g. gamma=[1.25, 1.5, 2].",
+            "symptom": "mhbounds: every gamma must be a finite number >= " "1.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Check the strata and the support / weight filters.",
+            "symptom": "mhbounds: no stratum holds treated and control "
+            "units with both outcome values, so the "
+            "Mantel-Haenszel test is undefined.",
+        },
+    ],
+    "midas": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Build the lag columns with sp.midas_lags.",
+            "symptom": "midas: data must be a pandas DataFrame.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "x=['x_1', 'x_2', ...], most recent first.",
+            "symptom": "midas: x is the list of lag columns, not one column " "name.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "n_theta=2 is the usual exponential Almon.",
+            "symptom": "midas: n_theta must be a positive integer, got " "<n_theta>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Check the names in y, x and exog.",
+            "symptom": "midas: column(s) <missing> are not in the data.",
+        },
+    ],
+    "midas_lags": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "m=3 for monthly data in quarters.",
+            "symptom": "midas_lags: m and lags must be positive integers, "
+            "got m=<m>, lags=<lags>.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Pass the full high-frequency series.",
+            "symptom": "midas_lags: n_low=<n_low> periods need <n_low * "
+            "m> values, got <v.size>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Trim the series to whole low-frequency periods or "
+            "pass n_low.",
+            "symptom": "midas_lags: <v.size> high-frequency values are "
+            "not a multiple of m=<m>.",
+        },
+    ],
+    "mkspline": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "order=3 gives cubic B-splines.",
+            "symptom": "mkspline: bspline=True does not combine with cubic= "
+            "or marginal=.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "order=3 (cubic) is the default.",
+            "symptom": "mkspline: order must be 1, 2 or 3; got <order>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Stata's default is 0.01.",
+            "symptom": "mkspline: bsepsilon must be nonnegative; got " "<bsepsilon>.",
+        },
+    ],
+    "mle": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use 'auto', 'complex' or 'numeric'.",
+            "symptom": "mle: derivatives=<derivatives> is not one of "
+            "<_DERIVATIVES>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass loglik=lambda theta, data: ...",
+            "symptom": "mle: loglik must be a callable returning the "
+            "per-observation log-likelihood.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use 'oim', 'opg', 'robust' or 'cluster'.",
+            "symptom": "mle: vce=<vce> is not supported.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass cluster=<column name or labels>.",
+            "symptom": "mle: vce='cluster' needs cluster=.",
         },
     ],
     "mmhc": [
@@ -1327,6 +2573,20 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "outcomes (<outcomes>).",
         },
     ],
+    "moulton": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use icc='moulton' or icc='anova'.",
+            "symptom": "sp.moulton: icc=<icc> is not one of <list(_ICC)>.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Use a grouping column with several groups.",
+            "symptom": "sp.moulton: cluster='<cluster>' has <n_groups> "
+            "group; the intraclass correlation needs at least "
+            "two.",
+        },
+    ],
     "msprt": [
         {
             "exception": "statspai.MethodIncompatibility",
@@ -1351,6 +2611,13 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "<len(levels)>.",
         },
     ],
+    "mte": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use propensity_model='logit', 'probit' or 'linear'.",
+            "symptom": "propensity_model=<propensity_model> is not supported.",
+        }
+    ],
     "ndiffs": [
         {
             "exception": "statspai.MethodIncompatibility",
@@ -1368,13 +2635,7 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "exception": "statspai.MethodIncompatibility",
             "remedy": "alpha is 1 minus the confidence level, e.g. 0.05.",
             "symptom": "nlcom: alpha must be in (0, 1), got <alpha>.",
-        },
-        {
-            "exception": "statspai.MethodIncompatibility",
-            "remedy": "Write coefficient names that are not plain identifiers "
-            "as _b[name].",
-            "symptom": "nlcom(<expression>) is not a valid expression " "(<exc.msg>).",
-        },
+        }
     ],
     "noether_test": [
         {
@@ -1418,13 +2679,40 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
     "oneway": [
         {
             "exception": "statspai.MethodIncompatibility",
-            "remedy": "Use 'bonferroni', 'sidak' or 'scheffe'.",
+            "remedy": "Use 'bonferroni', 'sidak', 'scheffe' or 'tukey'.",
             "symptom": "oneway: unknown compare <compare>.",
         },
         {
             "exception": "statspai.DataInsufficient",
             "remedy": "Each group needs more than one observation overall.",
             "symptom": "oneway: no within-group degrees of freedom.",
+        },
+    ],
+    "pagan_hall": [
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Pass indicators observed on the whole estimation " "sample.",
+            "symptom": "<what>: the indicator variables contain missing "
+            "or infinite values.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass indicators that vary.",
+            "symptom": "<what>: no indicator variable varies over the " "sample.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Align the indicators with the estimation sample.",
+            "symptom": "<what>: indicators has <Psi.shape[0]> rows; the "
+            "estimation sample has <n>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use 'ivlev' (ivhettest's default) or pass the "
+            "indicator variables.",
+            "symptom": "<what>: indicators=<indicators> is not one of "
+            "<list(_INDICATOR_SETS)>, a list of columns or an "
+            "array.",
         },
     ],
     "panel_match": [
@@ -1452,6 +2740,40 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "whole history window",
         },
     ],
+    "panel_var": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "'fe' (same as 'ols') is within-transformed OLS.",
+            "symptom": "panel_var: method must be 'gmm' or 'fe', got " "<method>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Leave vce= out, or pass method='fe'.",
+            "symptom": "panel_var: the GMM standard errors are robust "
+            "(Windmeijer-corrected for two steps); vce=<vce> is "
+            "an option of method='fe'.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "'fod' keeps more observations in unbalanced " "designs.",
+            "symptom": "panel_var: transformation must be 'fod' or 'fd', "
+            "got <transformation>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "'twostep' reports Windmeijer-corrected errors.",
+            "symptom": "panel_var: steps must be 'onestep' or 'twostep', "
+            "got <steps>.",
+        },
+    ],
+    "path_analysis": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass group=<column>, or write a single " "modifier.",
+            "symptom": "path_analysis: a c(...) modifier gives one "
+            "value per group and needs group=.",
+        }
+    ],
     "pca": [
         {
             "exception": "statspai.MethodIncompatibility",
@@ -1466,27 +2788,100 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "<p>.",
         },
     ],
+    "pcorr": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass at least one variable to correlate y with.",
+            "symptom": "sp.pcorr: x= names no variable.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Leave y out of x.",
+            "symptom": "sp.pcorr: <y> is both y and one of x.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Name each variable once.",
+            "symptom": "sp.pcorr: x= repeats a variable: <xs>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Encode the variables as numbers first.",
+            "symptom": "sp.pcorr: <not_numeric> are not numeric.",
+        },
+    ],
     "periodogram": [
         {
             "exception": "statspai.MethodIncompatibility",
-            "remedy": "Choose one of the three estimators.",
+            "remedy": "Choose one of the four estimators.",
             "symptom": "sp.periodogram: method=<method> is not 'raw', "
-            "'smoothed' or 'ar'.",
+            "'smoothed', 'lagwindow' or 'ar'.",
         },
         {
             "exception": "statspai.MethodIncompatibility",
-            "remedy": "Use 'cycles' (R) or 'radians' (textbook).",
-            "symptom": "sp.periodogram: scale=<scale> is not 'cycles' or " "'radians'.",
+            "remedy": "ic chooses the order of method='ar'.",
+            "symptom": "sp.periodogram: ic=<ic> is not 'aic' or 'bic'.",
         },
         {
             "exception": "statspai.MethodIncompatibility",
-            "remedy": "Pass e.g. alpha=0.05.",
-            "symptom": "sp.periodogram: alpha=<alpha> is not between 0 " "and 1.",
+            "remedy": "Drop ic=, or drop order= to let the criterion " "choose.",
+            "symptom": "sp.periodogram: ic=<ic> chooses the "
+            "autoregressive order; it applies only to "
+            "method='ar' without order=.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use method='lagwindow', or drop window_lags=.",
+            "symptom": "sp.periodogram: window_lags= applies only to "
+            "method='lagwindow'.",
+        },
+    ],
+    "pggls": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass model='pooling', 'within' or 'fd'.",
+            "symptom": "sp.pggls: model=<model> is not one of " "<list(_MODELS)>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Leave it at 'auto'.",
+            "symptom": "sp.pggls: omega=<omega> is not 'auto', 'pairwise' or " "'ml'.",
         },
         {
             "exception": "statspai.DataInsufficient",
-            "remedy": "A spectrum needs at least four observations.",
-            "symptom": "sp.periodogram: <n> observations.",
+            "remedy": "Check the id column.",
+            "symptom": "sp.pggls needs two or more units.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Use more periods or units.",
+            "symptom": "sp.pggls(model=<model>): <n> rows for <k> " "coefficients.",
+        },
+    ],
+    "phillips_ouliaris": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop those rows (the test needs a " "contiguous sample).",
+            "symptom": "phillips_ouliaris: the series have missing "
+            "or infinite values.",
+        }
+    ],
+    "pls": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "x=['x1', 'x2'].",
+            "symptom": "sp.pls: give at least one predictor in x.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Check the missing values.",
+            "symptom": "sp.pls: <n> complete rows; PLS needs at least three.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "At most min(n - 1, number of predictors) components.",
+            "symptom": "sp.pls: n_components=<n_components> must be a whole "
+            "number in 1..<a_max>.",
         },
     ],
     "pooled_price_ratio": [
@@ -1534,6 +2929,31 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "exception": "statspai.DataInsufficient",
             "remedy": "Use fewer covariates or more data.",
             "symptom": "only <n> complete observations",
+        },
+    ],
+    "power_onecorrelation": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use 'two-sided', 'greater' or 'less'.",
+            "symptom": "power_onecorrelation: unknown " "alternative <alternative>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass direction='upper' (ra > r0) or " "'lower'.",
+            "symptom": "power_onecorrelation: direction must be "
+            "'upper' or 'lower', got <direction>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass e.g. alpha=0.05.",
+            "symptom": "alpha must lie in (0, 1), got <alpha>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass power=0.8 with n= or effect_size=.",
+            "symptom": "power_onecorrelation: give two of n, "
+            "effect_size and power (power strictly "
+            "between 0 and 1).",
         },
     ],
     "power_ttest": [
@@ -1633,11 +3053,65 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "or two samples.",
         },
     ],
+    "ps_blocks": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use t_max=1.96.",
+            "symptom": "ps_blocks: t_max must be non-negative.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use the defaults of 3 treated and 3 controls.",
+            "symptom": "ps_blocks: each block needs at least one treated "
+            "unit and one control (n_min_treated, n_min_control "
+            ">= 1, n_min >= 2).",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Recode the treatment to a 0/1 indicator.",
+            "symptom": "ps_blocks: treat must be coded 0/1.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Lower n_min_treated / n_min_control.",
+            "symptom": "ps_blocks: fewer treated units or controls than "
+            "one block needs.",
+        },
+    ],
+    "ps_select": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "For instance candidates=['age', 'education'].",
+            "symptom": "ps_select: give basic= or candidates=.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "List each covariate once, in basic or in " "candidates.",
+            "symptom": "ps_select: a covariate is listed twice "
+            "(<sorted(overlap) or 'within one list'>).",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use the defaults c_lin=1, c_qua=2.71.",
+            "symptom": "ps_select: c_lin and c_qua must be non-negative.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Recode the treatment to a 0/1 indicator.",
+            "symptom": "ps_select: treat must be coded 0/1.",
+        },
+    ],
     "pscore": [
         {
             "exception": "statspai.MethodIncompatibility",
             "remedy": "Pass the DataFrame holding the treatment and " "covariates.",
             "symptom": "pscore: data must be a pandas DataFrame.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass either weights= or pscore=.",
+            "symptom": "pscore: weights= weights the treatment model, which "
+            "is not fitted when pscore= gives the score.",
         },
         {
             "exception": "statspai.MethodIncompatibility",
@@ -1650,11 +3124,38 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "symptom": "pscore: ps_model must be 'logit' or 'probit', got "
             "<ps_model>.",
         },
+    ],
+    "quadrat_test": [
         {
             "exception": "statspai.MethodIncompatibility",
-            "remedy": "The default is 0.01.",
-            "symptom": "pscore: level must lie strictly between 0 and 1, got "
-            "<level>.",
+            "remedy": "The book uses the default 3 x 3 grid.",
+            "symptom": "quadrat_test: nx and ny must be positive "
+            "integers with at least two cells, got nx=<nx>, "
+            "ny=<ny>.",
+        }
+    ],
+    "random_sample": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "They are alternative ways to set the sample " "size.",
+            "symptom": "random_sample: give only one of n, prob, "
+            "strata_n, strata_prob.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass strata=<column>, or use n / prob.",
+            "symptom": "random_sample: strata_n / strata_prob need " "strata=.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass the data frame of units.",
+            "symptom": "random_sample: strata= / cluster= need a data " "frame, not N.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass a DataFrame or an int N.",
+            "symptom": "random_sample: data must be a DataFrame or the "
+            "number of units.",
         },
     ],
     "ranksum": [
@@ -1743,6 +3244,18 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "artists",
         },
     ],
+    "replay_correction": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass the p-value on the full data.",
+            "symptom": "pvalue must lie in [0, 1], got <pvalue>",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use 0.05 for a 5 percent test.",
+            "symptom": "alpha must lie in (0, 0.5), got <alpha>",
+        },
+    ],
     "reset_spec_counter": [
         {
             "exception": "statspai.MethodIncompatibility",
@@ -1775,6 +3288,29 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "symptom": "ridge: lambda = 0 is least squares, which is not "
             "unique with at least as many regressors as "
             "observations.",
+        },
+    ],
+    "ripley": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use 'G', 'F', 'K' or 'L'.",
+            "symptom": "ripley: unknown function <function>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass function='L'.",
+            "symptom": "ripley: linearized=True applies to the L function " "only.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass n_simulations=999.",
+            "symptom": "ripley: n_simulations must be a non-negative integer, "
+            "got <n_simulations>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass n_empty=1000.",
+            "symptom": "ripley: n_empty must be a positive integer, got " "<n_empty>.",
         },
     ],
     "risk_class_selection": [
@@ -1850,14 +3386,105 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "observations.",
         },
     ],
+    "rolling_var": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use 'historical', 'normal', 'ewma' or 'fit'.",
+            "symptom": "rolling_var: method=<method> is not supported.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop es_rule= or use method='historical'.",
+            "symptom": "rolling_var: es_rule=<es_rule> applies to "
+            "method='historical' only.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop zero_mean= or use method='normal'.",
+            "symptom": "rolling_var: zero_mean=True applies to "
+            "method='normal' only (the EWMA method always has "
+            "mean zero).",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use an integer 1-9 (7 is R's default).",
+            "symptom": "rolling_var: type=<type> is not one of R's "
+            "quantile types 1-9.",
+        },
+    ],
     "rosenbaum_stratified": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass score='aligned_rank', or drop " "align=.",
+            "symptom": "rosenbaum_stratified: align= only "
+            "applies to score='aligned_rank'.",
+        },
         {
             "exception": "statspai.DataInsufficient",
             "remedy": "Coarsen the strata.",
             "symptom": "rosenbaum_stratified: no stratum "
             "contains both a treated individual and "
             "a control.",
-        }
+        },
+    ],
+    "rreg": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass data=<DataFrame>.",
+            "symptom": "rreg: data= is required.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass y= and x=, or formula='y ~ x1 + x2'.",
+            "symptom": "rreg: the outcome and the regressors are needed.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use tol=0.01.",
+            "symptom": "rreg: tol=<tol> must be positive.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Use more data or fewer regressors.",
+            "symptom": "rreg: <n_all> observation(s) for <p> coefficients.",
+        },
+    ],
+    "runtest": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use ties='below' (Stata default) or 'drop'.",
+            "symptom": "runtest: unknown ties rule <ties>.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Use a longer series.",
+            "symptom": "runtest: <N> observation(s) left; at least two are " "needed.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Choose a threshold inside the range of the data.",
+            "symptom": "runtest: <n0> observation(s) at or below and <n1> "
+            "above the threshold <cut>; the number of runs has no "
+            "variance.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use 'median', 'mean' or a finite number.",
+            "symptom": "runtest: threshold must be finite, got " "<threshold>.",
+        },
+    ],
+    "sample_quantile": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use an integer 1-9 (7 is R's default).",
+            "symptom": "sample_quantile: type=<type> is not one of "
+            "R's quantile types 1-9.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass probabilities, e.g. 0.05, not " "percentages.",
+            "symptom": "sample_quantile: probs must lie in [0, 1].",
+        },
     ],
     "scdata": [
         {
@@ -1928,6 +3555,15 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "symptom": "sp.semiparametric_bayes: The regressors " "are collinear.",
         },
     ],
+    "set_frame_output": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "sp.set_frame_output('polars') or "
+            "sp.set_frame_output('pandas').",
+            "symptom": "set_frame_output: <kind> is not a frame "
+            "type; use 'pandas' or 'polars'.",
+        }
+    ],
     "sharpened_qvalues": [
         {
             "exception": "statspai.MethodIncompatibility",
@@ -1952,6 +3588,11 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "exception": "statspai.MethodIncompatibility",
             "remedy": "Drop them; a constant cannot be standardised.",
             "symptom": "shrinkage: predictors <constant> do not vary.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use cv_tol=1e-6 (the default) or 1e-4 for speed.",
+            "symptom": "shrinkage: cv_tol must be positive; got <cv_tol>.",
         },
         {
             "exception": "statspai.MethodIncompatibility",
@@ -2064,6 +3705,41 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "<optimizer>.",
         },
     ],
+    "snaft": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Model the censoring with inverse-probability weights, "
+            "or restrict to a sample with complete follow-up.",
+            "symptom": "<fn>: <int(np.sum((d == 0) & (T < K)))> rows are "
+            "censored before the horizon; artificial censoring "
+            "handles only administrative censoring at the "
+            "horizon.",
+        }
+    ],
+    "spatial_gini": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Build it with sp.queen_weights, sp.knn_weights " "or sp.W.",
+            "symptom": "spatial_gini: w must be a statspai W object, "
+            "got <type(w).__name__>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass one value per unit, in the order of w.",
+            "symptom": "spatial_gini: y has <n> values but w has <w.n> " "units.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop or impute the unit before building w.",
+            "symptom": "spatial_gini: y has a missing or infinite " "value.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use a non-negative measure such as income " "levels.",
+            "symptom": "spatial_gini: the Gini coefficient needs "
+            "non-negative values; y has a negative one.",
+        },
+    ],
     "spatial_treatment": [
         {
             "exception": "statspai.MethodIncompatibility",
@@ -2087,6 +3763,18 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "exception": "statspai.MethodIncompatibility",
             "remedy": "Use learner='ols' or learner='post_lasso'.",
             "symptom": "learner must be 'ols' or 'post_lasso', got " "<learner>.",
+        },
+    ],
+    "spearman": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "pvalue='beta' is the default p-value of Stata 18.",
+            "symptom": "spearman: pvalue must be 't' or 'beta'; got " "<pvalue>.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Use pvalue='t'.",
+            "symptom": "spearman: pvalue='beta' needs at least four " "complete pairs.",
         },
     ],
     "srm_test": [
@@ -2132,9 +3820,14 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
     "stochvol": [
         {
             "exception": "statspai.MethodIncompatibility",
+            "remedy": "in_mean=True adds the variance exp(h_t) to the mean.",
+            "symptom": "sp.stochvol: in_mean must be True or False; got " "<in_mean>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
             "remedy": "Pass data=<DataFrame>, or pass y as an array.",
             "symptom": "y=<y> names a column, but data= was not given.",
-        }
+        },
     ],
     "stteffects": [
         {
@@ -2162,13 +3855,6 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "the outcome likelihood and takes no censoring "
             "model.",
         },
-    ],
-    "suest": [
-        {
-            "exception": "statspai.MethodIncompatibility",
-            "remedy": "Copy the column under a new name for a second equation.",
-            "symptom": "Each equation needs a distinct dependent variable.",
-        }
     ],
     "summary_index": [
         {
@@ -2245,6 +3931,12 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
     ],
     "swilk": [
         {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "'average' is Stata's default swilk, 'order' its noties "
+            "option and R's shapiro.test.",
+            "symptom": "swilk: ties must be 'order' or 'average', got <ties>.",
+        },
+        {
             "exception": "statspai.DataInsufficient",
             "remedy": "Set them to missing (they are then dropped) or remove "
             "those rows.",
@@ -2305,6 +3997,14 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "symptom": "<caller>: some blocks have fewer than <ratio> " "controls.",
         },
     ],
+    "tnbreg": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "dispersion='mean' is NB2, dispersion='constant' is " "NB1.",
+            "symptom": "tnbreg: dispersion=<dispersion> is not 'mean' or "
+            "'constant'.",
+        }
+    ],
     "trim_and_fill": [
         {
             "exception": "statspai.MethodIncompatibility",
@@ -2346,6 +4046,13 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "remedy": "A constant series has no features to compute.",
             "symptom": "ts_features: the series<label> is constant.",
         },
+    ],
+    "tsay_test": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "1.645 keeps the lags significant at 10%.",
+            "symptom": "tsay_test: min_abs_t=<min_abs_t> must be zero or " "positive.",
+        }
     ],
     "tscv": [
         {
@@ -2395,6 +4102,31 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "method='hp', not <method>.",
         },
     ],
+    "tssmooth": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "forecast=0 (none) or the number of periods.",
+            "symptom": "tssmooth: forecast must be a non-negative integer, "
+            "got <forecast>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop forecast=.",
+            "symptom": "tssmooth: method=<key> smooths; it does not " "forecast.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Leave them all out to choose them by least squares.",
+            "symptom": "tssmooth: method=<key> takes <', '.join(names)>; "
+            "give all of them or none (got <', "
+            "'.join(supplied)>).",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "sp.tssmooth(df, 'sales', method='hwinters')",
+            "symptom": "tssmooth: pass y=<column> when data is a " "DataFrame.",
+        },
+    ],
     "tune_causal_forest": [
         {
             "exception": "statspai.MethodIncompatibility",
@@ -2402,6 +4134,28 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "symptom": "tune_causal_forest: <clash> are both "
             "tuned and fixed by keyword.",
         }
+    ],
+    "tvar": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass the series as columns of a DataFrame.",
+            "symptom": "tvar: data must be a pandas DataFrame.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Choose the order with sp.varsoc on the linear VAR.",
+            "symptom": "tvar: lags must be a positive integer, got <lags>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "'c' gives each regime its own constant.",
+            "symptom": "tvar: trend must be 'c' or 'n', got <trend>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "0.15 is the usual trimming.",
+            "symptom": "tvar: trim must lie in (0, 0.5), got <trim>.",
+        },
     ],
     "two_stage_interference": [
         {
@@ -2459,16 +4213,48 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "symptom": "two_step_bootstrap: cluster=<cluster> is " "not a column.",
         },
     ],
+    "ucm": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Stata's model() names: 'llevel' local level, 'lltrend' "
+            "local linear trend, 'strend' smooth trend, ...",
+            "symptom": "sp.ucm: model=<model> is not one of <sorted(_MODELS)>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "'oim' is Stata's default.",
+            "symptom": "sp.ucm: vce=<vce> is not 'oim' or 'opg'.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "4 for quarterly, 12 for monthly data.",
+            "symptom": "sp.ucm: seasonal=<seasonal> must be an integer period of "
+            "at least 2.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Use a longer series or a simpler model.",
+            "symptom": "sp.ucm: <n> observations are too few for this model.",
+        },
+    ],
     "unitroot": [
         {
             "exception": "statspai.MethodIncompatibility",
-            "remedy": "Use test='adf', 'dfgls', 'pp' or 'kpss'.",
+            "remedy": "Use test='adf', 'dfgls', 'pp', 'kpss' or 'ers'.",
             "symptom": "unitroot: unknown test <test>.",
         },
         {
             "exception": "statspai.MethodIncompatibility",
-            "remedy": "Use 'c' (constant), 'ct' (constant and trend) or 'n' " "(none).",
+            "remedy": "Use 'c' (constant), 'ct' (constant and trend), 'n' "
+            "(none) or 'drift' (ADF with a t-distribution "
+            "p-value).",
             "symptom": "unitroot: unknown trend <trend>.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use test='adf' with trend='drift', or trend='c'.",
+            "symptom": "unitroot: trend='drift' is the ADF test of Stata's "
+            "dfuller, drift; it is not defined for test=<test>.",
         },
         {
             "exception": "statspai.MethodIncompatibility",
@@ -2476,10 +4262,79 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "symptom": "unitroot: DF-GLS removes a constant or a trend by "
             "GLS; there is no trend='n' version.",
         },
+    ],
+    "value_at_risk": [
         {
             "exception": "statspai.MethodIncompatibility",
-            "remedy": "Use 0.01, 0.05 or 0.10.",
-            "symptom": "unitroot: alpha must be in (0, 1), got <alpha>.",
+            "remedy": "Drop es_rule= or use method='historical'.",
+            "symptom": "value_at_risk: es_rule=<es_rule> applies to "
+            "method='historical' only.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop zero_mean= or use method='normal'.",
+            "symptom": "value_at_risk: zero_mean=True applies to "
+            "method='normal' only.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop extrapolate= or use method='gpd'.",
+            "symptom": "value_at_risk: extrapolate=True applies to "
+            "method='gpd' only.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Provide more observations.",
+            "symptom": "value_at_risk: <data.size> observation(s) "
+            "leave no degrees of freedom for ddof=<ddof>.",
+        },
+    ],
+    "var_autocov": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Each Phi_i and Sigma must be K x K.",
+            "symptom": "var_autocov: phi of shape <P.shape> and sigma of "
+            "shape <S.shape> do not conform.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Check the coefficients; a VAR in levels of I(1) "
+            "series has no autocovariances.",
+            "symptom": "var_autocov: the VAR is not stationary (largest "
+            "companion modulus <rho>); its autocovariances do "
+            "not exist.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Pass [Phi_1, ..., Phi_p] or a K x Kp array.",
+            "symptom": "var_autocov: phi of shape <P.shape> is not K x "
+            "Kp with K=<k>.",
+        },
+    ],
+    "var_backtest": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use var_scale='return' or 'loss'.",
+            "symptom": "var_backtest: var_scale=<var_scale> is not " "supported.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "For a loss series pass alpha > 0.5 with " "var_scale='return'.",
+            "symptom": "var_backtest: var_scale='loss' states the VaR "
+            "of a long position as a positive loss and needs "
+            "the lower tail (alpha < 0.5).",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Backtest a longer series.",
+            "symptom": "var_backtest: the independence test needs at "
+            "least two periods.",
+        },
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Drop es= or backtest a longer series.",
+            "symptom": "var_backtest: no VaR violation, so the "
+            "normalised ES is undefined.",
         },
     ],
     "varsoc": [
@@ -2500,10 +4355,9 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "are not among the endogenous variables.",
         },
         {
-            "exception": "statspai.DataInsufficient",
-            "remedy": "Lower maxlag.",
-            "symptom": "sp.varsoc: <n> observations cannot support "
-            "maxlag=<maxlag> with <k> variable(s).",
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use maxlag=4.",
+            "symptom": "sp.varsoc: maxlag must be a positive integer, got " "<maxlag>.",
         },
     ],
     "vec": [
@@ -2627,6 +4481,15 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "symptom": "postwindow must be a positive integer.",
         },
     ],
+    "xtmg": [
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Drop that unit or the term that is constant in it.",
+            "symptom": "<fn>: the regressors of unit <design.unit_labels[i]> "
+            "are collinear, so its coefficients are not "
+            "identified.",
+        }
+    ],
     "xtoverid": [
         {
             "exception": "statspai.MethodIncompatibility",
@@ -2642,6 +4505,27 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "covariance has rank at most <G - 1>, so the "
             "statistic would divide by zero.",
         },
+    ],
+    "xtpoisson": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Use offset=log(exposure) or exposure= alone.",
+            "symptom": "sp.xtpoisson: pass offset= or exposure=, not " "both.",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Drop collinear regressors.",
+            "symptom": "sp.xtpoisson: the regressors are collinear (with "
+            "the constant).",
+        },
+    ],
+    "xtrc": [
+        {
+            "exception": "statspai.DataInsufficient",
+            "remedy": "Remove the term from the formula.",
+            "symptom": "<fn>: no unit can estimate <bad>; the term is collinear "
+            "in every unit.",
+        }
     ],
     "xtserial": [
         {
@@ -2673,6 +4557,20 @@ SOURCE_FAILURE_MODES: Dict[str, List[Dict[str, str]]] = {
             "remedy": "Drop the variable.",
             "symptom": "sp.xtsum: <name> has no observed value.",
         }
+    ],
+    "xttest0": [
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "sp.panel(df, 'y ~ x', entity=..., time=..., " "method='re').",
+            "symptom": "xttest0 needs a panel fit of sp.panel " "(method='re').",
+        },
+        {
+            "exception": "statspai.MethodIncompatibility",
+            "remedy": "Refit with method='re'.",
+            "symptom": "xttest0 runs after a random-effects fit (Stata: "
+            "after xtreg, re); this fit is "
+            "method=<mi.get('method')>.",
+        },
     ],
     "zivot_andrews": [
         {

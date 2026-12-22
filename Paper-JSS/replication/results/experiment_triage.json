@@ -3,16 +3,16 @@
   "generated_at_unix": 1780185600,
   "items": [
     {
-      "answer": "The JSS packet includes the 91-module R parity harness, 87 Stata bridges, and a classified T4 row rather than treating all comparisons as equality claims.",
+      "answer": "The JSS packet includes the 92-module R parity harness, 88 Stata bridges, and a classified T4 row rather than treating all comparisons as equality claims.",
       "classification": "implemented_with_boundary",
       "failures": [],
       "id": "cross_language_parity",
       "jss_upload_blocking": false,
       "metrics": {
         "methodological_gap_count": 1,
-        "r_joined_stata_modules": 87,
-        "r_modules": 91,
-        "stata_modules": 87,
+        "r_joined_stata_modules": 88,
+        "r_modules": 92,
+        "stata_modules": 88,
         "uncategorized_gap_count": 0
       },
       "primary_evidence": [
@@ -80,7 +80,7 @@
       "status": "PASS"
     },
     {
-      "answer": "Live Stata re-execution is optional because it requires a separate license and an explicit `STATA_EXE` runtime; a missing-Stata skip is documented as not being live-rerun evidence. The upload includes frozen JSON, do-files, provenance, and a bridge audit for all 87 modules.",
+      "answer": "Live Stata re-execution is optional because it requires a separate license and an explicit `STATA_EXE` runtime; a missing-Stata skip is documented as not being live-rerun evidence. The upload includes frozen JSON, do-files, provenance, and a bridge audit for all 88 modules.",
       "classification": "external_runtime_documented",
       "failures": [],
       "id": "live_stata_rerun",
@@ -89,7 +89,7 @@
         "license_boundary": "Frozen JSON/do-file/provenance audit only; re-running Stata requires a separate Stata license.",
         "live_rerun_command_documented": true,
         "missing_stata_skip_documented": true,
-        "stata_modules": 87,
+        "stata_modules": 88,
         "verifier_missing_runtime_returns_skip": true
       },
       "primary_evidence": [
@@ -114,8 +114,8 @@
         "protocol_scoring_dimensions": 6,
         "protocol_task_families": 5,
         "protocol_validity_controls": 6,
-        "schema_files": 1692,
-        "schema_parameters": 14983,
+        "schema_files": 2278,
+        "schema_parameters": 21389,
         "trace_bibtex_entry_count": 2,
         "trace_tools": 45
       },
@@ -135,10 +135,10 @@
       "id": "full_registry_numeric_validation",
       "jss_upload_blocking": false,
       "metrics": {
-        "api_stable_symbols": 658,
-        "certified_validated_symbols": 1030,
+        "api_stable_symbols": 887,
+        "certified_validated_symbols": 1387,
         "missing_validation_notes": 0,
-        "unbacked_auto_stable": 596
+        "unbacked_auto_stable": 820
       },
       "primary_evidence": [
         "replication/results/validation_evidence_audit.md",
@@ -156,7 +156,7 @@
       "jss_upload_blocking": false,
       "metrics": {
         "ready_for_final_publication": false,
-        "release_blocker_count": 3,
+        "release_blocker_count": 5,
         "release_boundary_status": "PASS",
         "version_consistent": true
       },

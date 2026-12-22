@@ -513,6 +513,7 @@ GPL packages were run as black boxes.
 | `lingam_package.json` / `_generate_lingam_data.py` | `sp.lingam` (causal order) | Python `lingam` 1.13.0 `DirectLiNGAM()` | exact on 40 data sets; the coefficient matrix is not compared (least squares here, adaptive Lasso there) |
 | `pcmci_tigramite.json` / `_generate_pcmci_data.py` | `sp.pcmci(ci_test=<t test>)` | Python `tigramite` 5.2.10.1 `PCMCI.run_pcmci` with `ParCorr` | p-values and partial correlations 1e-10 absolute (observed 1e-15); the default Fisher z test differs from `ParCorr` in the reference distribution |
 | `icp_R.json` / `icp_data.csv` | `sp.icp(test="normal")` | R `InvariantCausalPrediction::ICP` 0.8 | accepted sets exact on 32 fits, parent intervals 1e-9; the default `test="anova"` is another test |
+| `nonlinear_icp_R.json` / `nonlinear_icp_data.csv` | `sp.nonlinear_icp` | R `nonlinearICP` 0.1.2.1 / `CondIndTests` 0.1.5 with `mgcv` 1.9.3 | accepted sets exact on four designs and two residual tests; Kolmogorov-Smirnov p-values 1e-6 against `ks.test(exact = TRUE)`, Levene-Wilcoxon p-values 1e-3 |
 | `super_learner_R.json` / `super_learner_data.csv` | `sp.super_learner` | R `SuperLearner` 2.0.40, `method.CC_LS`, folds supplied as `validRows` | CV predictions 1e-9, risks 1e-9 relative, weights 1e-6 |
 | `ltmle_survival_R.json` / `ltmle_survival.csv` | `sp.ltmle_survival` | R `ltmle` 1.3.0, `survivalOutcome = TRUE`, one call per horizon | risks 1e-8 absolute, SEs 1e-8 relative |
 | `iv_compare_R.json` / `iv_compare_Stata.json` / `rd_iv_ivw.csv` | `sp.iv_compare` | R `ivmodel` 1.9.1; Stata `ivregress`, `ivreg2 fuller(1)` 4.1.12, `jive`, `weakivtest` | 1e-9 relative; `ivmodel`'s `heteroSE` for LIML / Fuller is another sandwich form and is not copied |
@@ -603,7 +604,7 @@ DGP, not from any external R or Stata output.
 - Estimators tested: `ebalance`, `cbps(ATT)`, `aipw`.
 - All must recover 2.0 within 2 sigma.
 
-### Proximal causal inference family (`proximal`, `fortified_pci`, `bidirectional_pci`)
+### Proximal causal inference family (`proximal`, `proximal_regression`, `fortified_pci`)
 
 - **DGP** (`test_proximal_parity.py`, all seeded `np.random.default_rng`):
   unmeasured confounder `U ~ N(0,1)`; proxies `Z = U + N(0,1)`
@@ -627,25 +628,23 @@ DGP, not from any external R or Stata output.
   `(D,X)` is `> 6` sigma above truth (probed ~1.98, z~30); `proximal`
   recovers truth within 4 sigma AND lands strictly below naive by a
   0.10 margin (directional de-confounding).
-- **Anchor D (family consistency):** (i) continuous `D` makes
-  `bidirectional_pci`'s logistic Z-IPW fail, so it collapses to the
-  outcome-bridge 2SLS and equals `sp.proximal` exactly (tol 1e-9,
-  probed diff 0.0, `treatment_bridge_fallback` True); (ii) binary `D`
-  engages the Z-IPW (`fallback` False) and both `bidirectional_pci` and
-  `fortified_pci` land strictly inside the `(truth, naive)` band while
-  `proximal` recovers truth — pinning the partial correctors between
-  "does nothing" and "fully corrects".
-- **Anchor E (orientation):** positive-effect DGPs (continuous and
-  binary D) yield positive estimates from all three estimators.
+- **Anchor D (family consistency):** with binary `D` and one proxy of each
+  kind, `proximal_regression` and `fortified_pci` solve the same equations
+  (tol 1e-8), their outcome-bridge estimate is that of `sp.proximal`
+  (tol 1e-8), and they recover 1.5 within 4 SE while the difference in means
+  is more than 6 SE away. Continuous `D` is refused.
+- **Two bridges, each wrong in turn:**
+  `test_dec20b_proximal_bridges_parity.py` compares `proximal_regression`,
+  `fortified_pci` and `bidirectional_pci` with R on the same bytes and reads a
+  frozen Monte Carlo (1,000 draws per scenario) with planted effects.
 - **Tolerance rationale:** machine-precision (1e-9) for the algebraic
-  identity (A) and the fallback collapse (D-i); 4-sigma recovery bands
-  (B, C) per the suite convention above; ordering / sign predicates
-  (C-margin, D-ii band, E) are non-tautological — a 20% bias breaks them.
+  identity (A); 1e-8 where two code paths solve the same equations (D);
+  4-sigma recovery bands (B, C) per the suite convention above.
 - **References (bib keys grep-confirmed in `paper.bib`):**
   `@tchetgen2020introduction`, `@miao2018identifying`,
   `@cui2024semiparametric` (linear-bridge 2SLS implemented here),
   `@yu2025fortified` (fortified PCI), `@min2025regression`
-  (bidirectional PCI).
+  (bidirectional PCI, in the R comparison only).
 
 ### Principal stratification family (`principal_strat`, `survivor_average_causal_effect`)
 

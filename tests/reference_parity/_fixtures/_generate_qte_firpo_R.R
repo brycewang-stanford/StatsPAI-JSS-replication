@@ -1,6 +1,13 @@
 #!/usr/bin/env Rscript
 # =====================================================================
 #  Fast (se = FALSE) reference values for the Firpo (2007) QTE / QTT.
+#  Needs qte <= 2.0.0: qte 2.1.0 (CRAN, November 2026; the version in
+#  tests/r_parity/renv.lock since 2026-12-16) removed the two-period API
+#  this script calls. The committed fixture stays frozen at the version it
+#  records. The 2.1.0 equivalents differ by quantile convention (type-1
+#  instead of type-7; qdid also builds a unit-level counterfactual): see
+#  docs/dev/modules/did.md, the qte 2.1.0 probe bullet (2026-12-16). The 2.1.0 port
+#  of qdid / mdid / panel_qtt is _generate_qte21_R.R (qte21_R.json).
 #  Companion to _generate_qte_R.R, which additionally bootstraps SEs and
 #  therefore takes ~an hour; this one runs in seconds and carries the
 #  point estimates the parity suite actually anchors on.

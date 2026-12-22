@@ -3,34 +3,35 @@
 
 \section{All parity modules}\label{app:parity}
 
-Table~\ref{tab:track-a-parity} prints every one of the
-\RParityModuleCount{} parity modules with the worst observed gap across each one's headline rows against
-its \proglang{R} reference and, for \StataParityModuleCount{} of them, its
-\proglang{Stata} reference. A further column gives the worst standard-error gap over all rows of the
-module. In most modules with an SE gap above \(10^{-6}\) against one reference,
-the other reference agrees to that precision, the mark of a convention on
-which \proglang{R} and \proglang{Stata} themselves differ. Each such gap is
-registered with its mechanism (Section~\ref{sec:adjudication}); module 04's
-\proglang{Stata} gap, for one, is the group-average SE of \code{csdid}. The per-row results and notes are in
-\code{tests/r\_parity/results/parity\_table\_3way.md} of the archive.
+Table~\ref{tab:track-a-parity} reports the largest observed discrepancy
+among the headline statistics in each of the \RParityModuleCount{} modules.
+It gives separate comparisons with \proglang{R} and, for
+\StataParityModuleCount{} modules, \proglang{Stata}. The SE column takes the
+maximum over all rows in a module. When the SE gap exceeds \(10^{-6}\) for
+one reference, the other usually agrees within that threshold. Such
+differences often reflect conventions, as with the group-average SE from
+\code{csdid} in module~04. Section~\ref{sec:adjudication} describes the
+register of causes. Individual results appear in
+\code{tests/r\_parity/results/parity\_table\_3way.md}.
 
 \input{tables/appendix_b_parity.tex}
 
-\noindent \RParityStrictCount{} modules are graded T2. Their registered
-tolerance is \(10^{-6}\), or a wider one of at most \(2\times10^{-4}\) for modules 18, 26, 27, 29
-and 64, whose reference optimizer stops short. Some passes rest on a common specification
-(pre-trends at \pkg{pretrends}' 1.96 cutoff) or shared folds (DML), and every
-other row above \(10^{-6}\) is in the register of
-Section~\ref{sec:adjudication}, such as module 74's \proglang{Stata} gap and module 76, whose default \proglang{Stata} rows sit up to \(5.1\times10^{-4}\) away (``see text''). The
-forest row is one draw per engine (\textbf{S}). The classical-SCM row is the
-disclosed disagreement (\textit{GAP}). A dagger marks the two modules that wrap a third-party \proglang{Python}
-library (Section~\ref{sec:track-a}).
+\noindent Of the \RParityStrictCount{} T2 modules, five (18, 26, 27, 29, and
+64) allow tolerances above \(10^{-6}\) and at most \(2\times10^{-4}\)
+because the reference optimizer stops earlier. The rest use \(10^{-6}\).
+Some comparisons require a common cutoff (1.96 for \pkg{pretrends}) or
+identical folds (DML). The register in Section~\ref{sec:adjudication}
+documents other gaps above \(10^{-6}\), including default
+\proglang{Stata} gaps up to \(5.1\times10^{-4}\) for module~76. The symbol \textbf{S} denotes a single
+forest fit per implementation, \textit{GAP} denotes the classical SCM
+disagreement, and a dagger identifies the two third-party \proglang{Python}
+wrappers (Section~\ref{sec:track-a}).
 
 \section{Selected output-changing corrections}\label{app:corrections}
 
-Table~\ref{tab:correctness-history} lists the corrections that bear most on the
-suite (Section~\ref{sec:parity-gaps}). Users on an affected version should
-re-estimate.
+Table~\ref{tab:correctness-history} summarizes changes affecting the suite
+(Section~\ref{sec:parity-gaps}). Users whose analyses relied on an affected
+configuration should rerun those analyses with the correction.
 
 \begingroup
 \scriptsize
@@ -68,5 +69,11 @@ Version & Affected area & Output-changing fix \\
 1.43.0 & Collinear and missing inputs; clustered staggered DiD; wild bootstrap with two endogenous regressors & Found by an edge-case contract over the core estimators. \code{sp.did(cluster=)} ignored the cluster on the staggered path. A duplicated covariate in \code{sp.callaway\_santanna} or \code{sp.sun\_abraham} gave a rank-deficient solve (2.224 against 2.249). \code{sp.synth} with a missing treated outcome returned equal weights as converged (3.72 to 13.38); it now raises, as does \code{sp.bacon\_decomposition} on an absorbed treatment (it returned 0). \code{sp.ivreg(vce="wild")} with two endogenous regressors now restricts by LIML (\(82/4096\) against \code{boottest}'s \(98/4096\)). \\
 1.44.0 & Wild-bootstrap intervals; matching SE; IIVM; fuzzy-RD first stage & After \code{vce="wild"}, \code{sp.regress}, \code{sp.feols}, \code{sp.ivreg} and \code{sp.panel} printed normal-theory intervals beside bootstrap \(p\)~values (\([0.0059, 0.0612]\) with \(p=0.0625\); now \([-0.0001, 0.0666]\), the \code{boottest} set). The ATT SE of \code{sp.match(method="cem")} counted between-cell variation (1.42 times the sampling SD; now 0.99). \code{sp.dml(model="iivm")} clipped first-stage probabilities under one-sided non-compliance (2560.151 to 2560.162, as \pkg{DoubleML}). In 1.44.6 the stored first-stage \(F\) of \code{sp.rdrobust(fuzzy=)}, which ignored \code{vce=} and \code{cluster=}, now equals \pkg{rdrobust}'s. \\
 1.45.0 & DML default learner; Honest-DiD smoothness interval & Announced defaults took effect, among them: \code{sp.dml(model="plr")} without learners fits its nuisances by short stacking, where it used gradient boosting alone (Section~\ref{sec:track-b}). In 1.45.1 the fixed-length interval of \code{sp.honest\_did(method="smoothness")}, which depended on the installed \pkg{SciPy} (\((-8.35544, 6.74971)\) or \((-8.35139, 6.75379)\) against \code{honestdid}'s \((-8.35540, 6.74974)\)), became a convex program that returns the reference under both; pinned rows moved by at most \(1.8\times10^{-10}\). \\
+1.48.0 & Replaced-variance \(t\) statistics; collinear OLS; regression-\(V\) SCM; RD density windows & Found by replaying textbook code against \proglang{Stata}~18 and \proglang{R}. With \code{vce="cr2"}, \code{"cr3"}, \code{"jackknife"} or two-way clustering, \code{sp.regress}, \code{sp.ivreg} and \code{sp.feols} kept the \(t\) statistics of the starting fit beside the new SEs (off by 0.10 under CR2 and by 2.8 under two-way clustering on a 30-cluster example). \code{sp.regress} on jointly collinear continuous columns was not least squares (a 980-column design of rank 780 kept 783 columns; \(R^2\) 0.447246 against \code{regress}'s 0.448854). \code{sp.synth(v\_method="regression")} on a rank-deficient predictor design used OLS where \code{synth} sweeps out dependent columns (Haiti RMSPE 4.49 to 0.157, \proglang{Stata}'s weights). The first \code{sp.rddensity} binomial window follows \pkg{rddensity}~2.6 (0.430 to 1.080 on the Lee data). \\
+1.50.1 & Studentized cluster bootstrap in RD & In \code{sp.rdrobust(cluster=, bootstrap="rbc")} a cluster drawn twice kept its label, so each draw's cluster-robust SE counted its copies as one cluster. With 30 clusters the 95\% bootstrap interval covered a true zero in 91.3\% of 300 data sets; it now covers in 97.7\%. Point estimates and analytic intervals are unchanged. \\
+1.51.1 & OLS sandwich on nearly collinear designs; weighted weak-IV statistics & With a regressor within about \(10^{-6}\) of a combination of others, the robust, cluster and HAC SEs of \code{sp.regress} lost their leading digits (several times off or NaN, a model \(F\) off by up to a factor of 50, mostly without a warning); they are now formed on an orthonormal basis and agree with 60-digit arithmetic to \(10^{-8}\). The Kleibergen--Paap, effective \(F\) and Sanderson--Windmeijer statistics of \code{sp.iv(weights=)} ignored the weights, and so did the weak-IV interval adjustment that reads the effective \(F\); they now match \code{ivreg2} and \code{weakivtest}. \\
+1.54.0 & Changes-in-changes ranks (module~74) & \code{sp.cic} formed the rank \(\lceil k\,n_{01}/n_{00}\rceil\) from a float that lands a few units in the last place above \(k\) when the two control cells have equal size, as in every balanced panel, so some units took the next order statistic (ATT \(-5.7\times10^{-4}\) on a panel whose true ATT is 0; now 0, as \code{cic}). The module~74 ATT moved from 1.9093840 to 1.9116044, \proglang{Stata}'s value to \(3\times10^{-16}\); \pkg{qte}~2.1.0 fixed the same rounding upstream, and the \proglang{R} side now agrees at \(4\times10^{-15}\). \\
+1.56.1 & RD nearest-neighbour variance on tied scores & With \code{vce="nn"} and a cutoff other than zero, \code{sp.rdrobust} measured neighbour distances on the centred score, whereas \pkg{rdrobust}~4.0.0 uses the score as supplied; on a rounded score the last bit decides ties, so the bandwidth could be off by up to \(3\times10^{-3}\) in relative terms (45 of 200 simulated samples moved; all now agree to \(2\times10^{-9}\)). In 1.58.0 \code{stdvars=True} on a tied score follows \pkg{rdrobust}~4.0.0, which standardizes by \proglang{R}'s \code{sd()} (bandwidths or robust SE up to \(2\times10^{-2}\) apart in 1{,}769 of 1{,}920 runs; all now within \(10^{-9}\)). \\
+1.61.0 & Unit-dependent constants in Sun--Abraham; forest group variances; seeded draws & Found by comparing every estimator that had no reference with one. \code{sp.sun\_abraham} added a fixed \(10^{-10}\) to every variance of its joint pre-trend Wald test, which then could not reject for an outcome in units of \(10^{-5}\) (statistic 0.044 instead of 0.497); with \code{covariates=} the same constant in the cross products moved the estimate by 1\% for a covariate with SD \(10^{-6}\) (0.5766 instead of 0.5822). Data of ordinary size move by about \(10^{-10}\). \code{sp.forest\_group\_effects} on a pooled forest scaled each group's variance by the full sample size (SE 0.1\% too small in groups of 400 rows, 10\% in a group of five; now as \pkg{grf} with \code{subset=}). The conditional test of \code{sp.honest\_did} draws 10{,}000 times instead of 1{,}000, and its normal draws use a Cholesky factor, so a seeded result changes once and no longer depends on the LAPACK build. \\
 \end{longtable}
 \endgroup

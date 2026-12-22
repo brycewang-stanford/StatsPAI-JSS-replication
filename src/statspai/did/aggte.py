@@ -199,6 +199,19 @@ def aggte(
         ``.detail`` is a tidy frame with one row per aggregation cell and
         both pointwise and (if requested) uniform bands.
 
+        With ``type='dynamic'``, ``.model_info['pre_average']`` holds the
+        simple average of the *pre-treatment* event times (e < 0) with its
+        ``se``, ``z``, ``pvalue`` and ``ci``: the ``Pre_avg`` line of Stata
+        ``csdid``'s ``estat event`` (``None`` when there is none). It
+        follows the event window, and its standard error uses the joint
+        influence function, so it is not the average of the cells'
+        variances. A mean near zero does not show that each lead is zero:
+        leads of opposite sign cancel. The joint test of the leads is in
+        ``sp.pretrends_test``.
+
+        .. versionadded:: 1.53.0
+           ``.model_info['pre_average']``.
+
     References
     ----------
     Callaway, B. and Sant'Anna, P. H. C. (2021). Difference-in-differences
@@ -630,9 +643,27 @@ def aggte(
             agg_weights=agg_weights,
         ),
     }
+    if type == "dynamic":
+        agg_info["pre_average"] = _pre_average(
+            labels_arr,
+            est_cells,
+            se_cells,
+            psi_cells,
+            n_units,
+            alpha,
+            boot=(n_boot, random_state) if bstrap else None,
+            cluster_ids=cluster_ids,
+        )
     if "base_period" in (result.model_info or {}):
         # sp.honest_did reads it: its bounds need the universal-base path
         agg_info["base_period"] = result.model_info["base_period"]
+    parent_pt = (result.model_info or {}).get("pretrend_test")
+    if isinstance(parent_pt, dict):
+        # The fit's test of its pre-period ATT(g,t), which every
+        # aggregation of that fit shares (as csdid's estat pretrend is), so
+        # .report() can see that the fit rejected. A key of its own:
+        # ``pretrend_test`` stays the aggregate's own test of its leads.
+        agg_info["fit_pretrend_test"] = dict(parent_pt)
     if type == "dynamic":
         # Where Sun-Abraham, stacked and BJS keep theirs, so one accessor
         # (``model_info['event_study']`` / ``sp.event_study_table``) serves
@@ -1001,6 +1032,52 @@ def _analytic_se_influence(
     """
     psi = inf_matrix @ W.T  # (n_units, K)
     return _se_from_influence(psi, n_units)
+
+
+def _pre_average(
+    labels: np.ndarray,
+    est: np.ndarray,
+    se: np.ndarray,
+    psi: Optional[np.ndarray],
+    n_units: int,
+    alpha: float,
+    *,
+    boot: Optional[Tuple[int, Optional[int]]],
+    cluster_ids: Optional[np.ndarray],
+) -> Optional[Dict[str, Any]]:
+    """Equal-weight mean of the event-time effects with ``e < 0``.
+
+    ``Pre_avg`` of Stata ``csdid``'s ``estat event``, the pre-treatment
+    counterpart of the overall estimate (``Post_avg``). The weights are
+    constants, so the standard error is that of the averaged influence
+    function. ``None`` when no pre-treatment event time is reported.
+    """
+    idx = np.where(np.asarray(labels, dtype=float) < 0)[0]
+    if idx.size == 0:
+        return None
+    value = float(np.mean(est[idx]))
+    if psi is None:
+        # no influence functions: the same independence fallback as the cells
+        s = float(np.sqrt(np.sum(se[idx] ** 2)) / idx.size)
+    else:
+        psi_pre = np.asarray(psi[:, idx].mean(axis=1), dtype=float)[:, None]
+        if boot is not None:
+            ses, _ = _bootstrap_from_influence(
+                psi_pre, n_units, alpha, boot[0], boot[1], cluster_ids=cluster_ids
+            )
+            s = float(ses[0])
+        else:
+            s = float(_se_from_influence(psi_pre, n_units, cluster_ids)[0])
+    z_crit = float(stats.norm.ppf(1 - alpha / 2))
+    z = value / s if s > 0 else float("nan")
+    return {
+        "estimate": value,
+        "se": s,
+        "z": z,
+        "pvalue": float(2 * stats.norm.sf(abs(z))),
+        "ci": (value - z_crit * s, value + z_crit * s),
+        "event_times": _plain_labels(np.asarray(labels)[idx]),
+    }
 
 
 def _plain_labels(labels: np.ndarray) -> List[Any]:

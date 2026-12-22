@@ -34,7 +34,7 @@ tests/r_parity/
 Historical verification worklog (not the current source-snapshot audit):
 [`PARITY_TEST_WORKLOG_2026-05-29.md`](PARITY_TEST_WORKLOG_2026-05-29.md).
 
-## Modules (89 materialized StatsPAI--R rows; 83 carry a Stata artifact)
+## Modules (90 materialized StatsPAI--R rows; 84 carry a Stata artifact)
 
 Module `50_xtabond` is now materialized on the R side through
 `plm::pgmm`, so all modules 01--64 have committed StatsPAI--R rows.
@@ -133,7 +133,7 @@ a shared explicit fold partition.
 | 70 | Policy tree (exact, depth 1--2) | `sp.policy_tree` | `policytree::policy_tree` |
 | 72 | TMLE (targeting step) | `sp.tmle(fluctuation="per_arm")` | `tmle::tmle` |
 | 73 | Gardner two-stage DiD | `sp.gardner_did` | `did2s::did2s` |
-| 74 | Changes-in-Changes (ATT + QTE) | `sp.cic` | `qte::CiC` |
+| 74 | Changes-in-Changes (ATT + QTE) | `sp.cic` | `qte::cic` |
 | 75 | Stacked DiD (CDLZ) | `sp.stacked_did` | hand-written stack + `fixest::feols` |
 | 76 | Pre-trends power (Roth 2022) | `sp.pretrends_power` / `sp.pretrends_slope_for_power` | `pretrends::pretrends` / `pretrends::slope_for_power` (GitHub, not CRAN) |
 | 77 | Triple differences (staggered DDD) | `sp.ddd_heterogeneous` | `triplediff::ddd` + `agg_ddd` |
@@ -147,10 +147,11 @@ a shared explicit fold partition.
 | 85 | Dynamic TWFE event study | `sp.event_study` | `fixest::feols(y ~ i(rel, treat, ref=-1) \| unit + time)` with default `ssc` (all three sides count the absorbed time effects in K since 1.24.0); non-staggered by design |
 | 86 | fect counterfactual estimators (fe / ife / mc) | `sp.fect(method="fe" / "ife" / "mc")` | `fect::fect(Y ~ D + X1 + X2, method=, force="two-way", se=FALSE, CV=FALSE, tol=1e-12, max.iteration=20000)`; Stata side uses the authors' `fect_stata` (GitHub, installed into a local ado path) |
 | 87 | interflex marginal effects (linear / binning / kernel) | `sp.interflex(estimator="linear" / "binning" / "kernel")` | `interflex::interflex(vartype="delta", vcov.type="robust", neval=5, nbins=3, bw=1)`; Stata side uses the SSC `interflex` command |
-| 88 | RD bandwidth selection (all ten CCT selectors) | `sp.rdbwselect` | `rdrobust::rdbwselect`; Stata side uses the authors' `rdbwselect` ado. `certwo` is R-only: Stata rdbwselect 10.0.0 exits r(3200) on it, including on the package's own `rdrobust_senate.dta` |
+| 88 | RD bandwidth selection (all ten CCT selectors) | `sp.rdbwselect` | `rdrobust::rdbwselect` (rdrobust 4.1.3); Stata side uses the authors' `rdbwselect` ado (11.1.1). All 68 bandwidths, `certwo` included, on both sides since the 2026-12-16 re-anchor; Stata rdbwselect 10.0.0 used to exit r(3200) on `certwo` |
 | 89 | Multi-score / geographic RD at boundary points | `sp.rdms` | `rdmulti::rdms`; Stata side uses the `rdms` ado from the rdpackages GitHub mirror (rdmulti is not on SSC: `ssc describe rdmulti` returns r(601)), installed into a local gitignored ado path |
 | 90 | Errors-in-variables regression (known reliabilities) | `sp.eivreg` | `eivtools::eivreg` 0.1-8 (a port of Stata's `eivreg`; archived on CRAN, installed from the archive into a private library, see `R_ENVIRONMENT.md`); Stata side is the built-in `eivreg`, the canonical implementation |
 | 91 | Bivariate probit (seemingly unrelated) | `sp.biprobit` | `GJRM::gjrm(margins = c("probit", "probit"), model = "B", copula = "N")`; Stata side is the built-in `biprobit` (canonical). GJRM's bivariate normal CDF (`VGAM::pbinorm`) is accurate to about 1e-7, which is the size of the R gap |
+| 92 | LP-DiD, treatment that switches off and on | `sp.lp_did(nonabsorbing=3)`, `sp.lp_did(first_treatment=True)` | direct transcription of the two sample rules (no LP-DiD R package installed); Stata side uses the authors' `lpdid` with `nonabsorbing()` (canonical) |
 | 71 | DML family (IRM / PLIV / IIVM) | `sp.dml(model="irm")` / `sp.dml(model="pliv")` / `sp.dml(model="iivm")` | `DoubleML::DoubleMLIRM` / `DoubleMLPLIV` / `DoubleMLIIVM` |
 
 ## Running

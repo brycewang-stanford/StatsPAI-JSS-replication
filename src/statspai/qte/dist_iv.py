@@ -33,14 +33,21 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass, field
-from typing import Any, List, Optional
+from typing import Any, List, Literal, Optional
 
 import numpy as np
 import pandas as pd
 from scipy import stats
 
 from .._result_serialize import ResultProtocolMixin
-from ._core import complier_cdfs, invert_cdf, kernel_density_at, logit_propensity
+from ..exceptions import DataInsufficient, IdentificationFailure, MethodIncompatibility
+from ._core import (
+    complier_cdfs,
+    invert_cdf,
+    ivqte_quantiles,
+    kernel_density_at,
+    logit_propensity,
+)
 
 
 @dataclass
@@ -94,6 +101,8 @@ class DistIVResult(ResultProtocolMixin):
     se_method: str = "analytic"
     method: str = "Distributional IV (Abadie kappa-weighted complier QTE)"
     model_info: dict = field(default_factory=dict)
+    #: ``method='aai'``: every coefficient, one row per (quantile, term).
+    coefficients: Optional[pd.DataFrame] = None
 
     def summary(self) -> str:
         rows = [
@@ -249,12 +258,19 @@ def dist_iv(
     se: str = "auto",
     n_boot: int = 200,
     seed: int = 0,
+    *,
+    method: Literal["unconditional", "aai"] = "unconditional",
+    trim: Optional[float] = None,
+    convention: Literal["monotone", "ivqte"] = "monotone",
 ) -> DistIVResult:
     """Distributional IV: the complier LATE at each quantile of ``y``.
 
     Identifies ``F_{Y(1)|complier}`` and ``F_{Y(0)|complier}`` by Abadie
     kappa weighting and returns their quantile difference. With covariates
     this is the Frolich & Melly (2013) unconditional IV-QTE.
+    ``method='aai'`` is the conditional estimator of
+    [@abadie2002instrumental]: a quantile regression of ``y`` on the
+    treatment and the covariates for compliers.
 
     Parameters
     ----------
@@ -274,6 +290,24 @@ def dist_iv(
     n_boot : int, default 200
         Bootstrap replications when ``se='bootstrap'``.
     seed : int
+    method : {'unconditional', 'aai'}, default 'unconditional'
+        ``'unconditional'`` compares the marginal outcome distributions of
+        compliers. ``'aai'`` reports the coefficient on the treatment in their
+        conditional quantile function ``a D + X'b``, the estimator of Stata
+        ``ivqte, aai``; all coefficients are in ``.coefficients``. The two
+        differ when the covariates shift the outcome distribution.
+    trim : float, optional
+        ``'aai'`` and ``convention='ivqte'`` only: rows with ``P(Z=1|X)``
+        outside ``[trim, 1 - trim]`` are dropped, as in ``ivqte, trim()``.
+        Default .001. The unconditional estimator with its default convention
+        sets the score to [.01, .99] instead.
+    convention : {'monotone', 'ivqte'}, default 'monotone'
+        How the weighted complier distribution functions, which need not be
+        monotone in a sample, are inverted. ``'monotone'`` takes their running
+        maximum and the smallest outcome that reaches each level. ``'ivqte'``
+        follows Stata ``ivqte``: it centres the instrument weights and
+        counts the outcome values where the raw function is at most the level.
+        For ``method='unconditional'`` only.
 
     Returns
     -------
@@ -281,6 +315,16 @@ def dist_iv(
 
     Notes
     -----
+    ``method='aai'`` weights by the linear projection of Abadie's ``kappa`` on
+    the covariates and the outcome within each treatment arm, with negative
+    values set to zero: the default of ``ivqte, aai`` (``pbandwidth(.)``). The
+    coefficients equal Stata's. The analytic standard errors carry the logit
+    of the instrument and the linear weight step; in a simulation with 400
+    samples of 1,500 rows they were 0.97 to 1.08 times the spread of the
+    estimates. ``ivqte, variance`` applies the formula for a weight step
+    without functional form, which is larger: for a covariate of the parity
+    fixture at the median .124, against .062 here and from the bootstrap.
+
     Requires a binary instrument satisfying the standard LATE assumptions
     (random assignment, exclusion, monotonicity, non-zero first stage).
     A non-positive estimated complier share raises.
@@ -305,8 +349,28 @@ def dist_iv(
 
     References
     ----------
-    abadie2003semiparametric, frolich2013unconditional
+    [@abadie2003semiparametric]; [@frolich2013unconditional];
+    [@abadie2002instrumental]; [@frolich2010estimation]
     """
+    if method not in ("unconditional", "aai"):
+        raise MethodIncompatibility(
+            f"dist_iv: method must be 'unconditional' or 'aai', got {method!r}."
+        )
+    if convention not in ("monotone", "ivqte") or (
+        convention == "ivqte" and method == "aai"
+    ):
+        raise MethodIncompatibility(
+            "dist_iv: convention must be 'monotone' or 'ivqte', and 'ivqte' is for "
+            f"method='unconditional'; got {convention!r} with method={method!r}.",
+            recovery_hint="Drop convention=; method='aai' already follows ivqte.",
+        )
+    as_ivqte = convention == "ivqte"
+    if trim is not None and (not (method == "aai" or as_ivqte) or not 0 <= trim < 0.5):
+        raise MethodIncompatibility(
+            f"dist_iv: trim={trim!r} must lie in [0, 0.5) and applies to "
+            "method='aai' or convention='ivqte' only.",
+            recovery_hint="Drop trim=, or use method='aai' or convention='ivqte'.",
+        )
     if quantiles is None:
         quantiles = np.array([0.1, 0.25, 0.5, 0.75, 0.9])
     taus = np.atleast_1d(np.asarray(quantiles, dtype=float))
@@ -331,14 +395,56 @@ def dist_iv(
     X = df[cov].to_numpy(float) if cov else None
     pi = _logit_pi(X, Z.astype(int)) if X is not None else None
 
-    if se == "auto":
+    if se == "auto" and method != "aai":
         se = "bootstrap" if cov else "analytic"
-    if se not in ("analytic", "bootstrap", "none"):
+    if se not in ("auto", "analytic", "bootstrap", "none"):
         raise ValueError(
             f"se must be 'auto', 'analytic', 'bootstrap' or 'none', got {se!r}"
         )
 
-    point = _point_estimate(Y, D, Z, pi, taus)
+    if method == "aai":
+        return _dist_iv_aai(
+            Y,
+            D,
+            Z,
+            X,
+            taus,
+            cov,
+            treat,
+            alpha,
+            "analytic" if se == "auto" else se,
+            n_boot,
+            seed,
+            0.001 if trim is None else float(trim),
+        )
+
+    bound = 0.001 if trim is None else float(trim)
+    n_trimmed = 0
+    if as_ivqte and X is not None:
+        # drop the rows with an extreme score instead of moving the score
+        pi = logit_propensity(X, Z)
+        keep = (pi >= bound) & (pi <= 1 - bound) & (pi > 0) & (pi < 1)
+        n_trimmed = int((~keep).sum())
+        Y, D, Z, X, pi = Y[keep], D[keep], Z[keep], X[keep], pi[keep]
+        n = len(Y)
+        if n == 0 or Z.min() == Z.max():
+            raise DataInsufficient(
+                "dist_iv: trimming the instrument score leaves one instrument arm "
+                "empty.",
+                recovery_hint="Lower trim= or simplify the covariates.",
+            )
+
+    def point_estimate(Yi: Any, Di: Any, Zi: Any, pii: Any) -> Any:
+        if not as_ivqte:
+            return _point_estimate(Yi, Di, Zi, pii, taus)
+        if pii is None:
+            pii = np.full(len(Zi), Zi.mean())
+        found = ivqte_quantiles(Yi, Di, Zi, pii, taus)
+        if found is None:
+            return None
+        return found[0] - found[1], found[2], found[0], found[1]
+
+    point = point_estimate(Y, D, Z, pi)
     if point is None:
         raise ValueError(
             "Degenerate first stage: the Abadie complier share is ~0. "
@@ -369,7 +475,7 @@ def dist_iv(
 
     # ---- standard errors ------------------------------------------- #
     if se == "none":
-        se_q = np.full(len(taus), np.nan)
+        se_q: np.ndarray = np.full(len(taus), np.nan)
     elif se == "analytic":
         se_q = _analytic_se(Y, D, Z, pi, taus, q1, q0, share)
     else:
@@ -383,7 +489,7 @@ def dist_iv(
             # Re-fit pi on the resample: treating it as fixed is exactly the
             # variance component the bootstrap path exists to capture.
             pib = _logit_pi(X[idx], Zb.astype(int)) if X is not None else None
-            pb = _point_estimate(Yb, Db, Zb, pib, taus)
+            pb = point_estimate(Yb, Db, Zb, pib)
             if pb is not None:
                 boot[b] = pb[0]
         n_finite = np.isfinite(boot).sum(axis=0)
@@ -408,7 +514,13 @@ def dist_iv(
         n_obs=n,
         complier_share=share,
         se_method=se,
-        model_info={"covariates": cov or None, "n_boot": n_boot, "alpha": alpha},
+        model_info={
+            "covariates": cov or None,
+            "n_boot": n_boot,
+            "alpha": alpha,
+            "convention": convention,
+            "n_trimmed": n_trimmed,
+        },
     )
     try:
         from ..output._lineage import attach_provenance as _attach_prov
@@ -426,6 +538,7 @@ def dist_iv(
                 "se": se,
                 "n_boot": n_boot,
                 "seed": seed,
+                "convention": convention,
             },
             data=data,
             overwrite=False,
@@ -433,3 +546,107 @@ def dist_iv(
     except Exception:  # pragma: no cover - provenance is best-effort metadata
         pass
     return result
+
+
+def _dist_iv_aai(
+    Y: np.ndarray,
+    D: np.ndarray,
+    Z: np.ndarray,
+    X: Optional[np.ndarray],
+    taus: np.ndarray,
+    cov: List[str],
+    treat: str,
+    alpha: float,
+    se: str,
+    n_boot: int,
+    seed: int,
+    trim: float,
+) -> DistIVResult:
+    """Abadie-Angrist-Imbens conditional quantile effects for compliers."""
+    from . import _aai
+
+    n_input = len(Y)
+    X1 = np.column_stack([np.ones(n_input), np.empty((n_input, 0)) if X is None else X])
+
+    def fit(rows: np.ndarray) -> Any:
+        y, d, z, x1 = Y[rows], D[rows], Z[rows], X1[rows]
+        if X is None:
+            pi: np.ndarray = np.full(len(y), z.mean())
+        else:
+            pi = logit_propensity(x1[:, 1:], z)
+        keep = (pi >= trim) & (pi <= 1 - trim) & (pi > 0) & (pi < 1)
+        y, d, z, x1, pi = y[keep], d[keep], z[keep], x1[keep], pi[keep]
+        for arm in (z, d):
+            if len(arm) <= x1.shape[1] + 2 or arm.min() == arm.max():
+                raise DataInsufficient(
+                    "dist_iv: after trimming the instrument score no row is left "
+                    "in one arm of the treatment or of the instrument.",
+                    recovery_hint="Lower trim= or simplify the covariates.",
+                )
+        return _aai.aai_estimate(y, d, z, x1, pi, taus), (y, d, z, x1, pi), keep
+
+    out, (y, d, z, x1, pi), keep = fit(np.arange(n_input))
+    share = float(out["weights"].mean())
+    t = _first_stage_t(D, Z)
+    if abs(t) < 2.0 or share < 0.05:
+        warnings.warn(
+            f"dist_iv: weak first stage (complier share {share:.4g}, first-stage "
+            f"t = {t:.2f}); the quantile effects and their SEs are unreliable.",
+            UserWarning,
+            stacklevel=3,
+        )
+    coef = out["coef"]
+    errors = np.full(coef.shape, np.nan)
+    if se == "analytic":
+        V = _aai.aai_covariances(
+            y, z, d, out["W"], x1, pi, out["kappa"], out["weights"], coef, taus
+        )
+        errors = np.sqrt(np.diagonal(V, axis1=1, axis2=2))
+    elif se == "bootstrap":
+        rng = np.random.default_rng(seed)
+        draws = []
+        for _ in range(n_boot):
+            try:
+                draws.append(fit(rng.integers(0, n_input, n_input))[0]["coef"])
+            except (DataInsufficient, IdentificationFailure, np.linalg.LinAlgError):
+                continue
+        if len(draws) < max(2, n_boot / 2):
+            raise DataInsufficient(
+                f"dist_iv: only {len(draws)} of {n_boot} bootstrap draws could be "
+                "fitted.",
+                recovery_hint="Use se='analytic'.",
+            )
+        errors = np.std(draws, axis=0, ddof=1)
+    crit = float(stats.norm.ppf(1 - alpha / 2))
+    terms = [treat, "_cons", *cov]
+    table = pd.DataFrame(
+        {
+            "quantile": np.repeat(taus, len(terms)),
+            "term": terms * len(taus),
+            "estimate": coef.ravel(),
+            "se": errors.ravel(),
+        }
+    )
+    table["ci_lower"] = table["estimate"] - crit * table["se"]
+    table["ci_upper"] = table["estimate"] + crit * table["se"]
+    return DistIVResult(
+        quantiles=taus,
+        late_q=coef[:, 0],
+        se_q=errors[:, 0],
+        ci_low=coef[:, 0] - crit * errors[:, 0],
+        ci_high=coef[:, 0] + crit * errors[:, 0],
+        n_obs=len(y),
+        complier_share=share,
+        se_method=se,
+        method="Conditional complier QTE (Abadie, Angrist and Imbens 2002)",
+        model_info={
+            "covariates": cov or None,
+            "n_boot": n_boot if se == "bootstrap" else None,
+            "alpha": alpha,
+            "method": "aai",
+            "trim": trim,
+            "n_trimmed": int((~keep).sum()),
+            "n_negative_weights": int((out["weights"] < 0).sum()),
+        },
+        coefficients=table,
+    )

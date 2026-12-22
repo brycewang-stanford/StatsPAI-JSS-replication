@@ -44,6 +44,7 @@ from .._input_validation import clean_frame
 from .._result_serialize import ResultProtocolMixin
 from ..core._call_record import records_call
 from ..exceptions import MethodIncompatibility
+from ._interactions import BoolOrList, split_terms
 
 
 @dataclass
@@ -117,6 +118,9 @@ def four_way_decomposition(
     yreg: str = "linear",
     mreg: str = "linear",
     covariate_values: Optional[Mapping[str, float]] = None,
+    interaction: bool = True,
+    treat_by_covariates: BoolOrList = False,
+    mediator_by_covariates: BoolOrList = False,
 ) -> FourWayResult:
     """
     Parametric four-way decomposition of TE = CDE + INT_ref + INT_med + PIE.
@@ -154,6 +158,21 @@ def four_way_decomposition(
         Values of the covariates at which the decomposition is evaluated
         (``med4way``'s ``c()``); covariates not named are held at their
         sample means, the default for all of them.
+    interaction : bool, default True
+        Include the exposure-mediator product ``A * M`` in the outcome
+        model. ``False`` fits ``Y ~ A + M + C`` (``cmed ..., nointer``):
+        the two interaction components are then zero and, for a linear
+        outcome, ``cde`` is the coefficient of the exposure times
+        ``a1 - a0`` at every ``m0``, with its OLS (``vce='ols'``) or ML
+        (``vce='ml'``) standard error.
+    treat_by_covariates : bool or list of str, default False
+        Treatment x covariate products in both models (``cxd`` of Stata
+        ``cmed linear``): ``True`` for every covariate, or the names of some.
+        ``'a:x'`` in ``covariates`` is the same. The components are then
+        specific to the covariate values at which they are evaluated.
+    mediator_by_covariates : bool or list of str, default False
+        Mediator x covariate products in the outcome model (``cxm``), or
+        ``'m:x'`` in ``covariates``.
 
     Returns
     -------
@@ -195,7 +214,16 @@ def four_way_decomposition(
     """
     from . import _four_way_engine as eng
 
-    cov = list(covariates or [])
+    cov, by_d, by_m = split_terms(
+        covariates,
+        treat,
+        [mediator],
+        treat_by_covariates,
+        mediator_by_covariates,
+        getattr(data, "columns", []),
+        "four_way_decomposition",
+    )
+    cxd, cxm = [cov.index(c) for c in by_d], [cov.index(c) for c in by_m]
     if vce not in ("ols", "ml"):
         raise MethodIncompatibility(
             f"vce must be 'ols' or 'ml', got {vce!r}",
@@ -222,7 +250,8 @@ def four_way_decomposition(
         data,
         [y, treat, mediator] + cov,
         function="four_way_decomposition",
-        n_params=4 + len(cov),  # outcome model: 1 + A + M + A*M + covariates
+        # outcome model: 1 + A + M (+ A*M) + covariates
+        n_params=(4 if interaction else 3) + len(cov) + len(cxd) + len(cxm),
     )
     n = len(df)
 
@@ -246,8 +275,9 @@ def four_way_decomposition(
                 recovery_hint="Use yreg='linear' for outcomes that can be negative.",
             )
 
-    X_out = np.column_stack([np.ones(n), A, M, A * M, Xc])
-    X_med = np.column_stack([np.ones(n), A, Xc])
+    AC, MC = A[:, None] * Xc[:, cxd], M[:, None] * Xc[:, cxm]
+    X_out = np.column_stack([np.ones(n), A, M, A * M, Xc, AC, MC])
+    X_med = np.column_stack([np.ones(n), A, Xc, AC])
 
     def _linear(
         X: np.ndarray, v: np.ndarray
@@ -258,10 +288,19 @@ def four_way_decomposition(
         s2 = float(resid @ resid) / dof
         return coef, s2 * np.linalg.inv(X.T @ X), s2, dof
 
-    if yreg == "linear":
-        theta, V_t, _, _ = _linear(X_out, Y)
+    if not interaction:
+        # no product term: fit without it, then put a fixed zero (with zero
+        # variance) in its slot, so the engine's layout is unchanged
+        X_fit = np.delete(X_out, 3, axis=1)
     else:
-        theta, V_t = eng.fit_glm(X_out, Y, yreg)
+        X_fit = X_out
+    if yreg == "linear":
+        theta, V_t, _, _ = _linear(X_fit, Y)
+    else:
+        theta, V_t = eng.fit_glm(X_fit, Y, yreg)
+    if not interaction:
+        theta = np.insert(theta, 3, 0.0)
+        V_t = np.insert(np.insert(V_t, 3, 0.0, axis=0), 3, 0.0, axis=1)
     blocks = [V_t]
     params = [theta]
     if mreg == "linear":
@@ -289,7 +328,9 @@ def four_way_decomposition(
 
     p_all = np.concatenate(params)
     V_all = block_diag(*blocks)
-    f = eng.components(yreg, mreg, X_out.shape[1], X_med.shape[1], cbar, a0, a1, m0)
+    f = eng.components(
+        yreg, mreg, X_out.shape[1], X_med.shape[1], cbar, a0, a1, m0, cxd, cxm
+    )
     with np.errstate(divide="ignore", invalid="ignore"):
         est, se_all = eng.delta_method(f, p_all, V_all)
     vals = eng.as_dict(est)
@@ -325,8 +366,11 @@ def four_way_decomposition(
         "vce": vce,
         "yreg": yreg,
         "mreg": mreg,
+        "interaction": bool(interaction),
         "scale": "difference" if yreg == "linear" else "excess_relative_risk",
         "covariate_values": dict(zip(cov, (float(v) for v in cbar))),
+        "treat_by_covariates": by_d,
+        "mediator_by_covariates": by_m,
     }
     if yreg != "linear":
         detail["total_rr"] = float(te + 1.0)
@@ -361,9 +405,12 @@ def four_way_decomposition(
                 "vce": vce,
                 "yreg": yreg,
                 "mreg": mreg,
+                "interaction": bool(interaction),
                 "covariate_values": (
                     dict(covariate_values) if covariate_values else None
                 ),
+                "treat_by_covariates": by_d,
+                "mediator_by_covariates": by_m,
             },
             data=data,
             overwrite=False,

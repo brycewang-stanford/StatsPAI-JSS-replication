@@ -667,7 +667,7 @@ def test_coverage_findings_track_b1000_artifacts() -> None:
     # Fifteen rows: sp.fast.feols joins sp.panel on the same FE-panel DGP,
     # and two estimators carry a row per default, so the DGP count stays
     # at twelve.
-    assert "holds\nfifteen" in parity_compact or "holds fifteen" in parity_compact
+    assert "Eleven of fifteen rows" in parity_compact
     assert "materialized fifteen-row" in computational_details
     assert "fifteen materialized nominal rows" in root_readme
     assert "15 个已物化 nominal 行" in root_readme_cn
@@ -817,8 +817,11 @@ def test_methodological_gap_ledger_pins_t4_metadata() -> None:
 
     parity_compact = " ".join(PARITY_COMPACT_SECTION.read_text().split())
     assert "two non-T2 Track A rows" in parity_compact
-    assert "is a T4 identification/reference-disagreement disclosure" in parity_compact
-    assert "causal forest is a stochastic T3" in parity_compact
+    assert (
+        "disagree on classical SCM for the calibrated Basque replica (T4)"
+        in parity_compact
+    )
+    assert "so it is a stochastic screen. The T3 grade comes" in parity_compact
     assert "50 receive a pass-type verdict, " "1 is a T4" not in parity_compact
 
 
@@ -863,11 +866,11 @@ def test_submission_package_verifier_pins_page_and_claim_guards() -> None:
 
     verifier_source = VERIFY_PACKAGE.read_text()
     for snippet in (
-        "local conservative 35-page screening ceiling",
+        "local conservative {page_ceiling}-page screening ceiling",
         "does not report the live main.pdf page count",
         "claim_lint.json validation-status tier counts do not sum to registry",
         "certified + validated does not equal",
-        "cover letter lacks a complete 2026 submission date",
+        "cover letter carries a submission date; leave it undated",
         "formal compliance audit did not inspect the final archive",
         "formal compliance install/import probe is not passing",
         "extracted archive pip install failed",
@@ -893,8 +896,8 @@ def test_submission_package_verifier_pins_page_and_claim_guards() -> None:
         "manifest active external-review exclusions do not match verifier allow-list",
         "manifest active external-review exclusion reasons do not match verifier",
         "missing_related_tokens=[]",
-        "Track B B=1000 nominal artifact count is not seven rows",
-        "active manuscript does not state the seven-row Track B",
+        "Track B B=1000 nominal artifact has an unexpected row count",
+        "active manuscript does not state the {track_b_word}-row",
         "active manuscript does not report Track B nominal",
         "active manuscript contains stale Track B artifact",
         "archive root README lacks JSS boundary note",
@@ -913,7 +916,7 @@ def test_submission_package_verifier_pins_page_and_claim_guards() -> None:
         "jss_full_audit.json does not expose a no-R/no-Stata Tier-1",
         "does not prove the Tier-1",
         "R/Stata dependency markers",
-        "checked_files=8",
+        "checked_files={len(boundary_scope)}",
         "release_boundary_audit.json",
         "release_boundary_audit.md does not report the JSS/JOSS",
         "release_boundary_audit.json has unexpected checked file count",

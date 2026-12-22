@@ -17,8 +17,10 @@ parameters, and the shared engine does what Stata's ``margins`` does:
 * a factor variable is a discrete change from its base level;
 * the delta-method standard error uses the Jacobian of the averaged quantity
   with respect to the full parameter vector on the estimation scale (a
-  five-point stencil, step ``1e-4 * max(1, |theta_j|)``) and the full ML
-  covariance, which every adapted estimator stores.
+  five-point stencil, step ``max(5e-3 * scale, 1e-4 * |theta_j|)`` divided
+  by the largest absolute value of the parameter's regressor, so the step is
+  in index units whatever the regressor's scale) and the full ML covariance,
+  which every adapted estimator stores.
 
 The prediction options and their defaults are Stata 18's (``predict(...)``
 after each command); the evidence is ``tests/test_ldv_margins_stata.py``.
@@ -47,7 +49,8 @@ _STENCIL = (
     (2.0, -1.0 / 12.0),
 )
 _INDEX_STEP = 2e-3
-_THETA_STEP = 1e-4
+_THETA_STEP = 5e-3
+_THETA_RELATIVE_STEP = 1e-4
 
 
 # ---------------------------------------------------------------------------
@@ -67,10 +70,17 @@ class _Context:
         predict: Optional[str],
         outcome: Any,
     ) -> None:
+        from ._bayes_predictions import PosteriorModel
         from .margins import _apply_subset, _averaging_weights
 
+        if isinstance(model, PosteriorModel):
+            raise model.refuse("this margins function")
         self.model = model
         self.opt = model.parse(predict)
+        self._theta_steps: Optional[np.ndarray] = None
+        #: designs evaluated beside ``frame`` (a contrast far from it), whose
+        #: regressors the stencil steps must allow for
+        self.extra_designs: List[List[np.ndarray]] = []
         frame = data
         if frame is None:
             from .marginaleffects import _fitted_frame
@@ -121,6 +131,8 @@ class _Context:
         bind = getattr(model, "bind_base", None)
         if bind is not None:
             bind(kept)
+        #: the averaging rows as observed (before ``at=`` fixes columns)
+        self.sample = kept
         if at:
             unknown = [k for k in at if k not in self.variables]
             if unknown:
@@ -222,14 +234,49 @@ class _Context:
         )
         return _ret
 
+    def theta_steps(self) -> np.ndarray:
+        """Stencil step of each parameter, in units of the index it moves.
+
+        A coefficient on a regressor of magnitude ``s`` moves the index by
+        ``h s``: with ``agesq`` near 8000 the old step ``1e-4`` moved it by
+        0.8 and the truncation error reached 6e-4 of the standard error
+        (Stata's ``margins`` after ``ologit``). The step is
+        ``max(5e-3 c_j, 1e-4 |theta_j|) / max(1, s_j)`` with ``s_j`` the
+        largest absolute value of the parameter's column over the evaluation
+        rows and ``c_j`` the model's scale (sigma after ``tobit``, else 1),
+        so the Jacobian does not depend on the units of the regressors or of
+        the outcome. Ancillary parameters (cut points, log scales) have
+        ``c_j = s_j = 1``. The stencil's truncation error at ``5e-3`` is of
+        order 1e-11; at the earlier ``1e-4`` the rounding of the slope, itself
+        a difference, reached 3e-5 of the standard error after ``truncreg``.
+        """
+        if self._theta_steps is None:
+            theta = self.model.theta
+            size = np.ones(theta.size)
+            unit = np.ones(theta.size)
+            for Xs in [self.build(self.frame)] + self.extra_designs:
+                for X, p in zip(Xs, self.model.eq_pos):
+                    unit[p] = self.model.scale(theta)
+                    if X.shape[0] and len(p):
+                        col = np.max(np.abs(np.asarray(X, dtype=float)), axis=0)
+                        size[p] = np.maximum(
+                            size[p], np.where(np.isfinite(col), col, 1.0)
+                        )
+            self._theta_steps = (
+                np.maximum(_THETA_STEP * unit, _THETA_RELATIVE_STEP * np.abs(theta))
+                / size
+            )
+        return self._theta_steps
+
     def inference(
         self, f: Callable[[np.ndarray], np.ndarray]
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         theta = self.model.theta
         est = np.asarray(f(theta), dtype=float).reshape(-1)
         J = np.zeros((est.size, theta.size))
+        steps = self.theta_steps()
         for j in range(theta.size):
-            h = _THETA_STEP * max(1.0, abs(theta[j]))
+            h = steps[j]
             acc = np.zeros(est.size)
             for s, c in _STENCIL:
                 th = theta.copy()
@@ -276,11 +323,28 @@ def ldv_margins(
     subset: Any,
     predict: Optional[str],
     outcome: Any,
+    unconditional: bool = False,
 ) -> pd.DataFrame:
-    """``sp.margins`` (dy/dx) after a limited-dependent-variable model."""
+    """``sp.margins`` (dy/dx) after a limited-dependent-variable model.
+
+    ``unconditional=True`` is Stata's ``vce(unconditional)`` (after
+    ``tobit`` only): the delta-method Jacobian ``J`` of each averaged
+    effect combined with each row's influence on the parameters and its
+    deviation from the average.
+    """
+    from ._bayes_predictions import PosteriorModel, posterior_slopes
     from .margins import _inference_dict, _level_label, _same_level
 
+    if isinstance(model, PosteriorModel):
+        if method != "ame" or subset is not None or predict or outcome is not None:
+            raise model.refuse("margins with method=, subset=, predict= or category=")
+        return posterior_slopes(model, data, variables, at, alpha)
     ctx = _Context(model, data, at, subset, predict, outcome)
+    uncond = None
+    if unconditional:
+        from ._unconditional import tobit_unconditional
+
+        uncond = tobit_unconditional(model, ctx.sample)
     if variables is None:
         variables = [
             v
@@ -300,7 +364,21 @@ def ldv_margins(
     rows: List[Dict[str, Any]] = []
     base_levels: Dict[str, Any] = {}
 
-    def emit(label: str, est: np.ndarray, se: np.ndarray) -> None:
+    def emit(
+        label: str,
+        est: np.ndarray,
+        se: np.ndarray,
+        J: np.ndarray,
+        per_row: Callable[[np.ndarray], np.ndarray],
+    ) -> None:
+        if uncond is not None:
+            unit = np.asarray(per_row(ctx.model.theta), dtype=float)
+            se = np.sqrt(
+                np.maximum(
+                    [uncond.variance(unit[:, j], J[j]) for j in range(est.size)],
+                    0.0,
+                )
+            )
         for j, out in enumerate(ctx.outcomes):
             row = _inference_dict(float(est[j]), float(se[j]), np.inf, alpha, label)
             if ctx.multi:
@@ -326,12 +404,15 @@ def ldv_margins(
                 if method == "mem":
                     Xl = ctx.at_means(Xl)
 
-                def f_disc(th: np.ndarray, _Xl: Any = Xl, _Xb: Any = Xb) -> np.ndarray:
-                    diff = ctx.prediction(th, _Xl) - ctx.prediction(th, _Xb)
+                def r_disc(th: np.ndarray, _Xl: Any = Xl, _Xb: Any = Xb) -> np.ndarray:
+                    return np.asarray(ctx.prediction(th, _Xl) - ctx.prediction(th, _Xb))
+
+                def f_disc(th: np.ndarray, _r: Any = r_disc) -> np.ndarray:
+                    diff = _r(th)
                     return diff[0] if method == "mem" else ctx.mean(diff)
 
-                est, se, _ = ctx.inference(f_disc)
-                emit(f"{_level_label(lev)}.{var}", est, se)
+                est, se, J = ctx.inference(f_disc)
+                emit(f"{_level_label(lev)}.{var}", est, se, J, r_disc)
             continue
         Xs = ctx.build(frame)
         Ds = ctx.derivative(var, frame, eps)
@@ -339,14 +420,17 @@ def ldv_margins(
             Xs, Ds = ctx.at_means(Xs), ctx.at_means(Ds)
         t = ctx.step(Ds)
 
-        def f_cont(
+        def r_cont(
             th: np.ndarray, _Xs: Any = Xs, _Ds: Any = Ds, _t: Any = t
         ) -> np.ndarray:
-            unit = ctx.slope(th, _Xs, _Ds, _t)
+            return ctx.slope(th, _Xs, _Ds, _t)
+
+        def f_cont(th: np.ndarray, _r: Any = r_cont) -> np.ndarray:
+            unit = _r(th)
             return unit[0] if method == "mem" else ctx.mean(unit)
 
-        est, se, _ = ctx.inference(f_cont)
-        emit(var, est, se)
+        est, se, J = ctx.inference(f_cont)
+        emit(var, est, se, J, r_cont)
 
     cols = ["variable", "dy/dx", "se", "z", "pvalue", "ci_lower", "ci_upper"]
     if ctx.multi:
@@ -355,6 +439,7 @@ def ldv_margins(
     out.attrs.update(ctx.attrs())
     if base_levels:
         out.attrs["base_levels"] = base_levels
+    out.attrs["vce"] = "unconditional" if unconditional else "delta"
     return out
 
 

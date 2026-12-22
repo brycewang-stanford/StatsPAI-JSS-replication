@@ -1,4 +1,4 @@
-"""Text-as-treatment estimation (Veitch-Wang-Blei 2020) — MVP.
+"""Text-adjusted treatment effects in the spirit of Veitch, Sridhar and Blei.
 
 Estimate the average treatment effect of a (typically binary)
 treatment indicator while controlling for the confounding variation
@@ -16,11 +16,10 @@ Approach (simplified MVP):
        sandwich formula computed locally (so we don't pull in
        statsmodels for the MVP).
 
-Status: **experimental.**  The full Veitch et al. (2020) recipe uses a
-neural causal effect variational autoencoder (CEVAE) with a separate
-embedding space for treatment-relevant vs outcome-relevant text
-variation.  The MVP uses a single shared low-dimensional projection;
-this is a coarser approximation but produces an unbiased ATE estimate
+Status: **experimental.**  The article fine-tunes a language model with
+propensity and outcome heads (CausalBERT, ``sp.causal_bert`` here).  This
+function adjusts linearly for a fixed embedding instead; it is a coarser
+approximation that produces an unbiased ATE estimate
 under the (strong) assumption that all text-based confounding is
 captured by the projection.
 
@@ -41,8 +40,7 @@ from scipy import stats as sp_stats
 from .._aliases import accepts_aliases
 from .._input_validation import check_columns
 from ..core.results import CausalResult
-from ..exceptions import NumericalInstability
-from ._common import embed_texts
+from ._common import embed_texts, ols_hc1
 
 __all__ = ["text_treatment_effect", "TextTreatmentResult"]
 
@@ -202,12 +200,18 @@ def text_treatment_effect(
     ``n_components`` well above the vocabulary that matters, or pass a
     dense embedder.
 
+    .. versionchanged:: 1.61.0
+        A covariate with values near 1e7 or more could change the estimate,
+        because the normal equations were solved with a truncated
+        pseudo-inverse. The result no longer depends on the units of a
+        covariate.
+
     Examples
     --------
     >>> import statspai as sp, numpy as np, pandas as pd
     >>> rng = np.random.default_rng(0)
     >>> df = pd.DataFrame({
-    ...     "text": ["great product love it"] * 15 + ["terrible buggy slow"] * 15,
+    ...     "text": ["great product love it", "terrible buggy slow"] * 15,
     ...     "treatment": [1] * 15 + [0] * 15,
     ...     "outcome": list(rng.normal(4.0, 0.3, 15)) + list(rng.normal(2.0, 0.3, 15)),
     ... })
@@ -269,24 +273,20 @@ def text_treatment_effect(
     )
     treat_idx = 1  # column index of `treatment` in X
 
-    # OLS via lstsq.
-    XtX = X.T @ X
-    try:
-        XtX_inv = np.linalg.pinv(XtX)
-    except np.linalg.LinAlgError as exc:
-        raise NumericalInstability(
-            f"OLS normal equations singular: {exc}. "
-            "Try lowering n_components or removing collinear covariates."
-        ) from exc
-    beta = XtX_inv @ (X.T @ y)
-    yhat = X @ beta
-    resid = y - yhat
-
-    # HC1 sandwich standard errors.
+    # The HC1 factor counts the *rank* of the design, not its columns: a
+    # hashing embedding with more buckets than the vocabulary fills has
+    # all-zero columns, and one-hot style embeddings add up to the intercept.
     p = X.shape[1]
-    df_resid = max(n - p, 1)
-    Omega = (X.T * (resid**2)) @ X
-    cov_hc1 = (n / df_resid) * (XtX_inv @ Omega @ XtX_inv)
+    beta, cov_hc1, rank = ols_hc1(
+        X,
+        y,
+        [treat_idx],
+        not_identified="sp.text_treatment_effect: the treatment is an exact "
+        "linear combination of the text embedding and the covariates, so its "
+        "coefficient is not identified.",
+        recovery_hint="Use fewer embedding components or drop the covariate "
+        "that reproduces the treatment.",
+    )
     se = np.sqrt(np.maximum(np.diag(cov_hc1), 0.0))
 
     estimate = float(beta[treat_idx])
@@ -300,8 +300,10 @@ def text_treatment_effect(
         "n_text_components": int(actual_k),
         "embedder": embedder if isinstance(embedder, str) else "callable",
         "n_obs": int(n),
+        "design_rank": int(rank),
+        "n_design_columns": int(p),
         "status": "experimental",
-        "method_family": "text-as-treatment (Veitch-Wang-Blei 2020 MVP)",
+        "method_family": "text-as-treatment (linear adjustment for an embedding)",
     }
 
     _result = TextTreatmentResult(

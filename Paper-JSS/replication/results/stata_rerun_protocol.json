@@ -2,7 +2,7 @@
   "boundary": {
     "absence_of_stata_is_optional_skip": true,
     "claimed_current_machine_live_rerun": false,
-    "expected_stata_modules": 87,
+    "expected_stata_modules": 88,
     "frozen_json_do_provenance_is_upload_evidence": true,
     "jss_upload_blocking": false,
     "no_section_4_7_headline_depends_on_live_stata": true,
@@ -25,7 +25,7 @@
       "id": "run_tier3_or_direct_verifier"
     },
     {
-      "action": "Confirm that REPRODUCIBILITY_REPORT_STATA.md lists 87/87 reproduced modules and zero non-reproduced rows.",
+      "action": "Confirm that REPRODUCIBILITY_REPORT_STATA.md lists 88/88 reproduced modules and zero non-reproduced rows.",
       "expected_record": "reproduced/non-reproduced counts",
       "id": "compare_report_counts"
     },
@@ -92,17 +92,17 @@
     "checklist_item_count": 8,
     "claimed_current_machine_live_rerun": false,
     "command_count": 4,
-    "expected_stata_modules": 87,
+    "expected_stata_modules": 88,
     "frozen_json_do_provenance_is_upload_evidence": true,
     "jss_upload_blocking": false,
     "no_section_4_7_headline_depends_on_live_stata": true,
     "non_reproduced_report_rows": 0,
-    "r_joined_stata_modules": 87,
-    "repro_report_modules": 87,
-    "reproduced_report_rows": 87,
+    "r_joined_stata_modules": 88,
+    "repro_report_modules": 88,
+    "reproduced_report_rows": 88,
     "reproduction_environment_status": "PASS",
     "requires_stata_license": true,
     "stata_bridge_status": "PASS",
-    "stata_modules": 87
+    "stata_modules": 88
   }
 }

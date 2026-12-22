@@ -4,9 +4,10 @@ Sparse-backed companion to the legacy dense implementation in :mod:`._legacy`.
 Accepts ndarray, scipy.sparse matrix, or :class:`statspai.spatial.weights.W`.
 
 Numerics are designed to match the legacy reference implementation to within
-``rtol < 1e-6`` for ``n < 5000`` (exact log-det path), and to scale to
-``n > 10000`` via a stochastic Barry-Pace log-det (pulled in from
-:mod:`._logdet`).
+``rtol < 1e-6`` for ``n < 5000`` (exact eigenvalue log-det path). Above
+``n = 5000`` the log-determinant comes from a sparse LU factorisation (also
+exact) and the variance traces from :mod:`._gtraces` (exact up to
+``n = 10000``, a seeded Hutchinson estimate with a warning above).
 
 References
 ----------
@@ -25,10 +26,13 @@ from scipy import (  # noqa: F401  (sp_stats reserved for future SE work)
 )
 from scipy.optimize import minimize_scalar
 
+from ...core._call_record import records_call
 from ...core.results import EconometricResults
 from ...exceptions import MethodIncompatibility
 from ..weights.core import W as _W
-from ._logdet import log_det_approx
+from . import _gtraces
+from ._gtraces import g_times, g_traces
+from ._logdet import log_det_approx, log_det_lu
 
 ArrayOrW = Union[np.ndarray, sparse.spmatrix, "_W"]
 
@@ -36,6 +40,13 @@ ArrayOrW = Union[np.ndarray, sparse.spmatrix, "_W"]
 # log-determinant — it matches the legacy implementation bit-for-bit and
 # allows sub-1e-6 numerical agreement on the backward-compat fixture.
 _EXACT_LOGDET_MAX_N = 5000
+
+# Between these two sizes the sparse LU path gives the same numbers to about
+# 1e-8 and is faster when W has few neighbours per row (2-8x on 6 nearest
+# neighbours), slower when it has many: the LU factors fill in from about 20
+# neighbours on.
+_DENSE_ALWAYS_N = 1000
+_SPARSE_MAX_NEIGHBOURS = 12.0
 
 
 # ====================================================================== #
@@ -115,12 +126,34 @@ def _parse_formula(
     return y, X, dep_var, indep_vars
 
 
-def _eigvals_for_bounds(M: sparse.csr_matrix) -> Optional[np.ndarray]:
-    """Return real parts of W's eigenvalues for small n; None for large n."""
+def _use_dense(M: sparse.csr_matrix) -> bool:
+    """Whether the eigenvalue / dense-inverse formulas are used for ``W``.
+
+    Above ``_DENSE_ALWAYS_N`` the sparse path needs few neighbours per row,
+    and absolute row sums of at most 1: without eigenvalues the search
+    starts from (-0.999, 0.999), which is only inside the admissible
+    interval when the spectral radius of W is at most 1.
+    """
     n = M.shape[0]
     if n > _EXACT_LOGDET_MAX_N:
+        return False
+    if n <= _DENSE_ALWAYS_N or M.nnz > _SPARSE_MAX_NEIGHBOURS * n:
+        return True
+    return float(np.abs(M).sum(axis=1).max()) > 1.0 + 1e-9
+
+
+def _eigvals_for_bounds(M: sparse.csr_matrix) -> Optional[np.ndarray]:
+    """Return W's eigenvalues (complex for an asymmetric W) for small n;
+    None for large n.
+
+    The log-determinant uses them as they are; the search bounds read their
+    real parts. Through 1.47 only the real parts were kept, so for an
+    asymmetric W (k nearest neighbours) ``log|I - rho W|`` dropped the
+    imaginary parts and the estimates were off (rho 0.50181 against Stata
+    ``spregress, ml``'s 0.50237 on a 300-unit 5-nearest-neighbour W)."""
+    if not _use_dense(M):
         return None
-    return np.real(np.linalg.eigvals(M.toarray()))
+    return np.linalg.eigvals(M.toarray())
 
 
 def _rho_bounds(eigvals: Optional[np.ndarray]) -> Tuple[float, float]:
@@ -129,6 +162,7 @@ def _rho_bounds(eigvals: Optional[np.ndarray]) -> Tuple[float, float]:
     an edge that is not an edge of the admissible interval."""
     if eigvals is None:
         return -0.999, 0.999
+    eigvals = np.real(eigvals)
     rho_min = (1.0 / eigvals[eigvals < 0].min()) if np.any(eigvals < 0) else -0.99
     rho_max = (1.0 / eigvals[eigvals > 0].max()) if np.any(eigvals > 0) else 0.99
     rho_min = max(rho_min * 0.99, -0.99)
@@ -147,7 +181,10 @@ def _admissible_bounds(eigvals: Optional[np.ndarray]) -> Optional[Tuple[float, f
     ``I - rho W`` stays nonsingular, and R ``spatialreg``'s default search
     interval. None when the eigenvalues are not computed (large ``n``) or
     one side has no eigenvalue of that sign (no finite end to search to)."""
-    if eigvals is None or not (np.any(eigvals < 0) and np.any(eigvals > 0)):
+    if eigvals is None:
+        return None
+    eigvals = np.real(eigvals)
+    if not (np.any(eigvals < 0) and np.any(eigvals > 0)):
         return None
     lo = 1.0 / float(eigvals.min()) + _EDGE_GAP
     hi = 1.0 / float(eigvals.max()) - _EDGE_GAP
@@ -185,10 +222,43 @@ def _line_search(f: Any, eigvals: Optional[np.ndarray]) -> float:
 
 
 def _logdet(M: sparse.csr_matrix, rho: float, eigvals: Optional[np.ndarray]) -> float:
-    """log|I - rho W| via the cached eigenvalues when available."""
+    """log|I - rho W| via the cached (complex) eigenvalues when available,
+    else from a sparse LU factorisation (exact; ``-inf`` if singular).
+
+    Through 1.47 the large-``n`` path used a stochastic Barry-Pace series
+    without saying so (rho 0.36232 against Stata's 0.36207 on 6110 Airbnb
+    listings with 20 nearest neighbours). The series is kept only as a
+    fallback when the factorisation runs out of memory, with a warning.
+    """
     if eigvals is not None:
         return float(np.sum(np.log(np.abs(1.0 - rho * eigvals))))
-    return log_det_approx(M, rho, n_draws=100, order=40, seed=0)
+    try:
+        return log_det_lu(M, rho)
+    except MemoryError:
+        import warnings
+
+        warnings.warn(
+            "spatial ML: the sparse LU factorisation of I - rho W ran out of "
+            "memory; log|I - rho W| falls back to a stochastic Barry-Pace "
+            "approximation (100 probes, order 40), so the estimates are "
+            "approximate.",
+            UserWarning,
+            stacklevel=2,
+        )
+        return log_det_approx(M, rho, n_draws=100, order=40, seed=0)
+
+
+def _numerics_info(M: sparse.csr_matrix) -> Dict[str, str]:
+    """How the log-determinant and the variance traces were computed."""
+    n = M.shape[0]
+    if _use_dense(M):
+        return {"logdet_method": "eigenvalues", "trace_method": "dense"}
+    return {
+        "logdet_method": "sparse_lu",
+        "trace_method": (
+            "sparse_lu" if n <= _gtraces.EXACT_TRACE_MAX_N else "hutchinson"
+        ),
+    }
 
 
 def _full_loglik(n: int, sigma2: float, logdet_val: float) -> float:
@@ -222,9 +292,13 @@ def _make_results(
         "slx": "SLX (Spatial Lag of X)",
         "sac": "SAC / SARAR (Spatial Lag + Error)",
     }.get(model_type, model_type)
+    # Full precision: through 1.47 these were rounded (sigma2 to 6 and the
+    # log-likelihood to 4 decimals), so an LR statistic built from them lost
+    # digits (SDM vs SAR 4.367600 against Stata's 4.367753). Formatting
+    # belongs to the display, not to the stored value.
     diagnostics: Dict[str, Any] = {
-        "sigma2": round(float(sigma2), 6),
-        "Log-Likelihood": round(float(log_lik), 4),
+        "sigma2": float(sigma2),
+        "Log-Likelihood": float(log_lik),
     }
     if extra_diag:
         diagnostics.update(extra_diag)
@@ -301,7 +375,7 @@ def _sar_information_ses(
     """
     n, k = X.shape
     Xb = X @ beta
-    if n <= _EXACT_LOGDET_MAX_N:
+    if _use_dense(M):
         W_dense = M.toarray()
         G = W_dense @ np.linalg.inv(np.eye(n) - rho * W_dense)  # W A^{-1}
         GXb = G @ Xb
@@ -321,34 +395,25 @@ def _sar_information_ses(
         except np.linalg.LinAlgError:
             se_beta = np.sqrt(np.diag(sigma2 * np.linalg.inv(X.T @ X)))
             return se_beta, float("nan"), None
-    # Large-n sparse path: the full-information Var(beta) needs a dense
-    # (I - rho W)^{-1}, which is intractable at scale, so beta falls back to
-    # the concentrated conditional SE (documented approximation). The rho SE
-    # keeps all three information terms (the small beta/sigma2 cross-terms are
-    # dropped at scale). G v = W A^{-1} v.
-    se_beta = np.sqrt(np.diag(sigma2 * np.linalg.inv(X.T @ X)))
-    rng = np.random.default_rng(0)
-    m_probes = 30
-    A = sparse.eye(n) - rho * M
-    from scipy.sparse.linalg import splu
-
-    lu = splu(A.tocsc())
-
-    def _G(V: np.ndarray) -> np.ndarray:  # rows v_i -> (W A^{-1} v_i)
-        out = np.empty_like(V, dtype=float)
-        for i in range(V.shape[0]):
-            out[i] = M @ lu.solve(V[i])
-        return out
-
-    U = rng.choice([-1.0, 1.0], size=(m_probes, n))
-    GU = _G(U)
-    G2U = _G(GU)
-    tr_G2 = float(np.mean(np.sum(U * G2U, axis=1)))
-    tr_GtG = float(np.mean(np.sum(GU * GU, axis=1)))
-    GXb = M @ lu.solve(Xb)
-    I_rho = tr_G2 + tr_GtG + float(GXb @ GXb) / sigma2
-    se_rho = float(1.0 / np.sqrt(max(I_rho, 1e-10)))
-    return se_beta, se_rho, None
+    # Large-n sparse path: the same information matrix with the traces from
+    # a sparse LU factorisation (exact up to EXACT_TRACE_MAX_N) and G Xb from
+    # one LU solve. Through 1.47 this path dropped the beta-rho cross terms
+    # and used sigma2 (X'X)^{-1} for beta, which made se(rho) far too small
+    # (0.0011 against 0.0132 on 6110 Airbnb listings).
+    tr = g_traces(M, rho)
+    GXb = g_times(M, rho, Xb)
+    Info = np.zeros((k + 2, k + 2))
+    Info[:k, :k] = (X.T @ X) / sigma2
+    Info[:k, k] = (X.T @ GXb) / sigma2
+    Info[k, :k] = Info[:k, k]
+    Info[k, k] = float(tr["trGG"]) + float(tr["trGtG"]) + float(GXb @ GXb) / sigma2
+    Info[k, k + 1] = float(tr["trG"]) / sigma2
+    Info[k + 1, k] = Info[k, k + 1]
+    Info[k + 1, k + 1] = n / (2.0 * sigma2**2)
+    Vc = np.linalg.inv(Info)
+    se_beta = np.sqrt(np.clip(np.diag(Vc)[:k], 1e-12, None))
+    se_rho = float(np.sqrt(max(Vc[k, k], 1e-12)))
+    return se_beta, se_rho, Vc[: k + 1, : k + 1]
 
 
 def _spatial_se_lambda(M: sparse.csr_matrix, lam: float) -> float:
@@ -364,34 +429,78 @@ def _spatial_se_lambda(M: sparse.csr_matrix, lam: float) -> float:
     with the wrong ``sigma2`` adjustment — which overstated the SE by ~40%.
     """
     n = M.shape[0]
-    if n <= _EXACT_LOGDET_MAX_N:
+    if _use_dense(M):
         W_dense = M.toarray()
         G = W_dense @ np.linalg.inv(np.eye(n) - lam * W_dense)  # W A^{-1}
         trG = np.trace(G)
         I_lam = np.trace(G @ G) + np.trace(G.T @ G) - 2.0 * trG**2 / n
         return float(1.0 / np.sqrt(max(I_lam, 1e-10)))
-    # Large-n sparse path. G v = W A^{-1} v.
-    rng = np.random.default_rng(0)
-    m_probes = 30
-    A = sparse.eye(n) - lam * M
-    from scipy.sparse.linalg import splu
-
-    lu = splu(A.tocsc())
-
-    def _G(V: np.ndarray) -> np.ndarray:
-        out = np.empty_like(V, dtype=float)
-        for i in range(V.shape[0]):
-            out[i] = M @ lu.solve(V[i])
-        return out
-
-    U = rng.choice([-1.0, 1.0], size=(m_probes, n))
-    GU = _G(U)
-    G2U = _G(GU)
-    tr_G2 = float(np.mean(np.sum(U * G2U, axis=1)))
-    tr_GtG = float(np.mean(np.sum(GU * GU, axis=1)))
-    trG = float(np.mean(np.sum(U * GU, axis=1)))
-    I_lam = tr_G2 + tr_GtG - 2.0 * trG**2 / n
+    # Large-n sparse path (exact traces up to EXACT_TRACE_MAX_N).
+    tr = g_traces(M, lam)
+    trG = float(tr["trG"])
+    I_lam = float(tr["trGG"]) + float(tr["trGtG"]) - 2.0 * trG**2 / n
     return float(1.0 / np.sqrt(max(I_lam, 1e-10)))
+
+
+def _check_ml_vce(vce: Any, fn: str) -> str:
+    """``"eim"`` or ``"oim"`` (any case); anything else is refused."""
+    if isinstance(vce, str) and vce.lower() in ("eim", "oim"):
+        return vce.lower()
+    raise MethodIncompatibility(
+        f"{fn}: vce must be 'eim' or 'oim'; got {vce!r}.",
+        recovery_hint="vce='eim' is the expected-information variance (R "
+        "spatialreg); vce='oim' the observed-information one (Stata "
+        "spregress, ml).",
+        diagnostics={"vce": repr(vce)},
+    )
+
+
+def _trace_G2(M: sparse.csr_matrix, par: float) -> float:
+    """``tr(G G)`` for ``G = W (I - par W)^{-1}``: dense for small ``n``,
+    from :func:`g_traces` above that."""
+    n = M.shape[0]
+    if _use_dense(M):
+        W_dense = M.toarray()
+        G = W_dense @ np.linalg.inv(np.eye(n) - par * W_dense)
+        return float(np.sum(G * G.T))
+    return float(g_traces(M, par)["trGG"])
+
+
+def _oim_vcov(
+    M: sparse.csr_matrix,
+    X_eff: np.ndarray,
+    cross: np.ndarray,
+    d: np.ndarray,
+    e: np.ndarray,
+    par: float,
+    sigma2: float,
+) -> np.ndarray:
+    """Inverse of the negative Hessian of the unconcentrated log-likelihood
+    in ``(beta, spatial parameter, sigma2)``, at the maximum.
+
+    Both models have the residual ``e`` linear in ``beta`` and in the
+    spatial parameter, with ``de/dbeta = -X_eff`` and ``de/dpar = -d``:
+
+    * SAR: ``X_eff = X``, ``d = W y``, and ``d2e/dbeta dpar = 0``;
+    * SEM: ``X_eff = (I - lambda W) X``, ``d = W (y - X beta)``, and
+      ``d2e/dbeta dlambda = W X``.
+
+    ``cross`` is ``-d2l/dbeta dpar * sigma2``: ``X'Wy`` for SAR and
+    ``X_eff'd + (W X)'e`` for SEM. With ``G = W (I - par W)^{-1}``::
+
+        -H_bb = X_eff'X_eff / s2          -H_bp = cross / s2
+        -H_pp = tr(G G) + d'd / s2        -H_ps = d'e / s2^2
+        -H_ss = n / (2 s2^2)              -H_bs = X_eff'e / s2^2
+    """
+    n, k = X_eff.shape
+    H = np.zeros((k + 2, k + 2))
+    H[:k, :k] = X_eff.T @ X_eff / sigma2
+    H[:k, k] = H[k, :k] = cross / sigma2
+    H[k, k] = _trace_G2(M, par) + float(d @ d) / sigma2
+    H[:k, k + 1] = H[k + 1, :k] = X_eff.T @ e / sigma2**2
+    H[k, k + 1] = H[k + 1, k] = float(d @ e) / sigma2**2
+    H[k + 1, k + 1] = n / (2.0 * sigma2**2)
+    return np.asarray(np.linalg.inv(H))
 
 
 # ====================================================================== #
@@ -399,6 +508,7 @@ def _spatial_se_lambda(M: sparse.csr_matrix, lam: float) -> float:
 # ====================================================================== #
 
 
+@records_call("sar")
 def sar(
     W: ArrayOrW,
     data: pd.DataFrame,
@@ -406,6 +516,7 @@ def sar(
     row_normalize: bool = True,
     alpha: float = 0.05,
     weights: Optional[Any] = None,
+    vce: str = "eim",
 ) -> EconometricResults:
     """Spatial Autoregressive (Lag) Model: ``Y = ρWY + Xβ + ε``.
 
@@ -425,6 +536,19 @@ def sar(
         than ignored: the likelihood is a joint one over all areas linked
         by ``W``, not a sum over independently sampled units, so sampling
         weights do not define a weighted version of it.
+    vce : {"eim", "oim"}, default "eim"
+        Variance of the maximum-likelihood estimates. ``"eim"`` inverts the
+        expected information matrix at the estimates (the asymptotic
+        variance R ``spatialreg`` reports). ``"oim"`` inverts the observed
+        information, the negative Hessian of the log-likelihood in
+        ``(beta, rho, sigma2)``; this is Stata ``spregress, ml``'s default
+        ``vce(oim)``. The two are asymptotically equivalent and the point
+        estimates are the same; in finite samples the standard errors
+        differ, mostly on the spatial parameter (159 Georgia counties:
+        ``rho`` 0.1005 against 0.0958).
+        The default is ``"eim"`` in ``sp.sar`` / ``sp.sem`` / ``sp.sdm`` and
+        ``"oim"`` in ``sp.sdem`` / ``sp.sac`` / ``sp.gns``; pass ``vce=`` to
+        compare the standard errors of two models.
 
     Examples
     --------
@@ -461,6 +585,7 @@ def sar(
             "covariate.",
             diagnostics={"weights": repr(weights)[:80]},
         )
+    vce = _check_ml_vce(vce, "sar")
     y, X, dep_var, indep = _parse_formula(formula, data)
     n, k = X.shape
     M = _coerce_W(W, n_expected=n, row_normalize=row_normalize)
@@ -479,6 +604,8 @@ def sar(
             return 1e20
         ll = -n / 2.0 * np.log(sigma2)
         ll += _logdet(M, rho, eigvals)
+        if not np.isfinite(ll):
+            return 1e20
         return float(-ll)
 
     rho_hat = _line_search(neg_conc_ll, eigvals)
@@ -488,7 +615,14 @@ def sar(
     e = y_star - X @ beta
     sigma2 = float(e @ e) / n
 
-    se_beta, se_rho, vcov = _sar_information_ses(M, X, beta, rho_hat, sigma2)
+    vcov: Optional[np.ndarray]
+    if vce == "oim":
+        V_full = _oim_vcov(M, X, X.T @ Wy, Wy, e, rho_hat, sigma2)
+        vcov = V_full[: k + 1, : k + 1]
+        se_all = np.sqrt(np.diag(vcov))
+        se_beta, se_rho = se_all[:k], float(se_all[k])
+    else:
+        se_beta, se_rho, vcov = _sar_information_ses(M, X, beta, rho_hat, sigma2)
 
     var_names = ["const"] + list(indep) + ["rho"]
     params_vec = np.append(beta, rho_hat)
@@ -513,6 +647,8 @@ def sar(
         _w_sparse=M,
     )
     _attach_vcov(res, vcov, var_names)
+    res.model_info.update(_numerics_info(M))
+    res.diagnostics["vce"] = vce
     return res
 
 
@@ -521,12 +657,14 @@ def sar(
 # ====================================================================== #
 
 
+@records_call("sem")
 def sem(
     W: ArrayOrW,
     data: pd.DataFrame,
     formula: str,
     row_normalize: bool = True,
     alpha: float = 0.05,
+    vce: str = "eim",
 ) -> EconometricResults:
     """Spatial Error Model: ``Y = Xβ + u, u = λWu + ε``.
 
@@ -541,6 +679,19 @@ def sem(
     row_normalize : bool, default True
         Divide each row of ``W`` by its sum before fitting (rows that sum
         to zero are left as they are).
+    vce : {"eim", "oim"}, default "eim"
+        Variance of the maximum-likelihood estimates. ``"eim"`` inverts the
+        expected information matrix at the estimates (the asymptotic
+        variance R ``spatialreg`` reports). ``"oim"`` inverts the observed
+        information, the negative Hessian of the log-likelihood in
+        ``(beta, lambda, sigma2)``; this is Stata ``spregress, ml``'s default
+        ``vce(oim)``. The two are asymptotically equivalent and the point
+        estimates are the same; in finite samples the standard errors
+        differ, mostly on the spatial parameter (159 Georgia counties:
+        ``lambda`` 0.1405 against 0.1442).
+        The default is ``"eim"`` in ``sp.sar`` / ``sp.sem`` / ``sp.sdm`` and
+        ``"oim"`` in ``sp.sdem`` / ``sp.sac`` / ``sp.gns``; pass ``vce=`` to
+        compare the standard errors of two models.
 
     Examples
     --------
@@ -563,6 +714,7 @@ def sem(
     ----------
     anselin1988spatial
     """
+    vce = _check_ml_vce(vce, "sem")
     y, X, dep_var, indep = _parse_formula(formula, data)
     n, k = X.shape
     M = _coerce_W(W, n_expected=n, row_normalize=row_normalize)
@@ -581,6 +733,8 @@ def sem(
             return 1e20
         ll = -n / 2.0 * np.log(sigma2)
         ll += _logdet(M, lam, eigvals)
+        if not np.isfinite(ll):
+            return 1e20
         return float(-ll)
 
     lam_hat = _line_search(neg_conc_ll, eigvals)
@@ -592,8 +746,17 @@ def sem(
     e = y_star - X_star @ beta
     sigma2 = float(e @ e) / n
 
-    se_beta = np.sqrt(np.diag(sigma2 * XtX_inv))
-    se_lam = _spatial_se_lambda(M, lam_hat)
+    vcov: Optional[np.ndarray] = None
+    if vce == "oim":
+        Mu = M @ (y - X @ beta)
+        cross = X_star.T @ Mu + (M @ X).T @ e
+        V_full = _oim_vcov(M, X_star, cross, Mu, e, lam_hat, sigma2)
+        vcov = V_full[: k + 1, : k + 1]
+        se_all = np.sqrt(np.diag(vcov))
+        se_beta, se_lam = se_all[:k], float(se_all[k])
+    else:
+        se_beta = np.sqrt(np.diag(sigma2 * XtX_inv))
+        se_lam = _spatial_se_lambda(M, lam_hat)
 
     var_names = ["const"] + list(indep) + ["lambda"]
     params_vec = np.append(beta, lam_hat)
@@ -603,7 +766,7 @@ def sem(
     fitted = y - e  # placeholder (matches legacy convention)
     log_lik = _full_loglik(n, sigma2, _logdet(M, lam_hat, eigvals))
 
-    return _make_results(
+    res = _make_results(
         alpha=alpha,
         model_type="sem",
         spatial_param_name="lambda",
@@ -619,6 +782,10 @@ def sem(
         log_lik=log_lik,
         _w_sparse=M,
     )
+    _attach_vcov(res, vcov, var_names)
+    res.model_info.update(_numerics_info(M))
+    res.diagnostics["vce"] = vce
+    return res
 
 
 # ====================================================================== #
@@ -626,12 +793,14 @@ def sem(
 # ====================================================================== #
 
 
+@records_call("sdm")
 def sdm(
     W: ArrayOrW,
     data: pd.DataFrame,
     formula: str,
     row_normalize: bool = True,
     alpha: float = 0.05,
+    vce: str = "eim",
 ) -> EconometricResults:
     """Spatial Durbin Model: ``Y = ρWY + Xβ + WXθ + ε``.
 
@@ -649,6 +818,18 @@ def sdm(
     row_normalize : bool, default True
         Divide each row of ``W`` by its sum before fitting (rows that sum
         to zero are left as they are).
+    alpha : float, default 0.05
+        Significance level of the reported intervals.
+    vce : {"eim", "oim"}, default "eim"
+        Variance of the maximum-likelihood estimates, as in :func:`sar`.
+        ``"eim"`` inverts the expected information (R ``spatialreg::
+        lagsarlm(Durbin = TRUE)``); ``"oim"`` the observed information in
+        ``(beta, theta, rho, sigma2)`` (Stata ``spregress, ml dvarlag(W)
+        ivarlag(W: ...)``, default ``vce(oim)``). The point estimates do not
+        depend on it.
+        The default is ``"eim"`` in ``sp.sar`` / ``sp.sem`` / ``sp.sdm`` and
+        ``"oim"`` in ``sp.sdem`` / ``sp.sac`` / ``sp.gns``; pass ``vce=`` to
+        compare the standard errors of two models.
 
     Examples
     --------
@@ -671,6 +852,7 @@ def sdm(
     ----------
     lesage2009introduction
     """
+    vce = _check_ml_vce(vce, "sdm")
     y, X, dep_var, indep = _parse_formula(formula, data)
     n, k = X.shape
     M = _coerce_W(W, n_expected=n, row_normalize=row_normalize)
@@ -692,6 +874,8 @@ def sdm(
             return 1e20
         ll = -n / 2.0 * np.log(sigma2)
         ll += _logdet(M, rho, eigvals)
+        if not np.isfinite(ll):
+            return 1e20
         return float(-ll)
 
     rho_hat = _line_search(neg_conc_ll, eigvals)
@@ -701,7 +885,18 @@ def sdm(
     e = y_star - X_aug @ beta_aug
     sigma2 = float(e @ e) / n
 
-    se_beta, se_rho, vcov = _sar_information_ses(M, X_aug, beta_aug, rho_hat, sigma2)
+    vcov: Optional[np.ndarray]
+    if vce == "oim":
+        # The SDM is a SAR on the augmented design [X, WX].
+        ka = X_aug.shape[1]
+        V_full = _oim_vcov(M, X_aug, X_aug.T @ Wy, Wy, e, rho_hat, sigma2)
+        vcov = V_full[: ka + 1, : ka + 1]
+        se_all = np.sqrt(np.diag(vcov))
+        se_beta, se_rho = se_all[:ka], float(se_all[ka])
+    else:
+        se_beta, se_rho, vcov = _sar_information_ses(
+            M, X_aug, beta_aug, rho_hat, sigma2
+        )
 
     lag_names = [f"W_{v}" for v in indep]
     var_names = ["const"] + list(indep) + lag_names + ["rho"]
@@ -727,9 +922,9 @@ def sdm(
             total[j] = S_j.sum() / n
             indirect[j] = total[j] - direct[j]
         extra = {
-            "Direct effects": dict(zip(indep, np.round(direct, 6))),
-            "Indirect effects": dict(zip(indep, np.round(indirect, 6))),
-            "Total effects": dict(zip(indep, np.round(total, 6))),
+            "Direct effects": dict(zip(indep, map(float, direct))),
+            "Indirect effects": dict(zip(indep, map(float, indirect))),
+            "Total effects": dict(zip(indep, map(float, total))),
         }
 
     res = _make_results(
@@ -750,6 +945,8 @@ def sdm(
         _w_sparse=M,
     )
     _attach_vcov(res, vcov, var_names)
+    res.model_info.update(_numerics_info(M))
+    res.diagnostics["vce"] = vce
     return res
 
 
@@ -839,12 +1036,14 @@ def slx(
 # --------------------------------------------------------------------- #
 
 
+@records_call("sac")
 def sac(
     W: ArrayOrW,
     data: pd.DataFrame,
     formula: str,
     row_normalize: bool = True,
     alpha: float = 0.05,
+    vce: str = "oim",
 ) -> EconometricResults:
     """SAC / SARAR: combined spatial lag + spatial error model.
 
@@ -867,11 +1066,20 @@ def sac(
         ``"y ~ x1 + x2"`` with plain column names; a constant is added.
     row_normalize : bool, default True
     alpha : float, default 0.05
+    vce : {"oim", "eim"}, default "oim"
+        ``"oim"`` inverts the observed information (Stata ``spregress,
+        ml``); ``"eim"`` the expected information, the asymptotic
+        covariance of R ``spatialreg::sacsarlm`` (``method = "eigen"``).
+        The point estimates do not depend on it.
+        The default is ``"eim"`` in ``sp.sar`` / ``sp.sem`` / ``sp.sdm`` and
+        ``"oim"`` in ``sp.sdem`` / ``sp.sac`` / ``sp.gns``; pass ``vce=`` to
+        compare the standard errors of two models.
 
     Returns
     -------
     EconometricResults
-        ``params`` ``[const, x..., rho, lambda]`` with OIM standard errors;
+        ``params`` ``[const, x..., rho, lambda]`` with OIM (or EIM)
+        standard errors;
         ``model_info['vcov']`` (their covariance), ``model_info['sigma2']``
         and ``model_info['se_sigma2']``, ``model_info['loglik']``.
 
@@ -899,6 +1107,7 @@ def sac(
     from ...exceptions import NumericalInstability
     from ._fiml import _fit
 
+    vce = _check_ml_vce(vce, "sac")
     y, X, dep_var, indep = _parse_formula(formula, data)
     n, k = X.shape
     M = _coerce_W(W, n_expected=n, row_normalize=row_normalize)
@@ -908,6 +1117,12 @@ def sac(
             recovery_hint="Drop collinear or constant regressors.",
         )
     fit = _fit(y, X, M.toarray(), lag=True)
+    if vce == "eim":
+        from ._eim import eim_vcov
+
+        fit["V"] = eim_vcov(
+            X, M.toarray(), fit["g"], fit["rho"], fit["lam"], fit["sigma2"], True
+        )
     var_names = ["const"] + list(indep) + ["rho", "lambda"]
     m = len(var_names)
     params_vec = np.concatenate([fit["g"], [fit["rho"], fit["lam"]]])
@@ -928,9 +1143,9 @@ def sac(
         dep_var=dep_var,
         log_lik=fit["loglik"],
         extra_diag={
-            "lambda_hat": round(float(fit["lam"]), 6),
+            "lambda_hat": float(fit["lam"]),
             "se_sigma2": se_sigma2,
-            "vce": "oim",
+            "vce": vce,
         },
         _w_sparse=M,
     )

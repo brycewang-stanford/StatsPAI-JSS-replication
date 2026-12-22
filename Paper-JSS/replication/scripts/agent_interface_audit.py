@@ -58,7 +58,8 @@ TRACE_TEX = TABLES_DIR / "ex07_agent_trace.tex"
 
 BOUNDARY_SNIPPETS = {
     "Paper-JSS/manuscript/main.tex": [
-        "mechanical and contractual",
+        # The abstract states the mechanical/contractual scope this way.
+        "agent interface for consistency and protocol compliance",
     ],
     # Section 3 states the scope once and defers the evidence and its
     # limits to Section 7 (the JSS v2 review asked for the repeated
@@ -67,11 +68,11 @@ BOUNDARY_SNIPPETS = {
     ],
     "Paper-JSS/manuscript/sections/07-agent-eval.tex": [
         "Contractual trace evidence",
-        "does not answer whether an LLM agent",
+        "Whether an LLM agent produces better analyses with this interface",
         "before any behavioural claim is made",
     ],
     "Paper-JSS/manuscript/sections/09-discussion-compact.tex": [
-        "behavioural-agent evaluations require different loss functions",
+        "agent behaviour require separate evaluation criteria",
     ],
     "Paper-JSS/RELEASE-CHECKLIST.md": [
         "Agent behavior is deferred",

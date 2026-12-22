@@ -1,20 +1,19 @@
 \section{Worked examples}\label{sec:examples}
 
-The seven worked examples show how the package is used and test the validated
-core end to end. They are not seven miniature empirical papers. Each has
-an executable script under \code{Paper-JSS/replication/} that writes the
-JSON, table fragments, and figures the build reads
-(Table~\ref{tab:worked-example-map}). The staggered-DiD example is the
-main case study.
+The seven examples in Table~\ref{tab:worked-example-map} follow an analysis
+from the initial call to the reported result. The main example follows a
+staggered DiD estimate through aggregation and sensitivity analysis. Scripts
+in \code{Paper-JSS/replication/} generate the JSON files, tables, and
+figures. The examples illustrate software behaviour and make no new
+empirical claims.
 
-Two kinds of data appear, and the paper keeps them apart. An
-\emph{original extract} is a public data set as a reference package ships
-it. A \emph{calibrated replica} is simulated data tuned to the published
-moments of such an extract, so that it can be redistributed; several
-\code{sp.datasets} loaders return one by default and warn that they do. A
-replica supports statements about software agreement, not about the
-original study. Its numbers differ from the original's, sometimes
-substantially, and this paper never quotes one against the other.
+An \emph{original extract} contains the public observations distributed by a
+reference package. A \emph{calibrated replica} contains simulated
+observations chosen to approximate published moments and suitable for
+redistribution. Several \code{sp.datasets} functions return replicas by
+default and issue a warning. Estimates on a replica can differ substantially
+from estimates on the original observations. We use replicas only to compare
+software on a common input.
 
 \begin{table}[!ht]
 \centering\small
@@ -48,10 +47,10 @@ fect / interflex & \code{sp.panel\_view}, \code{sp.fect}, \code{sp.interflex} &
 
 \subsection{Card (1995): returns to schooling}\label{sec:ex-card}
 
-The data, returned by \code{sp.datasets.card\_1995()}, are the public
-extract \code{wooldridge::card} \citep{shea2024wooldridge}.
-Listing~\ref{lst:card-summary} continues the session of
-Listing~\ref{lst:motivating} and prints the IV fit.
+How precise is the IV estimate in Listing~\ref{lst:motivating}?
+Listing~\ref{lst:card-summary} prints the fit on the public
+\code{wooldridge::card} extract \citep{shea2024wooldridge}, available
+through \code{sp.datasets.card\_1995()}.
 
 \begin{lstlisting}[basicstyle=\ttfamily\footnotesize,caption={The session of
 Listing~\ref{lst:motivating}, continued: the summary of the IV fit. The last
@@ -64,12 +63,12 @@ Dependent Variable: lwage
 ================================================================================
            Coefficient  Std. Error  t-statistic  P>|t|  [0.025  0.975]
 Intercept       3.7528      0.8293       4.5250 0.0000  2.1266  5.3789
+educ            0.1323      0.0492       2.6870 0.0072  0.0358  0.2288
 exper           0.1075      0.0213       5.0467 0.0000  0.0657  0.1493
 expersq        -0.0023      0.0003      -6.8358 0.0000 -0.0029 -0.0016
 black          -0.1308      0.0529      -2.4739 0.0134 -0.2345 -0.0271
 south          -0.1049      0.0231      -4.5464 0.0000 -0.1501 -0.0597
 smsa            0.1313      0.0301       4.3586 0.0000  0.0722  0.1904
-educ            0.1323      0.0492       2.6870 0.0072  0.0358  0.2288
 
 Std. errors: classical (iid)
 Inference: t(3003); joint tests F(q, 3003)
@@ -100,27 +99,26 @@ Report: 0.1323, 95% CI [0.0384, 0.2612] (anderson_rubin interval replaces the co
   (result.report() has the details)
 \end{lstlisting}
 
-Card's published 0.075 and 0.132 come from a longer specification with
-\code{smsa66} and region dummies, on which the full extract gives 0.0747
-and 0.1315 in \proglang{R} (\path{replication/scripts/ex01_card_long_spec.R}). The shorter specification here gives
-\(\hat\beta_{\mathrm{OLS}} = 0.07401\) and
-\(\hat\beta_{\mathrm{IV}} = 0.1323\). \proglang{R}'s
-\code{lm}+\pkg{sandwich} and \pkg{AER}\code{::ivreg} return the same two
-coefficients on the same CSV at relative errors
-\(7.9\times 10^{-15}\) and \(1.6\times 10^{-11}\)
-(Table~\ref{tab:headline-parity}).
+Our specification gives \(\hat\beta_{\mathrm{OLS}}=0.07401\) and
+\(\hat\beta_{\mathrm{IV}}=0.1323\). On the same CSV, \proglang{R}'s
+\code{lm} with \pkg{sandwich} and \pkg{AER}\code{::ivreg} reproduce these
+coefficients with relative errors of \(7.9\times10^{-15}\) and
+\(1.6\times10^{-11}\), respectively (Table~\ref{tab:headline-parity}).
+Card's published estimates of 0.075 and 0.132 use additional controls.
+Including \code{smsa66} and region indicators gives 0.0747 and 0.1315 in
+\proglang{R} on the full extract
+(\path{replication/scripts/ex01_card_long_spec.R}).
 
-A summary reports more than the coefficient table. The header states the
-covariance and the reference distribution, and the note says which
-\proglang{Stata} convention that is. The diagnostics give the first-stage
-\(F\) of 16.72. The closing report then acts on it. An \(F\) of 16.7 clears
-the \(F>10\) rule of thumb \citep{staiger1997instrumental,stock2005testing}
-and is far below the 104.7 at which a Wald interval with the 1.96 critical
-value has its nominal size \citep{lee2022valid}. The report therefore
-replaces the Wald interval \([0.036, 0.229]\) by the Anderson--Rubin interval
-\([0.038, 0.261]\) \citep{anderson1949estimation}, which does not depend on
-the strength of the instrument. \code{iv.report()} returns the same reading
-as a dictionary, with the rule it applied, for a program or an agent.
+The header identifies the covariance estimator, reference distribution, and
+corresponding \proglang{Stata} convention. The first-stage \(F\) statistic
+of 16.72 exceeds the conventional threshold of 10
+\citep{staiger1997instrumental,stock2005testing}. It falls well below the
+104.7 threshold for using a critical value of 1.96 under the criterion of
+\citet{lee2022valid}. The report therefore recommends the Anderson--Rubin
+interval \([0.038,0.261]\) \citep{anderson1949estimation} in place of the
+conventional Wald interval \([0.036,0.229]\). The former remains valid under
+weak identification given the maintained assumptions. The dictionary
+returned by \code{iv.report()} records the interval and the selection rule.
 
 \begin{lstlisting}[basicstyle=\ttfamily\footnotesize,caption={Four result classes render into
 one table, and \code{sp.audit} separates the checks this fit has passed,
@@ -162,29 +160,28 @@ Missing checks are evidence a reviewer will expect, not errors.
 n/a checks do not exist for this fit and are not counted.
 \end{lstlisting}
 
-Listing~\ref{lst:card-output} puts the four fits in one table and audits the
-IV fit. The audit separates three states that a flat checklist would merge.
-``Passed'' means only that the \(F>10\) screen was met. The audit lists
-Anderson--Rubin inference as missing although the report above has computed
-an interval, because the audit records what the user has run and the two
-readings are not yet connected. The over-identification test is not applicable, not missing. With one
-endogenous regressor and one excluded instrument the Sargan/Hansen
-statistic has zero degrees of freedom. The audit reads those counts from
-the fitted object.
+Listing~\ref{lst:card-output} illustrates a limitation of the audit. The
+first-stage check passes because it tests only whether \(F>10\). The audit
+marks Anderson--Rubin inference as missing because it tracks user-run checks
+separately from the interval computed by the report. With one endogenous
+regressor and one excluded instrument, the Sargan/Hansen test has zero
+degrees of freedom. The audit uses those counts to mark the test as
+inapplicable.
 
-The four fits do not share one identification argument. The 2SLS
-coefficient uses \code{nearc4} as an excluded instrument and, with
-heterogeneous returns, identifies a local average effect for compliers
-under relevance, exclusion, independence, and monotonicity. The DML and
-forest calls use no instrument. They are causal only under conditional
-exogeneity of schooling, the assumption the IV design exists to avoid, so
-here they estimate an adjusted association. The DML column uses the default
-learners, short stacking over four learners, whose coverage
-Section~\ref{sec:track-b} reports. The forest column, labelled ATE in the table, is its average
-partial effect, discussed below.
-Listing~\ref{lst:card-cate} summarizes how that association varies.
+Interpretation also differs across columns. Two-stage least squares (2SLS)
+uses proximity to a four-year college (\code{nearc4}) as an excluded
+instrument. Under relevance, independence, exclusion, and monotonicity, the
+coefficient has a local interpretation for individuals whose schooling
+changes with proximity. Since schooling varies in years, the effect can
+average returns across several schooling margins. Neither DML nor the forest
+uses the instrument. A causal interpretation would require conditional
+exogeneity of schooling, so we interpret both estimates as adjusted
+associations. DML uses the default short stack of four learners
+(Section~\ref{sec:track-b}). Listing~\ref{lst:card-cate} shows how the
+fitted association varies across observations.
 
 \Needspace*{12\baselineskip}
+\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[caption={Fitted conditional average treatment effects (CATE) from the forest of
 Listing~\ref{lst:motivating}. \code{Mean} is the plain average of the
 fitted effects, not the forest's doubly-robust average. \proglang{R} \pkg{grf} on the same data gives an interquartile range of
@@ -197,38 +194,41 @@ Std. Dev.  0.0164
 Q25        0.0633
 Q75        0.0859
 \end{lstlisting}
+\end{minipage}\par
 
-Because schooling is continuous, the forest's scalar aggregate is the
-average partial effect from the continuous-treatment debiased score, not
-the binary augmented inverse-probability-weighting (AIPW) aggregate of the
-coverage study. \code{cf.average\_treatment\_effect()} returns \(0.0787\)
-(standard error, SE, \(0.0049\)), and so does \pkg{grf}~2.6.1 on the same
-data. That is one draw per engine, not a grade. Both packages refuse the effect on the treated and on the controls here.
+Although the table labels the forest estimate ATE, the continuous-treatment
+score yields an average partial effect. The binary-treatment coverage
+experiment instead uses augmented inverse probability weighting (AIPW). Here
+\code{cf.average\_treatment\_effect()} and \pkg{grf}~2.6.1 both give
+\(0.0787\) with standard error (SE) \(0.0049\). One run per implementation
+cannot establish agreement across seeds. Both packages decline requests for
+separate effects on treated and control groups with this continuous
+treatment.
 
-\subsection{Abadie--Gardeazabal (2003): the Basque country}\label{sec:ex-basque}
+\subsection{Synthetic control for the Basque Country}\label{sec:ex-basque}
 
-The Basque example \citep{abadie2003economic} shows why a synthetic-control
-(SCM) number must travel with its specification and its data.
-Table~\ref{tab:basque-specs} lists the four combinations used in this
-article. \code{Synth::synth} implements the specification of
-\citet{abadie2010synthetic} (ADH), with one special predictor per
-pre-treatment year and a nested search over the predictor weights \(V\).
-Under it the three implementations nearly coincide on the original data
-(row~1) and split on the calibrated replica (row~2), the one row of
-the parity study graded as a disagreement between references (Section~\ref{sec:scm-identification}).
-The solver is checked where the answer is unique (row~4). The package
-default (row~3) uses the pre-treatment outcome path as predictors, where
-\(V\) is not identified and is set to the identity. With \(V\) fixed the
-weights solve a convex problem, and \pkg{Synth} given the same \(V\) returns
-the same gap. None of the four is the predictor set of the original study,
-which matched on economic covariates, so the donor weights below are not the
-published ones, and the published gap is quoted for context only. With every
-pre-treatment outcome as a predictor, covariates would receive no weight in
-any case \citep{kaul2022standard}.
-Listing~\ref{lst:basque} runs row~1, and Figure~\ref{fig:basque-gap} draws
-its gap.
+Table~\ref{tab:basque-specs} separates the effects of data and predictor
+choice on the synthetic control (SCM) estimate for the Basque Country
+\citep{abadie2003economic}. The specification of \citet{abadie2010synthetic}
+(ADH) in \code{Synth::synth} uses a special predictor for each pre-treatment
+year and a nested search over predictor weights \(V\). The three
+implementations give nearly identical gaps on the original observations
+(row~1) but diverge on the replica (row~2). This is the only case classified
+as disagreement between references (Section~\ref{sec:scm-identification}).
+
+
+The default in row~3 uses the pre-treatment outcome path and sets the
+unidentified \(V\) to the identity. Fixing \(V\) makes the donor-weight
+problem convex. With the same \(V\), \pkg{Synth} returns the same gap. Row~4
+checks the solver in a case with a unique solution. None of these
+specifications reproduces the economic covariates of the original study.
+Including every pre-treatment outcome would in any case leave those
+covariates with zero weight \citep{kaul2022standard}. The published gap
+serves only as context. Listing~\ref{lst:basque} reports the donor weights
+for row~1, and Figure~\ref{fig:basque-gap} plots the gap.
 
 \Needspace*{17\baselineskip}
+\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[caption={The ADH specification on the original
 \code{Synth::basque} data (row~1 of Table~\ref{tab:basque-specs}): one
 special predictor per pre-treatment year, a single deterministic start for
@@ -249,6 +249,7 @@ Madrid (Comunidad De)   0.483
      Baleares (Islas)   0.311
            Rioja (La)   0.206
 \end{lstlisting}
+\end{minipage}\par
 
 \begin{table}[!ht]
 \centering\scriptsize
@@ -271,9 +272,9 @@ rows 3 and~4 check the solver where the answer is unique.}
 \end{table}
 
 \begin{figure}[!ht]\centering
-\includegraphics[width=\textwidth]{figures/ex02_basque_gap.pdf}
+\includegraphics[width=0.84\textwidth]{figures/ex02_basque_gap.pdf}
 \caption{Synthetic-control gap (treated minus synthetic per-capita GDP)
-for the Basque country on the original \code{Synth::basque} data under the
+for the Basque Country on the original \code{Synth::basque} data under the
 ADH specification of Listing~\ref{lst:basque} (row~1 of
 Table~\ref{tab:basque-specs}), with the 1970 treatment marked.}
 \label{fig:basque-gap}
@@ -281,17 +282,16 @@ Table~\ref{tab:basque-specs}), with the 1970 treatment marked.}
 
 \subsection[Callaway-Sant'Anna staggered DiD: mpdta]{Callaway--Sant'Anna staggered DiD: \texttt{mpdta}}\label{sec:ex-csdid}
 
-This example carries one fitted object from estimation through
-aggregation and sensitivity, on the original \code{did::mpdta} data, a
-county panel of teen employment and minimum-wage increases.
-Listing~\ref{lst:csdid} shows the calls. They read the copy in the
-replication archive; \code{sp.datasets.mpdta(simulated = False)}
-downloads the same data, and the default \code{sp.datasets.mpdta()}
-returns a calibrated replica.
+How sensitive is the estimated change in teen employment following a
+minimum-wage increase to departures from parallel trends?
+Listing~\ref{lst:csdid} reads the archived \code{did::mpdta} county panel,
+compares each adoption cohort with never-treated counties, and passes the
+fit to both aggregation and sensitivity functions. The call
+\code{sp.datasets.mpdta(simulated = False)} downloads the same observations.
+Omitting the argument returns a simulated replica.
 
-% A float, so the listing and its caption always share a page (inline, a
-% page break stranded the last argument line and the caption).
 \Needspace*{13\baselineskip}
+\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[caption={Callaway--Sant'Anna fit, simple and
 event-study aggregation, and Rambachan--Roth bounds from the same fitted
 object.},label={lst:csdid},captionpos=b]
@@ -307,6 +307,7 @@ agg = sp.aggte(cs, type = "simple")
 es = sp.aggte(cs, type = "dynamic")
 hd = sp.honest_did(cs, e = 1, method = "smoothness")
 \end{lstlisting}
+\end{minipage}\par
 
 \begin{lstlisting}[caption={Output of
 Listing~\ref{lst:csdid}: the simple aggregate over all post-treatment
@@ -338,29 +339,34 @@ simple ATT: -0.039951  (SE 0.012034)
 0.0507   -0.2044    0.2003         False
 \end{lstlisting}
 
-Writing \(\delta_t\) for the differential trend of treated and
-comparison units in period \(t\) (in years), the smoothness restriction
-of \citet{rambachan2023more} is
+The simple average treatment effect on the treated (ATT) is
+\(-0.039951\) log points (SE \(0.012034\)). Both this aggregate and the
+dynamic overall ATT agree with \pkg{did} to relative errors of order
+\(10^{-14}\) (Table~\ref{tab:headline-parity}). Agreement on these
+estimates leaves open how much the inference depends on parallel trends.
+
+Let \(\delta_t\) denote the gap in untreated potential outcomes between
+treated and comparison units in year \(t\). The smoothness restriction
+of \citet{rambachan2023more} bounds its second differences,
 \begin{equation}\label{eq:delta-sd}
   \Delta^{SD}(M) = \bigl\{\delta : \bigl|(\delta_{t+1}-\delta_t) -
   (\delta_t-\delta_{t-1})\bigr| \le M \ \text{for all } t\bigr\},
 \end{equation}
-so \(M\) bounds how much the slope of the differential trend may change
-from one year to the next, in log points per year per year. \(M=0\)
-allows only a linear continuation of the pre-treatment trend. The simple average treatment effect on the treated (ATT) and the dynamic
-overall ATT equal \pkg{did}'s on these data, at relative errors of
-\(10^{-14}\) (Table~\ref{tab:headline-parity}).
-Table~\ref{tab:handoff} reports every post-treatment period. The effect
-at \(e=0\) does not exclude zero even at \(M=0\). The later effects do, and
-their breakdown values, the largest \(M\) at which the interval still
-excludes zero, are small relative to the largest second difference of the
-pre-treatment path (0.024), so these effects are sensitive to modest departures
-from a linear trend. \code{sp.callaway\_santanna} defaults to a universal base
-period, which this restriction needs, where \pkg{did} defaults to varying;
-post-treatment effects are unaffected. At \(M=0\) the native intervals
-agree with \proglang{R} \pkg{HonestDiD} 0.2.8 on the same coefficients and
-covariance within \(10^{-4}\); that package simulates its folded-normal
-quantile (Section~\ref{sec:track-a}).
+Thus \(M\) limits the annual change in slope, in log points per year
+squared. At \(M=0\), the pre-treatment trend must continue linearly.
+This analysis requires a common base period. That is the default in
+\code{sp.callaway\_santanna}, whereas \pkg{did} uses varying base periods.
+The choice leaves post-treatment estimates unchanged. At \(M=0\), the
+native intervals agree within \(10^{-4}\) with \proglang{R}
+\pkg{HonestDiD} 0.2.8 given the same coefficients and covariance.
+The latter simulates the folded-normal quantile (Section~\ref{sec:track-a}).
+
+Table~\ref{tab:handoff} reports the largest \(M\) for which each interval
+still excludes zero. At adoption (\(e=0\)), even the interval for
+\(M=0\) includes zero. For the next three periods the breakdown values
+range from 0.0011 to 0.0046, well below the largest observed
+pre-treatment second difference in magnitude (0.024). Modest curvature
+can therefore change the conclusion.
 
 \begin{table}[!ht]
 \centering\small
@@ -374,49 +380,47 @@ diagonal rebuilt from reported standard errors.}
 \label{tab:handoff}
 \end{table}
 
-The right-hand columns of Table~\ref{tab:handoff} show why these
-quantities should come from the fitted object. The Rambachan--Roth
-interval needs the \emph{joint} covariance of the event-study coefficients.
-Composed by hand, the workflow extracts it from one package's aggregation
-object and enters it into another's sensitivity function. A careful user
-of \pkg{did} and \pkg{HonestDiD} does this correctly. The hand-off also
-offers a shortcut that runs without complaint, which is to rebuild the
-covariance from a table of standard errors. The coefficients are
-correlated up to \(0.76\) among the pre-periods and up to \(0.24\) in
-magnitude across the pre- and post-periods. With the diagonal in place of
-the joint covariance, the intervals at \(e=1\) and \(e=3\) no longer exclude
-zero, so the shortcut reverses the conclusion in two of four periods. The
-direction is not general. On a calibrated replica the same shortcut
-overstated the breakdown value at \(e=0\) by 26\%. This illustrates a
-hazard of a hand-off. It does not measure what careful users obtain.
+At \(e=1\), the 95\% interval under a linear continuation is
+\([-0.0859,-0.0041]\). Reconstructing the covariance matrix from the printed
+standard errors alone gives \([-0.0726,0.0067]\). The latter interval
+includes zero. Table~\ref{tab:handoff} shows the same change at \(e=3\). The
+shortcut thus changes inference in two of four periods.
 
-In \statspai{}, \code{sp.honest\_did} reads the joint covariance, the
-relative times, and the aggregation weights from the fit through one
-extractor, \code{sp.event\_study\_vcov}, which nine event-study estimators
-share. When a fit has no joint covariance the native path refuses to build
-one from standard errors, and so does \code{sp.event\_study\_vcov} unless
-\code{allow\_diagonal=True} is passed. The standard error in
-Listing~\ref{lst:csdid-output} is the analytic influence-function one.
-\code{sp.callaway\_santanna} defaults to it where \pkg{did}'s
-\code{att\_gt} defaults to a multiplier bootstrap, and \code{sp.aggte}
-inherits the fit's setting, as \code{did::aggte(bstrap = NULL)} does. The
-printed value is therefore deterministic.
+The
+Rambachan--Roth procedure uses the joint covariance of the event-study
+coefficients. Correlations reach \(0.76\) among pre-treatment periods and
+\(0.24\) in absolute value between pre- and post-treatment periods. Passing
+the full matrix from \pkg{did} to \pkg{HonestDiD} preserves this
+information. A diagonal approximation discards it, with no predictable
+direction of error. On a simulated replica, the approximation overstated the
+breakdown value at \(e=0\) by 26\%. This exercise isolates the consequences
+of losing covariance information.
 
-The calls above are the ones a user who knows the design would write.
-\code{sp.did\_workflow} runs the sequence that the practitioner's guide of
-\citet{baker2026difference} recommends, on the same estimators, and marks each step
-(Listing~\ref{lst:did-workflow}). It adds no estimator. Step~4
-returns the simple ATT of Listing~\ref{lst:csdid-output}. Step~3 is the
-\citet{goodmanbacon2021difference} decomposition of the two-way
-fixed-effects coefficient, \(-0.0365\) on these data. Comparisons that use an
-already-treated cohort as the control carry 5.4\% of the weight, which is
-why that coefficient sits close to the simple ATT of \(-0.0400\) here. The
-weights describe this panel, and a design with few never-treated units would
-not be so forgiving. Steps 6 and~7 report what the pre-trend test can and
-cannot detect and how large a violation the sign survives, and the verdict
-is ``caution''. The workflow is labelled \code{api\_stable}: its numbers are
-those of the estimators it calls, and its rules for marking a step
-carry no statistical grade of their own.
+Nine event-study estimators share an extractor,
+\code{sp.event\_study\_vcov}. Through it, \code{sp.honest\_did} obtains the
+joint covariance, relative times, and aggregation weights. If the covariance
+is absent, the native sensitivity procedure stops. The extractor itself
+permits a diagonal approximation only with \code{allow\_diagonal=True}.
+
+
+The SE in Listing~\ref{lst:csdid-output} is deterministic because
+\code{sp.callaway\_santanna} defaults to analytic influence-function
+inference. The default in \pkg{did}'s \code{att\_gt} is a multiplier
+bootstrap. Both \code{sp.aggte} and \code{did::aggte(bstrap = NULL)} inherit
+the inference setting from the fit.
+
+Listing~\ref{lst:did-workflow} automates the sequence recommended by
+\citet{baker2026difference}. The function \code{sp.did\_workflow} calls the
+same estimators as above and records a status for each step. Step~4 recovers
+the simple ATT of \(-0.0400\). For comparison, step~3 decomposes the two-way
+fixed-effects coefficient of \(-0.0365\) \citep{goodmanbacon2021difference}.
+Comparisons with already-treated controls receive just 5.4\% of the weight
+here. Their influence can be greater in panels with few never-treated units.
+Steps~6 and~7 assess the power of the pre-trend test and the departures from
+parallel trends under which the sign remains distinguishable from zero. The
+workflow advises caution. Its \code{api\_stable} label applies to the
+interface. The rules that assign these statuses have no independent
+statistical grade.
 
 \begin{lstlisting}[basicstyle=\ttfamily\footnotesize,caption={The
 stepwise difference-in-differences workflow on the same data. Each step is
@@ -465,7 +469,7 @@ outcome 'lemp' | unit 'countyreal' | time 'year' | cohort 'first_treat'
           the estimate (-0.07724).
 [CAUTION] 7. Bound violations of parallel trends
           The sign of the average post-treatment effect survives post-
-          treatment violations of parallel trends up to 0.491 times the
+          treatment violations of parallel trends up to 0.493 times the
           largest violation between consecutive pre-treatment periods
           (smoothness restriction: M* = 0.00286). A violation as large as the
           largest one already seen before treatment (Mbar = 1) is enough to
@@ -486,14 +490,14 @@ Verdict   CAUTION
 ==============================================================================
 \end{lstlisting}
 
-Figure~\ref{fig:mpdta-es} draws the event study of
-Listing~\ref{lst:csdid}. On the calibrated replica of the parity study,
-\statspai{}, \pkg{did}, and \code{csdid} agree on the simple ATT
-\(-0.0329765\) and to \(4\times10^{-15}\) on its analytic SE. The test suite
-also checks on a homogeneous replica that Callaway--Sant'Anna, Sun--Abraham
-\citep{sun2021estimating}, imputation \citep[BJS;][]{borusyak2024revisiting},
-and DR-DiD \citep{santanna2020doubly} collapse to the same estimand when
-their identification restrictions coincide.
+Figure~\ref{fig:mpdta-es} shows the event study on the original panel. On
+the calibrated replica, \statspai{}, \pkg{did}, and \code{csdid} give a
+simple ATT of \(-0.0329765\), with analytic SEs agreeing within
+\(4\times10^{-15}\). A further test uses homogeneous effects to check
+whether Callaway--Sant'Anna, Sun--Abraham \citep{sun2021estimating},
+imputation \citep[BJS;][]{borusyak2024revisiting}, and DR-DiD
+\citep{santanna2020doubly} recover a common estimand when their identifying
+restrictions coincide.
 
 \begin{figure}[!ht]\centering
 \includegraphics[width=\textwidth]{figures/ex03_mpdta_event_study.pdf}
@@ -505,24 +509,27 @@ with pointwise 95\% confidence intervals from the analytic standard errors.}
 
 \subsection{Regression discontinuity, matching, and a causal time series}\label{sec:ex-rd}\label{sec:ex-lalonde}\label{sec:ex-causal-impact}
 
-Listing~\ref{lst:other-calls} shows the calls of the RD and matching examples.
-The RD data are the public \code{rdrobust::RDsenate} extract, the U.S.\
-Senate margin-of-victory sample of \citet{cattaneo2015randomization}, with a
-sharp design in the style of \citet{lee2008randomized}. It is not Lee's House
-data, which we do not redistribute, although the loader keeps the older name
-\code{lee\_2008\_senate}. The native \code{sp.rdrobust} implements the
-\citet{calonico2014robust} (CCT) bandwidth cascade and robust
-bias-corrected inference \citep[software article:][]{calonico2015rdrobust}.
-It returns \proglang{R} \pkg{rdrobust}'s mean-squared-error optimal
-bandwidth (17.7544) and its conventional and robust estimates at relative
-error below \(3\times10^{-13}\). \code{bwselect = "cct"} delegates instead to the authors' official
-\proglang{Python} port, which agrees to an absolute \(5\times10^{-11}\) at version 2.0.0,
-a convergence check and not parity. The density test of
-\citet{cattaneo2020simple} does not reject continuity of the running
-variable at the cutoff (\(p=0.381\), as \pkg{rddensity} to
-\TrackARddensityPGap{}).
+Listing~\ref{lst:other-calls} fits a sharp RD design in the style of
+\citet{lee2008randomized}. Despite the historical loader name
+\code{lee\_2008\_senate}, the observations come from the U.S.\ Senate sample
+of \citet{cattaneo2015randomization} distributed as
+\code{rdrobust::RDsenate}. We do not redistribute Lee's House data.
+The RD fit drops 93 of 1{,}390 rows with missing outcomes. The density
+test uses only the running variable.
+
+The native \code{sp.rdrobust} implements the bandwidth selection procedure of
+\citet{calonico2014robust} (CCT) and robust bias-corrected inference
+\citep{calonico2015rdrobust}. The mean-squared-error optimal bandwidth
+(17.7544) and the conventional and robust estimates agree with \proglang{R}
+\pkg{rdrobust} to relative error below \(3\times10^{-13}\). Setting
+\code{bwselect = "cct"} calls the authors' \proglang{Python} port. Agreement
+within \(5\times10^{-11}\) in absolute terms with version 2.0.0 checks
+convergence only. The density test \citep{cattaneo2020simple} fails to
+reject continuity at the cutoff (\(p=0.381\), within \TrackARddensityPGap{}
+of \pkg{rddensity}).
 
 \Needspace*{17\baselineskip}
+\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[caption={The RD estimate, the density test at the cutoff,
 and the matching estimate. The matching covariates are those of
 \citet{dehejia1999causal}, and \code{sp.psm} names the treatment \code{d} and
@@ -541,44 +548,48 @@ the covariates \code{X}.},label={lst:other-calls},captionpos=b]
 >>> round(att.estimate, 2), round(att.se, 2)
 (1968.8, 1178.21)
 \end{lstlisting}
+\end{minipage}\par
 
-The LaLonde \citep{lalonde1986evaluating} / Dehejia--Wahba
-\citep{dehejia1999causal} workflow compares an experimental benchmark with
-an observational comparison. On \code{causalsens::lalonde.psid}
-\citep{blackwell2014selection}, the naive OLS ATT is \(-\$15{,}200\) in
-both \statspai{} and \proglang{R}, and the covariate-adjusted OLS ATT is
-\(\$751.9\) on both sides. On \code{MatchIt::lalonde}, 1:1
-nearest-neighbour matching differs from \pkg{MatchIt} by 1.9\% (1{,}969
-against 2{,}007), because the two break tied nearest controls differently.
-That row is a reported difference, not parity. It compares two matching
-programs and does not test recovery of the experimental estimate.
+The training example \citep{lalonde1986evaluating,dehejia1999causal}
+distinguishes agreement between programs from recovery of an experimental
+benchmark. On \code{causalsens::lalonde.psid}
+\citep{blackwell2014selection}, both \statspai{} and \proglang{R} estimate
+an unadjusted earnings difference of \(-\$15{,}200\) and an adjusted OLS
+coefficient of \(\$751.9\). On \code{MatchIt::lalonde}, the default 1:1
+estimate of 1{,}969 differs from \pkg{MatchIt}'s 2{,}007 by 1.9\% because
+the programs resolve ties among nearest controls differently. With
+\code{ties = "matchit"}, which runs the \pkg{MatchIt} search, the estimate
+is 1{,}992. The remaining 0.76\% traces to one treated unit whose two
+nearest controls have identical covariates. \proglang{R}'s \code{glm} gives
+them scores one unit in the last place apart, so \pkg{MatchIt} takes the
+strictly closer one, while \statspai{} gives them equal scores. On
+\pkg{MatchIt}'s scores the two estimates agree to \(3\times10^{-15}\). Neither comparison tests recovery of
+the experimental effect. The software also warns that propensity-score
+matching can increase imbalance and bias. Users should check balance
+after matching.
 
-The causal-impact example uses a deterministic simulated advertising lift
-in the style of \citet{brodersen2015inferring}. The known post-intervention
-lift is \(4.2\) sales units per day. The call is
-\code{sp.causal\_impact(df, y = "sales", time = "day", intervention\_time = 61,
-covariates = controls)} with four unaffected control series, and it estimates
-\(4.306\) with SE \(0.125\), a 95\% interval \([4.055,4.556]\), and a
-pre-period root mean squared error of \(0.562\). This is a known-truth check,
-not a cross-language claim.
+For the time-series example, we simulate an advertising intervention with a
+known increase of \(4.2\) sales units per day
+\citep{brodersen2015inferring}. Four control series remain unaffected. The
+call \code{sp.causal\_impact(df, y = "sales", time = "day",
+intervention\_time = 61, covariates = controls)} estimates an increase of
+\(4.306\) units (SE \(0.125\), 95\% interval \([4.055,4.556]\)). The
+pre-intervention root mean squared error is \(0.562\). Here the simulation
+supplies the benchmark.
 
-\subsection{Three ecosystems, one number: panel counterfactuals and interaction effects}\label{sec:ex-fect}
+\subsection{Panel counterfactuals and interaction effects across
+languages}\label{sec:ex-fect}
 
-The last example shows the same estimator returning the same number in
-all three languages. It uses two method families whose authors ship
-both \proglang{R} and \proglang{Stata} implementations. The first is the
-set of counterfactual estimators for time-series cross-sectional data of
-\citet{liu2024practical}. In \pkg{fect} these are two-way fixed effects,
-interactive fixed effects, and matrix completion, fitted on the
-untreated cells. The second is the interaction-effect diagnostics of
-\citet{hainmueller2019much}. In \pkg{interflex} these are linear,
-binning, and kernel estimators of a conditional marginal effect.
-\statspai{} ports both natively. Listing~\ref{lst:fect} runs them on the
-data of the two parity modules for these packages, after a \pkg{panelView}-style look at the
-treatment pattern \citep{mou2023panel}. The file paths are relative to
-the root of the replication archive, and the \code{sp.interflex} call
-keeps the argument names of the package it ports (\code{d}, \code{x},
-\code{z}).
+The final example compares native \statspai{} implementations with the
+method authors' \proglang{R} and \proglang{Stata} software. The panel
+methods in \pkg{fect} fit two-way fixed effects, interactive fixed effects,
+or matrix completion to untreated cells to predict counterfactual outcomes
+\citep{liu2024practical}. The interaction diagnostics in \pkg{interflex}
+estimate a conditional marginal effect using linear, binning, or kernel
+methods \citep{hainmueller2019much}. Listing~\ref{lst:fect} first inspects
+treatment patterns as in \pkg{panelView} \citep{mou2023panel}, then fits the
+models to the comparison data. Paths start at the archive root. The
+arguments \code{d}, \code{x}, and \code{z} follow \pkg{interflex}.
 
 \Needspace*{28\baselineskip}
 \begin{lstlisting}[caption={Panel counterfactuals and interaction
@@ -612,6 +623,7 @@ kern = sp.interflex(sample, y = "Y", d = "D", x = "X", z = ["Z1"],
                     estimator = "kernel", bw = 1.0)
 \end{lstlisting}
 
+\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[caption={Average effects of the three outcome models of
 Listing~\ref{lst:fect}, the bootstrap standard error of the second, and the
 two diagnostics.},label={lst:fect-output},captionpos=b]
@@ -620,31 +632,29 @@ two diagnostics.},label={lst:fect-output},captionpos=b]
 >>> round(ife.se, 3), pattern, p_linear < 0.001
 (0.158, (True, False), True)
 \end{lstlisting}
+\end{minipage}\par
 
-The agreement below holds at \emph{user-specified} tuning values, the
-listing's \code{r = 2}, \code{lam = 0.002}, and \code{bw = 1.0}, fixed so
-that all three implementations solve the same problem, and at a tight
-convergence tolerance on all sides (\code{tight} in the listing). The
-iterative fits stop earlier at the default tolerance of \(10^{-3}\), which
-\code{sp.fect} takes from \pkg{fect}: the same calls then return 2.2404 and
-2.4346, so the second and third numbers of Listing~\ref{lst:fect-output}
-are properties of the converged problem, not of a default call. The reference
-packages can also choose them by cross-validation, and \statspai{} ports
-those selectors (\code{cv=True}). Their folds are random, so that evidence
-is a stochastic screen. On identical folds the per-fold scores equal
-\pkg{fect}'s to \(5.9\times10^{-8}\) and \pkg{interflex}'s to
-\(2.8\times10^{-13}\). Across fold seeds the \pkg{fect} selections coincide,
-while \proglang{R}'s own \pkg{interflex} picks spread over six neighbouring
-grid points, and every \statspai{} pick lies on the same flat stretch of the
-loss curve.
+To compare the same optimization problems, we fix \code{r = 2}, \code{lam =
+0.002}, and \code{bw = 1.0} across languages and tighten the stopping
+tolerance. At the default tolerance of \(10^{-3}\) shared by \code{sp.fect}
+and \pkg{fect}, the iterative fits stop earlier and return 2.2404 and
+2.4346. The second and third estimates in Listing~\ref{lst:fect-output}
+therefore require the tighter settings.
 
-Table~\ref{tab:ex08-three-way} sets the numbers side by side, and some rows
-are deliberately not three-way. The
-\proglang{Stata} \code{interflex} command tests the linear restriction
-without the covariate-by-bin terms and against an \(F\) reference, and it
-uses a different kernel bandwidth rule. \code{sp.interflex} exposes both
-conventions (\code{adaptive=}, \code{wald\_full\_moderate=},
-\code{wald\_test=}) and reproduces each reference.
+Cross-validation (\code{cv=True})
+introduces randomness through the folds. With identical folds, individual
+scores agree within \(5.9\times10^{-8}\) for \pkg{fect} and
+\(2.8\times10^{-13}\) for \pkg{interflex}. Across fold seeds, the \pkg{fect}
+choices coincide. In \proglang{R}, \pkg{interflex} selects six neighbouring
+grid points. All \statspai{} selections fall on the same flat portion of the
+loss curve. We treat these comparisons as a stochastic screen.
+
+Some rows in Table~\ref{tab:ex08-three-way} require separate comparisons.
+The \proglang{Stata} command \code{interflex} omits covariate-by-bin terms
+from the linearity test, uses an \(F\) reference distribution, and selects
+kernel bandwidths differently. With \code{adaptive=},
+\code{wald\_full\_moderate=}, and \code{wald\_test=}, \code{sp.interflex}
+can reproduce the conventions of each reference.
 
 \begin{table}[!ht]
 \centering\scriptsize

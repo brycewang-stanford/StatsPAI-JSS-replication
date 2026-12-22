@@ -898,6 +898,8 @@ def manski_bounds(
     alpha: float = 0.05,
     n_bootstrap: int = 500,
     random_state: int = 42,
+    *,
+    ci_method: str = "bonferroni",
 ) -> CausalResult:
     """
     Compute Manski (1990) worst-case bounds on ATE.
@@ -936,19 +938,37 @@ def manski_bounds(
     alpha : float, default 0.05
     n_bootstrap : int, default 500
     random_state : int, default 42
+    ci_method : {'bonferroni', 'imbens_manski'}, default 'bonferroni'
+        ``'bonferroni'`` puts ``z_{1 - alpha/2}`` standard errors outside
+        each bound. ``'imbens_manski'`` uses the smaller critical value of
+        [@imbens2004confidence], for an interval that covers the effect
+        rather than the whole identified set with probability ``1 - alpha``.
 
     Returns
     -------
     CausalResult
         ``estimate`` is the midpoint of the bounds and ``se`` the average
         of the two endpoint standard errors; neither is an estimate of
-        the effect. ``ci`` puts ``z_{1 - alpha/2}`` bootstrap standard
+        the effect. With the default ``ci_method`` ``ci`` puts
+        ``z_{1 - alpha/2}`` bootstrap standard
         errors outside each bound, so it covers the whole identified set
         (and therefore the effect) with probability at least
         ``1 - alpha``. ``pvalue`` is the p-value of a zero effect that
         this interval implies: 1 when zero lies between the estimated
         bounds, and below ``alpha`` exactly when ``ci`` excludes zero.
-        ``model_info`` contains ``'lower_bound'`` and ``'upper_bound'``.
+        ``model_info`` contains ``'lower_bound'``, ``'upper_bound'`` and
+        their standard errors ``'se_lower'`` and ``'se_upper'``.
+
+    Notes
+    -----
+    These bounds assume the outcome is observed for every unit and leave
+    the treatment assignment unrestricted. Rows with a missing outcome or
+    treatment are dropped with a warning: when outcomes are missing
+    because subjects attrited from a randomized experiment, the relevant
+    bounds are the extreme-value (Horowitz-Manski) attrition bounds of
+    :func:`sp.attrition_bounds` with ``method='manski'``, which fill the
+    missing outcomes with ``y_lower`` / ``y_upper``, or the trimming bounds
+    of :func:`sp.lee_bounds` under monotone attrition.
 
     Examples
     --------
@@ -966,10 +986,34 @@ def manski_bounds(
     >>> bool(result.model_info['lower_bound'] <= result.model_info['upper_bound'])
     True
     """
+    from ..experimental._extreme_bounds import bounds_interval, check_ci_method
+
+    check_ci_method(ci_method, "manski_bounds")
     cols = [y, treat]
     check_columns(data, {"y": y, "treat": treat}, function="sp.manski_bounds")
 
     clean = data[cols].dropna()
+    n_miss_y = int((data[y].isna() & data[treat].notna()).sum())
+    n_miss_d = int(data[treat].isna().sum())
+    if n_miss_y or n_miss_d:
+        parts = []
+        if n_miss_y:
+            parts.append(f"{n_miss_y} with a missing outcome {y!r}")
+        if n_miss_d:
+            parts.append(f"{n_miss_d} with a missing treatment {treat!r}")
+        warnings.warn(
+            "manski_bounds: dropped "
+            + " and ".join(parts)
+            + f" row(s) of {len(data)}. These are the worst-case bounds for a "
+            "treatment that was not randomized, computed on the rows whose "
+            "outcome is observed; they are not bounds for missing outcomes. "
+            "For outcomes lost to attrition use sp.attrition_bounds(..., "
+            "method='manski', y_lower=, y_upper=) (extreme-value bounds that "
+            "fill the missing outcomes with the support limits) or "
+            "sp.lee_bounds (trimming bounds under monotone attrition).",
+            UserWarning,
+            stacklevel=2,
+        )
     Y = clean[y].values.astype(np.float64)
     D = clean[treat].values.astype(np.float64)
     n = len(Y)
@@ -1034,30 +1078,33 @@ def manski_bounds(
         boot_lb = boot_lb[~np.isnan(boot_lb)]
         boot_ub = boot_ub[~np.isnan(boot_ub)]
 
-    z_crit = sp_stats.norm.ppf(1 - alpha / 2)
-    se_lb = np.std(boot_lb, ddof=1)
-    se_ub = np.std(boot_ub, ddof=1)
-
-    ci_lower = float(lb - z_crit * se_lb)
-    ci_upper = float(ub + z_crit * se_ub)
+    se_lb = float(np.std(boot_lb, ddof=1))
+    se_ub = float(np.std(boot_ub, ddof=1))
+    ci_lower, ci_upper = bounds_interval(lb, ub, se_lb, se_ub, alpha, ci_method)
 
     midpoint = float((lb + ub) / 2)
     se_mid = float((se_lb + se_ub) / 2)
 
     # The p-value the reported interval implies (see _bounds_pvalue); a test
     # of the midpoint against zero tests nothing.
-    pvalue = _bounds_pvalue(lb, ub, float(se_lb), float(se_ub), "set")
+    pvalue = _bounds_pvalue(
+        lb, ub, se_lb, se_ub, "set" if ci_method == "bonferroni" else ci_method
+    )
 
     model_info = {
         "lower_bound": float(lb),
         "upper_bound": float(ub),
         "bound_width": float(ub - lb),
+        "se_lower": se_lb,
+        "se_upper": se_ub,
+        "ci_method": ci_method,
         "y_lower": y_lower,
         "y_upper": y_upper,
         "assumption": assumption,
         "p_treated": float(p),
         "mean_y_treated": float(np.mean(Y1)),
         "mean_y_control": float(np.mean(Y0)),
+        "n_dropped": int(len(data) - n),
     }
 
     _result = CausalResult(
@@ -1088,6 +1135,7 @@ def manski_bounds(
                 "alpha": alpha,
                 "n_bootstrap": n_bootstrap,
                 "random_state": random_state,
+                "ci_method": ci_method,
             },
             data=data,
             overwrite=False,

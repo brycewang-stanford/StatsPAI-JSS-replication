@@ -34,6 +34,7 @@ from ._parity_taxonomy import (
 )
 from ._schema_enrich import column_role as _column_role
 from ._schema_enrich import item_type_from_default as _item_type_from_default
+from ._schema_enrich import mixed_item_types as _mixed_item_types
 
 
 @dataclass
@@ -45,7 +46,7 @@ class ParamSpec:
     required: bool = True
     default: Any = None
     description: str = ""
-    enum: Optional[List[str]] = None
+    enum: Optional[List[Any]] = None
 
 
 @dataclass
@@ -322,7 +323,13 @@ class FunctionSpec:
                     # ``propensity_bounds=[0.05, 0.95]`` annotated as a bare
                     # ``tuple``: the default says what the items are.
                     item_type = from_default
-                prop["items"] = {"type": item_type}
+                mixed = _mixed_item_types(p.default) if item_type == "string" else None
+                if mixed is not None:
+                    # ``smooth_prior=("pc", 1.0, 0.01)``: a tagged tuple, not
+                    # a list of strings; ``(None, None)`` says nothing.
+                    prop["items"] = {"type": mixed} if mixed else {}
+                else:
+                    prop["items"] = {"type": item_type}
             if p.enum:
                 prop["enum"] = list(p.enum)
             if p.default is not None:
@@ -979,8 +986,10 @@ def _build_registry() -> None:
                     "gives the same coefficients with the HC1 variance, unless "
                     "another variance is asked for. Saying which silences "
                     "the warning about dispersed weights under the "
-                    "model-based variance. 'frequency' is refused",
-                    ["analytic", "sampling"],
+                    "model-based variance. 'frequency' (Stata [fw=]) takes "
+                    "non-negative integer counts and equals the fit on the "
+                    "row-expanded data, nobs being the sum of the weights",
+                    ["analytic", "frequency", "sampling"],
                 ),
                 ParamSpec(
                     "weights",
@@ -1036,8 +1045,19 @@ def _build_registry() -> None:
                     "str",
                     False,
                     "nonrobust",
-                    "Standard error type",
-                    ["nonrobust", "hc0", "hc1", "hc2", "hc3", "hc4", "hac"],
+                    "Standard error type ('newey' = Stata newey: 'hac' with "
+                    "the N/(N-K) factor)",
+                    [
+                        "nonrobust",
+                        "hc0",
+                        "hc1",
+                        "hc2",
+                        "hc3",
+                        "hc4",
+                        "hac",
+                        "newey",
+                        "ewc",
+                    ],
                 ),
                 ParamSpec(
                     "cluster",
@@ -1051,13 +1071,16 @@ def _build_registry() -> None:
                     False,
                     "omit",
                     "Rank-deficient design: 'omit' drops the later member of each "
-                    "collinear set with a warning (Stata regress), listed in "
-                    "model_info['omitted']; 'raise' raises; 'pinv' keeps every "
+                    "collinear set with a warning, listed in "
+                    "model_info['omitted']; 'stata' omits the columns Stata "
+                    "regress omits (largest remaining sum of squares kept, "
+                    "near-collinear columns omitted too); 'raise' raises; "
+                    "'pinv' keeps every "
                     "column and returns the minimum-norm coefficients "
                     "(statsmodels method='pinv') with NaN standard errors, "
                     "model_info['inference'] == 'unavailable' and the aliased "
                     "columns in model_info['aliased']",
-                    ["omit", "raise", "pinv"],
+                    ["omit", "stata", "raise", "pinv"],
                 ),
                 ParamSpec(
                     "hac_lags",
@@ -1103,6 +1126,18 @@ def _build_registry() -> None:
                     "With robust='ewc' (equal-weighted cosine long-run "
                     "variance, t and F critical values): number of cosine "
                     "terms = degrees of freedom. Default floor(0.4*T^(2/3))",
+                ),
+                ParamSpec(
+                    "cluster_df",
+                    "str",
+                    False,
+                    "min",
+                    "Two-way clustering small-sample factor: 'min' scales all "
+                    "three inclusion-exclusion terms by G_min/(G_min-1) "
+                    "(vcemway vmcfactor(minimum), reghdfe); 'per_term' scales "
+                    "each by its own G/(G-1) (Stata 18 regress, vce(cluster a "
+                    "b); R sandwich::vcovCL)",
+                    ["min", "per_term"],
                 ),
                 _MISSING_PARAM,
             ],
@@ -1176,6 +1211,15 @@ def _build_registry() -> None:
             ),
             params=[
                 ParamSpec(
+                    "weights",
+                    "str",
+                    False,
+                    None,
+                    "Regression weights for the k-class methods: a column "
+                    "name or one strictly positive value per row. Analytic "
+                    "weights (Stata [aw=]) unless weights_as says otherwise",
+                ),
+                ParamSpec(
                     "weights_as",
                     "str",
                     False,
@@ -1202,7 +1246,7 @@ def _build_registry() -> None:
                     "2sls",
                     (
                         "Estimation method. The k-class methods (2sls, liml, "
-                        "fuller, gmm, jive) take `formula` + `data`; the rest "
+                        "fuller, gmm, igmm, jive) take `formula` + `data`; the rest "
                         "take their own explicit arguments — see the target "
                         "function's docstring. Aliases are case-insensitive "
                         "and -/_ interchangeable."
@@ -1212,6 +1256,7 @@ def _build_registry() -> None:
                         "liml",
                         "fuller",
                         "gmm",
+                        "igmm",
                         "jive",
                         "jive1",
                         "ujive",
@@ -1254,7 +1299,7 @@ def _build_registry() -> None:
                     False,
                     "nonrobust",
                     "Standard error type",
-                    ["nonrobust", "hc0", "hc1", "hc2", "hc3"],
+                    ["nonrobust", "hc0", "hc1", "hc2", "hc3", "hac"],
                 ),
                 ParamSpec(
                     "cluster",
@@ -1293,7 +1338,7 @@ def _build_registry() -> None:
                     "'unadjusted', the 2SLS estimate). cluster= sets the variance "
                     "separately, e.g. wmatrix='robust', cluster='g' is "
                     "wmatrix(robust) vce(cluster g)",
-                    ["robust", "unadjusted", "cluster"],
+                    ["robust", "unadjusted", "cluster", "hac"],
                 ),
                 ParamSpec(
                     "gmm_vcov",
@@ -1307,10 +1352,46 @@ def _build_registry() -> None:
                     "wmatrix(unadjusted)",
                     ["sandwich", "efficient"],
                 ),
+                ParamSpec(
+                    "hac_lags",
+                    "int",
+                    False,
+                    None,
+                    "With robust='hac' (any method) or wmatrix='hac' (GMM): "
+                    "kernel lags, Stata vce(hac kernel #) / wmatrix(hac kernel "
+                    "#); ivreg2 bw() is # + 1. Rows must be in time order "
+                    "without gaps",
+                ),
+                ParamSpec(
+                    "hac_kernel",
+                    "str",
+                    False,
+                    "bartlett",
+                    "Kernel for hac_lags",
+                    ["bartlett", "parzen", "quadraticspectral"],
+                ),
                 _MISSING_PARAM,
+                ParamSpec(
+                    "gmm_tol",
+                    "float",
+                    False,
+                    None,
+                    "method='igmm' only: stop when no coefficient moves by more than "
+                    "this many standard errors between steps (default 1e-10)",
+                ),
+                ParamSpec(
+                    "gmm_max_iter",
+                    "int",
+                    False,
+                    None,
+                    "method='igmm' only: largest number of GMM steps (default 300)",
+                ),
             ],
             returns="EconometricResults",
-            example='sp.iv("wage ~ (education ~ parent_edu + distance) + experience", data=df, method="liml")',
+            example=(
+                'sp.iv("wage ~ (education ~ parent_edu + distance) + experience", '
+                'data=df, method="liml")'
+            ),
             tags=[
                 "iv",
                 "2sls",
@@ -1324,7 +1405,9 @@ def _build_registry() -> None:
                 "weak-instruments",
             ],
             reference=(
-                "Wooldridge (2010); Stock & Yogo (2005); Fuller (1977); Hansen (1982)"
+                "Wooldridge (2010) [@wooldridge2010econometric]; Stock & Yogo (2005) "
+                "[@stock2005testing]; Fuller (1977) [@fuller1977some]; Hansen (1982) "
+                "[@hansen1982large]"
             ),
             pre_conditions=[
                 "formula includes the (endog ~ instruments) parenthesised block",
@@ -1433,6 +1516,24 @@ def _build_registry() -> None:
                     "wild cluster bootstrap on the endogenous coefficient "
                     "(Stata boottest after ivreg2)",
                 ),
+                ParamSpec(
+                    "hac_lags",
+                    "int",
+                    False,
+                    None,
+                    "With robust='hac' (any method) or wmatrix='hac' (GMM): "
+                    "kernel lags, Stata vce(hac kernel #) / wmatrix(hac kernel "
+                    "#); ivreg2 bw() is # + 1. Rows must be in time order "
+                    "without gaps",
+                ),
+                ParamSpec(
+                    "hac_kernel",
+                    "str",
+                    False,
+                    "bartlett",
+                    "Kernel for hac_lags",
+                    ["bartlett", "parzen", "quadraticspectral"],
+                ),
                 _MISSING_PARAM,
                 ParamSpec(
                     "augmented_diagnostics",
@@ -1445,9 +1546,21 @@ def _build_registry() -> None:
                     "several endogenous regressors, the Montiel Olea-Pflueger "
                     "effective F with one (weakivtest). The fit is unchanged",
                 ),
+                ParamSpec(
+                    "small",
+                    "bool",
+                    False,
+                    True,
+                    "Small-sample statistics (Stata `ivregress ..., small`): N-K "
+                    "divisor, HC1, cluster factor, t / F. False is ivregress without "
+                    "small: N divisor, HC0, no cluster factor, z / chi2",
+                ),
             ],
             returns="EconometricResults",
-            example='sp.ivreg("wage ~ (education ~ parent_edu + distance) + experience", data=df)',
+            example=(
+                'sp.ivreg("wage ~ (education ~ parent_edu + distance) + experience", '
+                "data=df)"
+            ),
             tags=["iv", "2sls", "instrumental", "variable", "endogeneity"],
         )
     )
@@ -1484,8 +1597,19 @@ def _build_registry() -> None:
                     "robust Powell sandwich; 'cluster <var>' = Parente-Santos "
                     "Silva (2016) cluster-robust, as qreg2, cluster(); "
                     "'ker' = quantreg se='ker' (Gaussian-kernel Powell "
-                    "sandwich); 'powell' = pre-1.32 kernel SE",
-                    ["iid", "robust", "nid", "kernel", "ker", "cluster", "powell"],
+                    "sandwich); 'powell' = pre-1.32 kernel SE; 'statsmodels' "
+                    "= statsmodels QuantReg default (Epanechnikov kernel, "
+                    "Hall-Sheather bandwidth)",
+                    [
+                        "iid",
+                        "robust",
+                        "nid",
+                        "kernel",
+                        "ker",
+                        "cluster",
+                        "powell",
+                        "statsmodels",
+                    ],
                 ),
                 ParamSpec(
                     "cluster",
@@ -1603,9 +1727,12 @@ def _build_registry() -> None:
                 _MISSING_PARAM,
             ],
             returns="EconometricResults",
-            example='sp.heckman(df, y="wage", x=["education", "experience"], select="employed", z=["age", "kids"])',
+            example=(
+                'sp.heckman(df, y="wage", x=["education", "experience"], '
+                'select="employed", z=["age", "kids"])'
+            ),
             tags=["selection", "heckman", "bias"],
-            reference="Heckman (1979)",
+            reference="Heckman (1979) [@heckman1979sample]",
         )
     )
 
@@ -1884,7 +2011,7 @@ def _build_registry() -> None:
             returns="EconometricResults",
             example='sp.tobit(df, y="hours", x=["wage", "kids"], ll=0)',
             tags=["censored", "tobit", "limited"],
-            reference="Tobin (1958)",
+            reference="Tobin (1958) [@tobin1958estimation]",
         )
     )
 
@@ -1947,7 +2074,10 @@ def _build_registry() -> None:
                 'endog="other_income", instruments=["husband_educ"])'
             ),
             tags=["iv", "probit", "endogeneity", "binary", "limited"],
-            reference="Newey (1987); Rivers and Vuong (1988)",
+            reference=(
+                "Newey (1987) [@newey1987efficient]; Rivers and Vuong (1988) "
+                "[@rivers1988limited]"
+            ),
             assumptions=[
                 "Outcome error and reduced-form errors are jointly normal.",
                 "Instruments are excluded from the outcome equation and "
@@ -2043,7 +2173,10 @@ def _build_registry() -> None:
                 'instruments=["experience"], ll=0)'
             ),
             tags=["iv", "tobit", "endogeneity", "censored", "limited"],
-            reference="Newey (1987); Smith and Blundell (1986)",
+            reference=(
+                "Newey (1987) [@newey1987efficient]; Smith and Blundell (1986) "
+                "[@smith1986exogeneity]"
+            ),
             assumptions=[
                 "Outcome error and reduced-form errors are jointly normal "
                 "and homoskedastic.",
@@ -2164,7 +2297,10 @@ def _build_registry() -> None:
                 'instruments=["distance", "tolls"], errors="multiplicative")'
             ),
             tags=["iv", "poisson", "count", "gmm", "endogeneity", "ppml"],
-            reference="Mullahy (1997); Windmeijer and Santos Silva (1997)",
+            reference=(
+                "Mullahy (1997) [@mullahy1997instrumental]; Windmeijer and Santos "
+                "Silva (1997)"
+            ),
             assumptions=[
                 "Conditional mean is exp(x'b).",
                 "Instruments are uncorrelated with the additive (or "
@@ -2249,7 +2385,7 @@ def _build_registry() -> None:
                 'z=["age", "employer_offer"])'
             ),
             tags=["count", "poisson", "endogenous treatment", "selection"],
-            reference="Terza (1998)",
+            reference="Terza (1998) [@terza1998estimating]",
             assumptions=[
                 "Outcome error and treatment error are jointly normal.",
                 "Conditional on the outcome error, the count is Poisson with "
@@ -2350,6 +2486,14 @@ def _build_registry() -> None:
                     0.05,
                     "Significance level for confidence intervals",
                 ),
+                ParamSpec(
+                    "case_vars",
+                    "str | list",
+                    False,
+                    None,
+                    "Regressors constant within a case (income, age); each gets one "
+                    "coefficient per alternative, zero for the base",
+                ),
             ],
             returns="EconometricResults",
             example=(
@@ -2357,7 +2501,7 @@ def _build_registry() -> None:
                 'alt="mode", nests={"ground": ["bus", "car"], "air": ["air"]})'
             ),
             tags=["discrete choice", "nested logit", "iia", "multinomial"],
-            reference="Heiss (2002)",
+            reference="Heiss (2002) [@heiss2002structural]",
             assumptions=[
                 "Unobserved utilities are generalised extreme value with "
                 "the given nesting structure.",
@@ -2408,7 +2552,7 @@ def _build_registry() -> None:
             example="sp.vuong(sp.nbreg(data=df, y='y', x=xs), "
             "sp.hurdle(data=df, y='y', x=xs))",
             tags=["diagnostics", "model selection", "non-nested", "count"],
-            reference="Vuong (1989)",
+            reference="Vuong (1989) [@vuong1989likelihood]",
             assumptions=[
                 "The two models are non-nested and do not coincide at the truth.",
                 "Both are fitted by maximum likelihood on the same observations.",
@@ -2441,23 +2585,35 @@ def _build_registry() -> None:
             name="cmtest",
             category="diagnostics",
             description=(
-                "Conditional moment tests (normality, heteroskedasticity, "
-                "skewness, kurtosis) of a probit or tobit fit."
+                "Conditional moment tests of a probit or tobit fit (normality, "
+                "heteroskedasticity, skewness, kurtosis, RESET on the index) or "
+                "of a parametric duration fit (unit exponential generalised "
+                "residuals, RESET). R micsr::cmtest."
             ),
             params=[
                 ParamSpec(
                     "result",
                     "object",
                     True,
-                    description="Fit returned by sp.probit or sp.tobit",
+                    description="Fit returned by sp.probit, sp.tobit or " "sp.survreg",
                 ),
                 ParamSpec(
                     "test",
                     "str",
                     False,
-                    "normality",
-                    "Which moment conditions to test",
-                    ["normality", "heterosc", "skewness", "kurtosis"],
+                    None,
+                    "Which moment conditions to test: 'normality' by default "
+                    "for a probit or tobit; 'exponential' (the assumed "
+                    "distribution) by default for a duration model, which "
+                    "also takes 'reset'",
+                    [
+                        "normality",
+                        "heterosc",
+                        "skewness",
+                        "kurtosis",
+                        "reset",
+                        "exponential",
+                    ],
                 ),
                 ParamSpec(
                     "opg",
@@ -2466,23 +2622,53 @@ def _build_registry() -> None:
                     False,
                     "Outer-product-of-gradient form (over-rejects in small samples)",
                 ),
+                ParamSpec(
+                    "powers",
+                    "list",
+                    False,
+                    (2, 3),
+                    "Powers of the fitted index (test='reset') or of the "
+                    "generalised residual (test='exponential'), 2 to 6",
+                ),
             ],
             returns="dict",
             example='sp.cmtest(sp.tobit(df, y="hours", x=["wage"], ll=0), "normality")',
-            tags=["diagnostics", "tobit", "probit", "normality", "specification"],
-            reference="Newey (1985); Tauchen (1985); Skeels and Vella (1999)",
+            tags=[
+                "diagnostics",
+                "tobit",
+                "probit",
+                "duration",
+                "survival",
+                "normality",
+                "reset",
+                "specification",
+            ],
+            reference=(
+                "Newey (1985) [@newey1985maximum]; Tauchen (1985) "
+                "[@tauchen1985diagnostic]; Skeels and Vella (1999) [@skeels1999monte]"
+            ),
             assumptions=[
-                "Under the null the latent error is normal and homoskedastic.",
+                "Under the null the latent error is normal and homoskedastic, "
+                "or the duration follows the fitted distribution.",
             ],
             pre_conditions=[
-                "The fit comes from sp.probit or sp.tobit, without weights.",
+                "The fit comes from sp.probit or sp.tobit, without weights, or "
+                "from sp.survreg without shared=.",
             ],
             failure_modes=[
                 FailureMode(
-                    symptom="result is not a probit or tobit fit",
+                    symptom="result is not a probit, tobit or survreg fit",
                     exception="statspai.MethodIncompatibility",
-                    remedy="Fit with sp.probit or sp.tobit first.",
+                    remedy="Fit with sp.probit, sp.tobit or sp.survreg first.",
                     alternative="sp.reset_test",
+                ),
+                FailureMode(
+                    symptom="The duration test rejects a correct model in a "
+                    "few hundred rows",
+                    exception="",
+                    remedy="Use powers=2: the moments of higher powers are "
+                    "heavy-tailed.",
+                    alternative="",
                 ),
             ],
             alternatives=["het_test", "reset_test", "estat"],
@@ -2577,7 +2763,10 @@ def _build_registry() -> None:
                 'data=df, cluster="person")'
             ),
             tags=["count", "negative-binomial", "nbreg", "overdispersion"],
-            reference="Cameron & Trivedi (2013) Regression Analysis of Count Data",
+            reference=(
+                "Cameron & Trivedi (2013) Regression Analysis of Count Data "
+                "[@cameron2013regression]"
+            ),
             alternatives=["poisson", "ppmlhdfe", "xtnbreg", "menbreg"],
         )
     )
@@ -2686,7 +2875,10 @@ def _build_registry() -> None:
                 ParamSpec("alpha", "float", False, 0.05, "Significance level"),
             ],
             returns="EconometricResults or MEGLMResult",
-            example='sp.xtnbreg("visits ~ age + income", data=df, entity="person", model="fe")',
+            example=(
+                'sp.xtnbreg("visits ~ age + income", data=df, entity="person", '
+                'model="fe")'
+            ),
             tags=["panel", "count", "negative-binomial", "xtnbreg"],
             alternatives=["nbreg", "menbreg", "poisson", "ppmlhdfe"],
         )
@@ -2699,7 +2891,9 @@ def _build_registry() -> None:
             category="causal",
             description=(
                 "Difference-in-Differences. Supports 2x2, DDD, staggered "
-                "(Callaway-Sant'Anna, Sun-Abraham), and Synthetic DID."
+                "(Callaway-Sant'Anna, Sun-Abraham), and Synthetic DID. "
+                "method='did2s' is the 2x2 estimator, not Gardner's two-stage "
+                "estimator (sp.gardner_did)."
             ),
             params=[
                 ParamSpec("data", "DataFrame", True),
@@ -2859,8 +3053,9 @@ def _build_registry() -> None:
             example='sp.did(df, y="wage", treat="treated", time="post")',
             tags=["did", "causal", "treatment", "panel", "staggered", "ddd", "sdid"],
             reference=(
-                "Roth et al. (2023); Callaway & Sant'Anna (2021); Goodman-Bacon "
-                "(2021)"
+                "Roth et al. (2023) [@roth2023whats]; Callaway & Sant'Anna (2021) "
+                "[@callaway2021difference]; Goodman-Bacon (2021) "
+                "[@goodmanbacon2021difference]"
             ),
             pre_conditions=[
                 "data is panel or repeated cross-section with a time column",
@@ -3016,7 +3211,10 @@ def _build_registry() -> None:
                 ),
             ],
             returns="CausalResult",
-            example='sp.ddd(df, y="employment", treat="nj", time="post", subgroup="low_wage")',
+            example=(
+                'sp.ddd(df, y="employment", treat="nj", time="post", '
+                'subgroup="low_wage")'
+            ),
             tags=["ddd", "triple", "did", "causal", "subgroup"],
             reference="Gruber (1994); Olden & Møen (2022) [@olden2022triple]",
             pre_conditions=[
@@ -3159,8 +3357,10 @@ def _build_registry() -> None:
                     "str",
                     False,
                     "dr",
-                    "2x2 estimator",
-                    ["dr", "ipw", "reg"],
+                    "2x2 estimator (R did names): 'dr', 'drimp' (improved DR), "
+                    "'ipw' = 'stdipw' (stabilized IPW), 'ipw_abadie' (Stata "
+                    "csdid's method(ipw)), 'reg'",
+                    ["dr", "drimp", "ipw", "stdipw", "ipw_abadie", "reg"],
                 ),
                 ParamSpec(
                     "control_group",
@@ -3315,11 +3515,44 @@ def _build_registry() -> None:
                     ["r", "stata"],
                 ),
                 _MISSING_PARAM,
+                ParamSpec(
+                    "weights_period",
+                    "str",
+                    False,
+                    "constant",
+                    "Which row's weight an ATT(g, t) uses when weights= changes over "
+                    "time: "
+                    "'constant' requires one weight per unit; 'earlier' takes the "
+                    "earlier of "
+                    "the cell's two periods (Stata csdid [iw=]); 'base' takes the "
+                    "cell's base "
+                    "period (same as 'earlier' unless base_period='universal'). The "
+                    "last two "
+                    "drop rows without a weight and accept unbalanced panels.",
+                    ["constant", "base", "earlier"],
+                ),
+                ParamSpec(
+                    "method",
+                    "str",
+                    False,
+                    None,
+                    "The estimator in Stata csdid's method() names, an "
+                    "alternative to estimator=: 'dripw' (csdid default) = "
+                    "estimator='dr'; 'drimp', 'reg', 'stdipw' keep their names; "
+                    "'ipw' is csdid's Abadie IPW = estimator='ipw_abadie'. Pass "
+                    "one of method= / estimator=.",
+                    ["dripw", "drimp", "reg", "stdipw", "ipw"],
+                ),
             ],
             returns="CausalResult",
-            example='sp.callaway_santanna(df, y="earnings", g="first_treat", t="year", i="worker")',
+            example=(
+                'sp.callaway_santanna(df, y="earnings", g="first_treat", t="year", '
+                'i="worker")'
+            ),
             tags=["did", "staggered", "causal", "cs", "group_time"],
-            reference="Callaway & Sant'Anna (2021) J. Econometrics",
+            reference=(
+                "Callaway & Sant'Anna (2021) J. Econometrics [@callaway2021difference]"
+            ),
             pre_conditions=[
                 "panel data with unit × time × outcome",
                 "g column: first-treated period; 0, NaN or inf for never-treated",
@@ -3500,6 +3733,53 @@ def _build_registry() -> None:
                     ["adjust", "check", "off"],
                 ),
                 ParamSpec(
+                    "nnmatch",
+                    "int",
+                    False,
+                    3,
+                    "Minimum number of neighbours of the nearest-neighbour "
+                    "variance estimator (vce='nn')",
+                ),
+                ParamSpec(
+                    "scaleregul",
+                    "float",
+                    False,
+                    1.0,
+                    "Scale of the regularisation term of the bandwidth "
+                    "selectors; 0 switches it off",
+                ),
+                ParamSpec(
+                    "bwcheck",
+                    "int",
+                    False,
+                    None,
+                    "Minimum number of unique score values each side's "
+                    "bandwidth must contain",
+                ),
+                ParamSpec(
+                    "bwrestrict",
+                    "bool",
+                    False,
+                    True,
+                    "Keep the bandwidths within the support of the score",
+                ),
+                ParamSpec(
+                    "stdvars",
+                    "bool",
+                    False,
+                    False,
+                    "Standardise y and x before selecting the bandwidth",
+                ),
+                ParamSpec(
+                    "rdrobust_version",
+                    "str",
+                    False,
+                    "4.0.0",
+                    "Numerical conventions of which reference release to "
+                    "reproduce: '4.0.0' (R 4.0.0 / Stata 10.0.0, the parity "
+                    "anchor) or '4.1.1' (R 4.1.1 / Stata 11.1.1 / Python 2.1.1)",
+                ),
+                ParamSpec(
                     "scalepar",
                     "float",
                     False,
@@ -3521,7 +3801,7 @@ def _build_registry() -> None:
                 "donut",
                 "fuzzy",
             ],
-            reference="Calonico, Cattaneo, Titiunik (2014)",
+            reference="Calonico, Cattaneo, Titiunik (2014) [@calonico2014robust]",
             pre_conditions=[
                 "running variable x is continuous with support on both sides of c",
                 "treatment assignment is determined by the cutoff c (sharp) or "
@@ -3629,7 +3909,8 @@ def _build_registry() -> None:
             ),
             tags=["agent", "routing", "decision", "guide"],
             reference=(
-                "Baker, Callaway, Cunningham, Goodman-Bacon & Sant'Anna (2026) JEL"
+                "Baker, Callaway, Cunningham, Goodman-Bacon & Sant'Anna (2026) JEL "
+                "[@baker2026difference]"
             ),
             pre_conditions=[
                 "Answers use the keys and values listed by sp.decision_guide(family)",
@@ -3745,7 +4026,7 @@ def _build_registry() -> None:
             returns="CausalResult (or the method's own result class)",
             example='sp.rd(df, y="outcome", x="score", c=0)',
             tags=["rd", "regression discontinuity", "causal", "dispatcher"],
-            reference="Calonico, Cattaneo & Titiunik (2014)",
+            reference="Calonico, Cattaneo & Titiunik (2014) [@calonico2014robust]",
             inherits_from="rdrobust",
             alternatives=["sp.rdrobust", "sp.rd_honest", "sp.rdrandinf"],
         )
@@ -3780,7 +4061,10 @@ def _build_registry() -> None:
                     "str",
                     False,
                     "classic",
-                    "SCM variant: classic/demeaned/detrended/unconstrained/elastic_net/augmented/sdid/gsynth/staggered",
+                    (
+                        "SCM variant: classic/demeaned/detrended/unconstrained/"
+                        "elastic_net/augmented/sdid/gsynth/staggered"
+                    ),
                 ),
                 ParamSpec(
                     "backend",
@@ -3805,9 +4089,28 @@ def _build_registry() -> None:
                     "Binary treatment column (staggered only)",
                 ),
                 _MISSING_PARAM,
+                ParamSpec(
+                    "bias_correct",
+                    "str",
+                    False,
+                    None,
+                    "Bias correction for inexact matching on the predictors (Abadie "
+                    "and L'Hour 2021), methods 'classic' and 'penalized'. 'ols': "
+                    "regression of each period's outcome on the predictors over the "
+                    "donors (Stata allsynth bcorrect()); 'ridge': ridge regression "
+                    "with the penalty chosen by leave-one-donor-out error "
+                    "(bias_penalty= sets it). Estimate, gaps, placebos, p-value and "
+                    "interval are then the corrected ones; the others are in "
+                    "model_info['uncorrected']. bias_placebo='donors' reproduces "
+                    "Stata's placebo gaps.",
+                    ["ols", "ridge"],
+                ),
             ],
             returns="CausalResult",
-            example='sp.synth(data=df, outcome="gdp", unit="state", time="year", treated_unit="CA", treatment_time=1989, method="demeaned")',
+            example=(
+                'sp.synth(data=df, outcome="gdp", unit="state", time="year", '
+                'treated_unit="CA", treatment_time=1989, method="demeaned")'
+            ),
             tags=[
                 "synth",
                 "synthetic",
@@ -3819,9 +4122,11 @@ def _build_registry() -> None:
                 "conformal",
             ],
             reference=(
-                "Abadie et al. (2010); Ferman & Pinto (2021); Doudchenko & Imbens "
-                "(2016); Xu (2017); Ben-Michael et al. (2022); Chernozhukov et al. "
-                "(2021)"
+                "Abadie et al. (2010) [@abadie2010synthetic]; Ferman & Pinto (2021) "
+                "[@ferman2021synthetic]; Doudchenko & Imbens (2016) "
+                "[@doudchenko2016balancing]; Xu (2017) [@xu2017generalized]; "
+                "Ben-Michael et al. (2022) [@benmichael2022synthetic]; Chernozhukov et "
+                "al. (2021) [@chernozhukov2021exact]"
             ),
             pre_conditions=[
                 "panel data in long form (unit × time × outcome)",
@@ -4054,7 +4359,10 @@ def _build_registry() -> None:
                 _MISSING_PARAM,
             ],
             returns="CausalResult",
-            example='sp.dml(df, y="wage", treat="training", covariates=["age","edu"], model="plr")',
+            example=(
+                'sp.dml(df, y="wage", treat="training", covariates=["age","edu"], '
+                'model="plr")'
+            ),
             tags=[
                 "dml",
                 "ml",
@@ -4065,7 +4373,10 @@ def _build_registry() -> None:
                 "irm",
                 "pliv",
             ],
-            reference="Chernozhukov et al. (2018) Econometrics Journal",
+            reference=(
+                "Chernozhukov et al. (2018) Econometrics Journal "
+                "[@chernozhukov2018double]"
+            ),
             pre_conditions=[
                 "data is tabular (DataFrame); covariates include all confounders "
                 "conditional on which unconfoundedness holds",
@@ -4079,7 +4390,11 @@ def _build_registry() -> None:
             assumptions=[
                 "Unconfoundedness: Y(d) ⊥ D | X (conditional ignorability)",
                 "Overlap: 0 < P(D=1 | X) < 1 for the estimand support (strong for IRM)",
-                "Nuisance-function estimators converge at op(n^{-1/4}) — fast enough that the orthogonal moment gives a √n-consistent, asymptotically normal estimate of the target parameter",
+                (
+                    "Nuisance-function estimators converge at op(n^{-1/4}) — fast "
+                    "enough that the orthogonal moment gives a √n-consistent, "
+                    "asymptotically normal estimate of the target parameter"
+                ),
                 "For IV variants (PLIV/IIVM): relevance + exclusion + monotonicity",
             ],
             failure_modes=[
@@ -4248,7 +4563,10 @@ def _build_registry() -> None:
                 ),
             ],
             returns="CausalResult",
-            example='sp.tarnet(df, y="outcome", treat="treated", covariates=["x1","x2"], validation_fraction=0.2)',
+            example=(
+                'sp.tarnet(df, y="outcome", treat="treated", covariates=["x1","x2"], '
+                "validation_fraction=0.2)"
+            ),
             tags=[
                 "neural_causal",
                 "tarnet",
@@ -4256,7 +4574,7 @@ def _build_registry() -> None:
                 "representation_learning",
                 "pytorch",
             ],
-            reference="Shalit, Johansson & Sontag (2017) ICML",
+            reference="Shalit, Johansson & Sontag (2017) ICML [@shalit2017estimating]",
             pre_conditions=_neural_common_pre,
             assumptions=_neural_common_assumptions,
             failure_modes=_neural_common_failures,
@@ -4292,7 +4610,10 @@ def _build_registry() -> None:
                 ),
             ],
             returns="CausalResult",
-            example='sp.cfrnet(df, y="outcome", treat="treated", covariates=["x1","x2"], ipm_weight=1.0)',
+            example=(
+                'sp.cfrnet(df, y="outcome", treat="treated", covariates=["x1","x2"], '
+                "ipm_weight=1.0)"
+            ),
             tags=[
                 "neural_causal",
                 "cfrnet",
@@ -4301,7 +4622,7 @@ def _build_registry() -> None:
                 "representation_balance",
                 "pytorch",
             ],
-            reference="Shalit, Johansson & Sontag (2017) ICML",
+            reference="Shalit, Johansson & Sontag (2017) ICML [@shalit2017estimating]",
             pre_conditions=_neural_common_pre,
             assumptions=_neural_common_assumptions
             + [
@@ -4342,7 +4663,10 @@ def _build_registry() -> None:
                 ),
             ],
             returns="CausalResult",
-            example='sp.dragonnet(df, y="outcome", treat="treated", covariates=["x1","x2"], validation_fraction=0.2)',
+            example=(
+                'sp.dragonnet(df, y="outcome", treat="treated", '
+                'covariates=["x1","x2"], validation_fraction=0.2)'
+            ),
             tags=[
                 "neural_causal",
                 "dragonnet",
@@ -4351,7 +4675,7 @@ def _build_registry() -> None:
                 "targeted_regularisation",
                 "pytorch",
             ],
-            reference="Shi, Blei & Veitch (2019) NeurIPS",
+            reference="Shi, Blei & Veitch (2019) NeurIPS [@shi2019adapting]",
             pre_conditions=_neural_common_pre,
             assumptions=_neural_common_assumptions
             + [
@@ -5166,7 +5490,10 @@ def _build_registry() -> None:
                 "average_treatment_effect(), best_linear_projection(A), "
                 "variable_importance(), detail (nuisance sources, compliance range)."
             ),
-            example='sp.iv_forest(df, y="y", treat="d", instrument="z", covariates=["x1", "x2"])',
+            example=(
+                'sp.iv_forest(df, y="y", treat="d", instrument="z", covariates=["x1", '
+                '"x2"])'
+            ),
             tags=["forest", "iv", "late", "heterogeneous", "causal", "grf"],
             reference=(
                 "[@athey2019generalized], [@aronow2013beyond], "
@@ -5395,7 +5722,9 @@ def _build_registry() -> None:
                 "(dicts by arm), cate (OOB, per arm), propensities, predict(newdata), "
                 "average_treatment_effect(), best_linear_projection(A), get_scores()."
             ),
-            example='sp.multi_arm_forest(df, y="y", treat="arm", covariates=["x1", "x2"])',
+            example=(
+                'sp.multi_arm_forest(df, y="y", treat="arm", covariates=["x1", "x2"])'
+            ),
             tags=["forest", "multi-arm", "heterogeneous", "causal", "grf"],
             reference="[@athey2019generalized], [@nie2021quasi]",
             pre_conditions=[
@@ -5829,7 +6158,10 @@ def _build_registry() -> None:
                 "target), cate (OOB), cate_variance, horizon, target, predict(newdata),"
                 " best_linear_projection(A)."
             ),
-            example='sp.causal_survival_forest(df, time="t", event="d", treat="w", covariates=["x1"], horizon=5)',
+            example=(
+                'sp.causal_survival_forest(df, time="t", event="d", treat="w", '
+                'covariates=["x1"], horizon=5)'
+            ),
             tags=["forest", "survival", "rmst", "heterogeneous", "causal", "grf"],
             reference="[@cui2023estimating], [@athey2019generalized]",
             pre_conditions=[
@@ -6581,7 +6913,10 @@ def _build_registry() -> None:
                 ),
             ],
             returns="Meta-learner result with CATE predictions",
-            example='sp.metalearner(df, y="outcome", treat="treat", covariates=["x1","x2"], learner="x")',
+            example=(
+                'sp.metalearner(df, y="outcome", treat="treat", '
+                'covariates=["x1","x2"], learner="x")'
+            ),
             tags=[
                 "metalearner",
                 "cate",
@@ -6591,8 +6926,8 @@ def _build_registry() -> None:
                 "x-learner",
             ],
             reference=(
-                "Künzel, Sekhon, Bickel & Yu (2019) PNAS; Nie & Wager (2021) "
-                "Biometrika"
+                "Künzel, Sekhon, Bickel & Yu (2019) PNAS [@kunzel2019metalearners]; "
+                "Nie & Wager (2021) Biometrika [@nie2021quasi]"
             ),
             pre_conditions=[
                 "binary treatment (0/1)",
@@ -6745,9 +7080,10 @@ def _build_registry() -> None:
                         "splits the weight (Stata teffects, Matching::Match), "
                         "so the estimate does not depend on row order; "
                         "'first' keeps the lowest-index one (psmatch2 without "
-                        "ties) and warns."
+                        "ties) and warns. 'matchit' takes the control R MatchIt "
+                        "takes on a propensity score, also without replacement."
                     ),
-                    ["all", "first"],
+                    ["all", "first", "matchit"],
                 ),
                 ParamSpec(
                     "tie_tolerance",
@@ -6992,8 +7328,8 @@ def _build_registry() -> None:
             example='sp.match(df, y="y", treat="treat", covariates=["x1","x2"])',
             tags=["matching", "propensity", "psm", "treatment"],
             reference=(
-                "Rosenbaum & Rubin (1983); Ho et al. (2007) Political Analysis; "
-                "Stuart (2010) Statistical Science"
+                "Rosenbaum & Rubin (1983) [@rosenbaum1983central]; Ho et al. (2007) "
+                "Political Analysis; Stuart (2010) Statistical Science"
             ),
             pre_conditions=[
                 "binary treatment 0/1",
@@ -7360,7 +7696,7 @@ def _build_registry() -> None:
             tags=["matching", "propensity", "psm", "psmatch2", "stata", "did"],
             reference=(
                 "Leuven & Sianesi (2003) PSMATCH2 (SSC S432001); Rosenbaum & Rubin "
-                "(1983)"
+                "(1983) [@rosenbaum1983central]"
             ),
             pre_conditions=[
                 "binary treatment 0/1",
@@ -7414,7 +7750,11 @@ def _build_registry() -> None:
                 ParamSpec("data", "DataFrame", True),
                 ParamSpec("y", "str", True),
                 ParamSpec(
-                    "treat", "str", True, description="Binary treatment column (0/1)"
+                    "treat",
+                    "str",
+                    True,
+                    description="Binary treatment column (0/1); with "
+                    "estimand='TSM' a discrete one with any number of levels",
                 ),
                 ParamSpec("covariates", "list", True),
                 ParamSpec(
@@ -7425,11 +7765,13 @@ def _build_registry() -> None:
                     "ATE; ATT / ATC (effect among the treated / the "
                     "controls); EY1 / EY0 (treatment-specific means); RR "
                     "(marginal risk ratio, non-negative outcome); OR (marginal "
-                    "odds ratio, outcome in [0, 1]). Case-insensitive; any "
-                    "other value raises. For EY1 / EY0 / RR / OR result.detail "
+                    "odds ratio, outcome in [0, 1]); TSM (the mean of every "
+                    "level of a multi-valued treatment, with contrasts). "
+                    "Case-insensitive; any other value raises. For EY1 / EY0 / RR / OR "
+                    "result.detail "
                     "lists every parameter and the ratio intervals are built "
                     "on the log scale.",
-                    ["ATE", "ATT", "ATC", "EY1", "EY0", "RR", "OR"],
+                    ["ATE", "ATT", "ATC", "EY1", "EY0", "RR", "OR", "TSM"],
                 ),
                 ParamSpec(
                     "fluctuation",
@@ -7521,6 +7863,14 @@ def _build_registry() -> None:
                     200,
                     "Bootstrap resamples for se_method='bootstrap' (>= 20)",
                 ),
+                ParamSpec(
+                    "reference",
+                    "str | int",
+                    False,
+                    None,
+                    "With estimand='TSM': the treatment level that differences, ratios "
+                    "and odds ratios are taken against (default the lowest level)",
+                ),
             ],
             returns="TMLE result",
             example=(
@@ -7578,7 +7928,7 @@ def _build_registry() -> None:
                 "Unified panel regression: FE, RE, between, FD, pooled OLS, "
                 "two-way FE, Mundlak/Chamberlain CRE, Arellano-Bond, "
                 "Blundell-Bond system GMM. Results include built-in "
-                "diagnostics: .hausman_test(), .bp_lm_test(), "
+                "diagnostics: .hausman_test(), .bp_lm_test() (Stata xttest0), "
                 ".f_test_effects(), .pesaran_cd_test(), .compare(method)."
             ),
             params=[
@@ -7604,7 +7954,13 @@ def _build_registry() -> None:
                     description="Regression formula: 'y ~ x1 + x2'",
                 ),
                 ParamSpec("entity", "str", True, description="Unit identifier column"),
-                ParamSpec("time", "str", True, description="Time column"),
+                ParamSpec(
+                    "time",
+                    "str",
+                    False,
+                    description="Time column; required by every method "
+                    "that uses the time dimension (fd, twoway, dynamic)",
+                ),
                 ParamSpec(
                     "method",
                     "str",
@@ -7646,7 +8002,8 @@ def _build_registry() -> None:
                     "Small-sample convention: None is 'stata' wherever it "
                     "is defined and differs from linearmodels (since 1.42), "
                     "linearmodels' scaling elsewhere; 'linearmodels' keeps the "
-                    "pre-1.42 numbers; 'stata' = xtreg/areg/regress (G/(G-1)*(N-1)/(N-K), "
+                    "pre-1.42 numbers; 'stata' = xtreg/areg/regress "
+                    "(G/(G-1)*(N-1)/(N-K), "
                     "t(G-1), z for RE, xtreg vce(robust) = cluster on unit); "
                     "'fixest' = R fixest default ssc() (fe/twoway/pooled/fd)",
                     ["stata", "fixest", "linearmodels"],
@@ -7658,10 +8015,49 @@ def _build_registry() -> None:
                     "gmm_lags", "str", False, "(2, 5)", "GMM instrument lag range"
                 ),
                 ParamSpec("twostep", "bool", False, False, "Two-step GMM"),
+                ParamSpec(
+                    "constant",
+                    "bool",
+                    False,
+                    False,
+                    "method='fd' only: intercept in the differenced equation "
+                    "(Stata regress D.y D.x; default is the nocons fit)",
+                ),
+                ParamSpec(
+                    "dk_lags",
+                    "int",
+                    False,
+                    None,
+                    "Bartlett truncation lag of robust='driscoll-kraay' "
+                    "(Stata xtscc, lag(#)); default floor(4 (T/100)^(2/9)). "
+                    "With ssc='stata' the scaling is xtscc's (pooled, fe)",
+                ),
                 _MISSING_PARAM,
+                ParamSpec(
+                    "iterate",
+                    "bool",
+                    False,
+                    False,
+                    "Iterate the random-effects variance components to convergence "
+                    "(method='re' with random_method='swar', 'walhus', 'amemiya' or "
+                    "'nerlove', one-way or two-way)",
+                ),
+                ParamSpec(
+                    "random_method",
+                    "str",
+                    False,
+                    "swar",
+                    "Variance components of the random-effects estimator: Swamy-Arora, "
+                    "Wallace-Hussain, Amemiya, Nerlove, Swamy-Arora as Stata's xtreg, "
+                    "sa, or maximum likelihood (imle)",
+                    ["swar", "amemiya", "walhus", "nerlove", "sa", "imle"],
+                ),
             ],
             returns="PanelResults",
-            example='sp.panel(df, "wage ~ edu + exp", entity="worker", time="year", method="fe")',
+            example=(
+                'sp.panel(df, "wage ~ edu + exp", entity="worker", time="year", '
+                'method="fe")'
+            ),
             tags=[
                 "panel",
                 "fe",
@@ -7675,7 +8071,10 @@ def _build_registry() -> None:
                 "system-gmm",
                 "dynamic",
             ],
-            reference="Wooldridge (2010); Mundlak (1978); Arellano & Bond (1991)",
+            reference=(
+                "Wooldridge (2010) [@wooldridge2010econometric]; Mundlak (1978) "
+                "[@mundlak1978pooling]; Arellano & Bond (1991) [@arellano1991some]"
+            ),
         )
     )
 
@@ -7703,7 +8102,9 @@ def _build_registry() -> None:
                 ),
             ],
             returns="DataFrame",
-            example='sp.panel_compare(df, "wage ~ edu + exp", entity="id", time="year")',
+            example=(
+                'sp.panel_compare(df, "wage ~ edu + exp", entity="id", time="year")'
+            ),
             tags=["panel", "comparison", "diagnostics"],
         )
     )
@@ -7807,11 +8208,44 @@ def _build_registry() -> None:
                     "None means 'both' (xtabond2), 'diff' is Stata xtdpdsys.",
                     enum=["both", "diff", "level"],
                 ),
+                ParamSpec(
+                    "small",
+                    "bool",
+                    False,
+                    False,
+                    "Finite-sample inference as xtabond2's small: t quantiles and the "
+                    "(N-1)/(N-k) * G/(G-1) factor on robust, clustered and two-step "
+                    "covariances",
+                ),
+                ParamSpec(
+                    "artests",
+                    "int",
+                    False,
+                    2,
+                    "Highest order of the Arellano-Bond serial-correlation test "
+                    "(Stata's artests()); ar3_z, ar3_p ... are added to model_info",
+                ),
+                ParamSpec(
+                    "sigma2_divisor",
+                    "str",
+                    False,
+                    "n-k",
+                    "Divisor of the error variance in the Sargan statistic and the "
+                    "classical one-step covariance: 'n-k' is Stata's xtabond, 'n' is "
+                    "xtabond2",
+                    ["n-k", "n"],
+                ),
             ],
             returns="CausalResult",
-            example='sp.xtabond(df, y="output", x=["capital", "labor"], id="firm", time="year")',
+            example=(
+                'sp.xtabond(df, y="output", x=["capital", "labor"], id="firm", '
+                'time="year")'
+            ),
             tags=["gmm", "dynamic", "panel", "arellano-bond"],
-            reference="Arellano & Bond (1991); Blundell & Bond (1998)",
+            reference=(
+                "Arellano & Bond (1991) [@arellano1991some]; Blundell & Bond (1998) "
+                "[@blundell1998initial]"
+            ),
         )
     )
 
@@ -7862,7 +8296,10 @@ def _build_registry() -> None:
                 "twostep=True, collapse=True)"
             ),
             tags=["gmm", "dynamic", "panel", "blundell-bond", "system-gmm"],
-            reference="Blundell & Bond (1998); Roodman (2009)",
+            reference=(
+                "Blundell & Bond (1998) [@blundell1998initial]; Roodman (2009) "
+                "[@roodman2009xtabond]"
+            ),
         )
     )
 
@@ -7910,9 +8347,12 @@ def _build_registry() -> None:
                 ),
             ],
             returns="CausalImpactEstimator result",
-            example='sp.causal_impact(df, y="sales", time="date", intervention_time="2020-03-15")',
+            example=(
+                'sp.causal_impact(df, y="sales", time="date", '
+                'intervention_time="2020-03-15")'
+            ),
             tags=["timeseries", "bayesian", "impact", "intervention"],
-            reference="Brodersen et al. (2015)",
+            reference="Brodersen et al. (2015) [@brodersen2015inferring]",
         )
     )
 
@@ -7954,7 +8394,10 @@ def _build_registry() -> None:
                 ),
             ],
             returns="SurveyDesign",
-            example='design = sp.svydesign(df, weights="pw", strata="region", cluster="psu")',
+            example=(
+                'design = sp.svydesign(df, weights="pw", strata="region", '
+                'cluster="psu")'
+            ),
             tags=["survey", "weights", "design", "sampling"],
         )
     )
@@ -8297,7 +8740,8 @@ def _build_registry() -> None:
             ],
             returns="RegtableResult",
             example=(
-                'sp.regtable(m_ols, m_iv, template="qje", multi_se={"Bootstrap SE": [se1, se2]}, '
+                'sp.regtable(m_ols, m_iv, template="qje", multi_se={"Bootstrap SE": '
+                "[se1, se2]}, "
                 'repro={"data": df, "seed": 42}, filename="table1.tex")'
             ),
             tags=[
@@ -8399,7 +8843,10 @@ def _build_registry() -> None:
                 ),
             ],
             returns="PaperTables",
-            example='sp.paper_tables(main=[r1,r2,r3,r4], template="aer", docx_filename="t1.docx")',
+            example=(
+                'sp.paper_tables(main=[r1,r2,r3,r4], template="aer", '
+                'docx_filename="t1.docx")'
+            ),
             tags=["output", "table", "publication", "multi-panel", "paper"],
         )
     )
@@ -8528,7 +8975,9 @@ def _build_registry() -> None:
                 ParamSpec("alpha", "float", False, 0.05, "Forecast interval level"),
             ],
             returns="ARDLResult",
-            example='sp.ardl(df, "gdp_growth", "term_spread", lags="bic", x_lags="same")',
+            example=(
+                'sp.ardl(df, "gdp_growth", "term_spread", lags="bic", x_lags="same")'
+            ),
             tags=["timeseries", "forecasting", "autoregression", "adl", "granger"],
         )
     )
@@ -8594,6 +9043,14 @@ def _build_registry() -> None:
                     False,
                     None,
                     "Search limit; default floor(12 * (T/100)^0.25)",
+                ),
+                ParamSpec(
+                    "common_sample",
+                    "bool",
+                    False,
+                    False,
+                    "ADF / DF-GLS on the sample of the max_lags regression "
+                    "(Stata dfgls, maxlag()); fills result.lag_table",
                 ),
                 ParamSpec("time", "str", False, None, "Column to sort by first"),
                 ParamSpec(
@@ -8669,6 +9126,14 @@ def _build_registry() -> None:
                     False,
                     "Add the Box-Pierce statistic and its p-value (columns BP, "
                     "Prob>BP)",
+                ),
+                ParamSpec(
+                    "tidy",
+                    "bool",
+                    False,
+                    False,
+                    "True names the columns lag, ac, pac, statistic (Q) and p_value "
+                    "instead of Stata's AC, PAC, Q, Prob>Q",
                 ),
             ],
             returns="DataFrame",
@@ -8839,7 +9304,8 @@ def _build_registry() -> None:
                 "against linear and nonlinear dependence alike, so it is run "
                 "on the residuals of a fitted model to ask whether structure "
                 "is left; a rejection does not say which kind. Reproduces "
-                "statsmodels bds. The normal approximation is poor below "
+                "statsmodels bds, and R tseries::bds.test with "
+                "common_sample=True. The normal approximation is poor below "
                 "about 200 observations."
             ),
             params=[
@@ -8867,6 +9333,16 @@ def _build_registry() -> None:
                     False,
                     1.5,
                     "Multiple of the standard deviation used for epsilon",
+                ),
+                ParamSpec(
+                    "common_sample",
+                    "bool",
+                    False,
+                    False,
+                    "True: every dimension uses the first n - max_dim + 1 "
+                    "histories, with the variance terms from those "
+                    "observations (R tseries::bds.test). False: each "
+                    "dimension uses its own n - m + 1 (statsmodels)",
                 ),
             ],
             returns="DataFrame",
@@ -9054,7 +9530,9 @@ def _build_registry() -> None:
                 ParamSpec("alpha", "float", False, 0.05, "1 - confidence level"),
             ],
             returns="EconometricResults",
-            example='sp.cnsreg("lnq ~ lnk + lnl", data=df, constraints="lnk + lnl = 1")',
+            example=(
+                'sp.cnsreg("lnq ~ lnk + lnl", data=df, constraints="lnk + lnl = 1")'
+            ),
             tags=["regression", "constraints", "restricted", "minimum-distance"],
             reference="hansen2022econometrics",
             assumptions=[
@@ -9110,8 +9588,10 @@ def _build_registry() -> None:
                     "str",
                     False,
                     "ols",
-                    "Covariance estimator ('robust' is HC1)",
-                    ["ols", "robust", "hc2", "hc3"],
+                    "Covariance estimator ('robust' is HC1; 'opg' the outer "
+                    "product of the normal-likelihood scores, Stata mlexp "
+                    "vce(opg))",
+                    ["ols", "robust", "hc2", "hc3", "opg"],
                 ),
                 ParamSpec("cluster", "str", False, None, "Column to cluster on"),
                 ParamSpec("tol", "float", False, 1e-10, "Convergence tolerance"),
@@ -9198,8 +9678,9 @@ def _build_registry() -> None:
                     "str",
                     False,
                     "quantile",
-                    "Knot placement",
-                    ["quantile", "uniform"],
+                    "Knot placement: 'pctile' places them as Stata _pctile "
+                    "(npregress series knots)",
+                    ["quantile", "pctile", "uniform"],
                 ),
                 ParamSpec(
                     "grid", "int | array", False, None, "Where the function is shown"
@@ -9294,6 +9775,38 @@ def _build_registry() -> None:
                     "n_points", "int", False, None, "Quadrature points per dimension"
                 ),
                 ParamSpec("alpha", "float", False, 0.05, "1 - confidence level"),
+                ParamSpec(
+                    "start",
+                    "dict | list",
+                    False,
+                    None,
+                    "Starting values, by name or in the order of params (Stata "
+                    "from()); with maxiter=0 the likelihood is evaluated there",
+                ),
+                ParamSpec(
+                    "maxiter",
+                    "int",
+                    False,
+                    1000,
+                    "Maximum number of iterations; 0 evaluates the model at start= "
+                    "without estimating (Stata iterate(0))",
+                ),
+                ParamSpec(
+                    "vce",
+                    "str",
+                    False,
+                    None,
+                    "Standard errors: observed information (default), robust sandwich "
+                    "over the cases, or clustered",
+                    ["nonrobust", "robust", "cluster"],
+                ),
+                ParamSpec(
+                    "cluster",
+                    "str",
+                    False,
+                    None,
+                    "Cluster variable, constant within a case",
+                ),
             ],
             returns="EconometricResults",
             example=(
@@ -9448,7 +9961,9 @@ def _build_registry() -> None:
                 "Instrumental variables for panel data (Stata xtivreg): "
                 "random-effects G2SLS / EC2SLS, within (fixed-effects) 2SLS, "
                 "between 2SLS, first-differenced 2SLS; unbalanced panels; "
-                "small-sample t / F, first-stage results, regress."
+                "small-sample t / F, first-stage results, regress. Also the "
+                "Amemiya-MaCurdy and Breusch-Mizon-Schmidt instruments and the "
+                "variance components of R plm."
             ),
             params=[
                 ParamSpec("data", "DataFrame", True),
@@ -9541,6 +10056,38 @@ def _build_registry() -> None:
                     "Stata's regress: treat the endogenous regressors as "
                     "exogenous and ignore the instruments",
                 ),
+                ParamSpec(
+                    "inst_method",
+                    "str",
+                    False,
+                    None,
+                    "method='re' only: instruments of the quasi-demeaned equation (plm "
+                    "inst.method). 'bvk' (default): G2SLS; 'baltagi': EC2SLS, within "
+                    "parts and panel means; 'am': plus the value in every period "
+                    "(Amemiya-MaCurdy); 'bms': plus the within_instruments' deviations "
+                    "in every period. 'am' and 'bms' need time= and a balanced panel.",
+                    ["bvk", "baltagi", "am", "bms"],
+                ),
+                ParamSpec(
+                    "within_instruments",
+                    "str or list",
+                    False,
+                    None,
+                    "Names in x= or instruments= that are correlated with the panel "
+                    "effect but not with the idiosyncratic error: only their within "
+                    "part is used as an instrument. Needs inst_method other than "
+                    "'bvk'.",
+                ),
+                ParamSpec(
+                    "random_method",
+                    "str",
+                    False,
+                    "swar",
+                    "method='re' only: residuals behind the variance components (plm "
+                    "random.method): within and between 2SLS, pooled 2SLS, within "
+                    "2SLS, or the spread of the estimated panel effects.",
+                    ["swar", "walhus", "amemiya", "nerlove"],
+                ),
             ],
             returns="EconometricResults",
             example=(
@@ -9548,7 +10095,10 @@ def _build_registry() -> None:
                 'instruments=["meduc"], id="id")'
             ),
             tags=["panel", "iv", "random-effects", "2sls"],
-            reference="Balestra and Varadharajan-Krishnakumar (1987); Baltagi (1981)",
+            reference=(
+                "Balestra and Varadharajan-Krishnakumar (1987) [@balestra1987full]; "
+                "Baltagi (1981) [@baltagi1981simultaneous]"
+            ),
         )
     )
 
@@ -9632,7 +10182,7 @@ def _build_registry() -> None:
                 'correlation="ar1")'
             ),
             tags=["panel", "tscs", "pcse", "beck-katz", "prais-winsten"],
-            reference="Beck and Katz (1995)",
+            reference="Beck and Katz (1995) [@beck1995what]",
         )
     )
 
@@ -10424,6 +10974,15 @@ def _build_registry() -> None:
                     None,
                     "Exogenous variables in every equation at every lag order "
                     "(Stata varsoc ..., exog())",
+                ),
+                ParamSpec(
+                    "exog_lags",
+                    "int",
+                    False,
+                    None,
+                    "Choose the lags of exog as well: every VARX(p, s) with s up to "
+                    "this number on one sample, table indexed by (lag, exog_lag) (R "
+                    "MTS::VARXorder)",
                 ),
             ],
             returns="DataFrame",
@@ -12531,6 +13090,15 @@ def _build_registry() -> None:
                 ParamSpec("data", "DataFrame", True, None, "Data"),
                 ParamSpec("x", "str", True, None, "First variable"),
                 ParamSpec("y", "str", True, None, "Second variable"),
+                ParamSpec(
+                    "pvalue",
+                    "str",
+                    False,
+                    "t",
+                    "Reference of the p-value: 't' (Student t) or 'beta' (four-moment "
+                    "beta fit, the default of Stata 18)",
+                    ["t", "beta"],
+                ),
             ],
             assumptions=[
                 "Independent pairs of observations",
@@ -12566,10 +13134,22 @@ def _build_registry() -> None:
                 "se='robust'); auto_cov_y=True for sem()'s automatic "
                 "covariances among terminal outcomes, missing='fiml' for "
                 "full-information maximum likelihood with missing values "
-                "(lavaan missing='ml', Stata method(mlmv)). No multiple "
-                "groups, no categorical indicators. "
+                "(lavaan missing='ml', Stata method(mlmv)). group= fits "
+                "several groups with group_equal= or c(a, a)* equality "
+                "constraints (measurement invariance), weights= takes sampling "
+                "weights and cluster= clusters. No categorical indicators: "
+                "use gsem."
             ),
             params=[
+                ParamSpec(
+                    "rmsea_divisor",
+                    "str",
+                    False,
+                    "n",
+                    "Sample size in the RMSEA and its 90% CI: 'n' as lavaan, "
+                    "'n-1' as Stata estat gof (larger by sqrt(N/(N-1)))",
+                    ["n", "n-1"],
+                ),
                 ParamSpec(
                     "model",
                     "str",
@@ -12587,9 +13167,11 @@ def _build_registry() -> None:
                     "str",
                     False,
                     "standard",
-                    "Expected-information standard errors, or the "
-                    "Satorra-Bentler sandwich with a scaled test",
-                    ["standard", "robust"],
+                    "Expected-information standard errors; the "
+                    "Satorra-Bentler sandwich with a scaled test; the Huber "
+                    "sandwich with the Yuan-Bentler test (lavaan MLR, Stata "
+                    "vce(robust)); or observed information",
+                    ["standard", "robust", "sandwich", "oim"],
                 ),
                 ParamSpec("alpha", "float", False, 0.05, "1 - confidence level"),
                 ParamSpec(
@@ -12633,6 +13215,37 @@ def _build_registry() -> None:
                     "full-information maximum likelihood (valid when "
                     "missing at random)",
                     ["listwise", "fiml"],
+                ),
+                ParamSpec(
+                    "group",
+                    "str",
+                    False,
+                    None,
+                    "Column whose levels are fitted as separate groups with their own "
+                    "means",
+                ),
+                ParamSpec(
+                    "group_equal",
+                    "list",
+                    False,
+                    (),
+                    "Classes of parameters held equal across groups: loadings, "
+                    "intercepts, regressions, residuals, residual_covariances, means, "
+                    "lv_variances, lv_covariances",
+                ),
+                ParamSpec(
+                    "weights",
+                    "str",
+                    False,
+                    None,
+                    "Column of sampling weights; only their ratios matter",
+                ),
+                ParamSpec(
+                    "cluster",
+                    "str",
+                    False,
+                    None,
+                    "Cluster column: cluster sandwich standard errors and scaled test",
                 ),
             ],
             returns="PathAnalysisResult",
@@ -13098,6 +13711,14 @@ def _build_registry() -> None:
                 ParamSpec(
                     "by", "str", True, None, "Grouping column with exactly two values"
                 ),
+                ParamSpec(
+                    "exact",
+                    "bool",
+                    False,
+                    False,
+                    "Also compute the exact p-value of the combined statistic "
+                    "(Stata ksmirnov, exact) and report it as pvalue",
+                ),
             ],
             assumptions=[
                 "Two independent samples of independent observations",
@@ -13108,6 +13729,2657 @@ def _build_registry() -> None:
             example='sp.ksmirnov(df, "income", by="female")',
             tags=["inference", "nonparametric", "stata", "distribution"],
             alternatives=["ranksum", "median_test"],
+        )
+    )
+
+    # --- Second batch of textbook reports, round two (2026-12) ---
+    register(
+        FunctionSpec(
+            name="value_at_risk",
+            category="inference",
+            description=(
+                "Value at risk and expected shortfall of a return series in one "
+                "call: historical (R quantile type= rules), normal, Student t, "
+                "skewed t / GED families, generalized hyperbolic and generalized "
+                "lambda distributions, or a GPD tail fit. alpha < 0.5 is the "
+                "lower tail of returns, alpha > 0.5 the upper tail of losses."
+            ),
+            params=[],
+            assumptions=[
+                (
+                    "Returns are independent and identically distributed (no "
+                    "volatility clustering; use sp.garch for conditional VaR)"
+                ),
+                (
+                    "For method='gpd', the threshold is high enough for the "
+                    "generalized Pareto tail approximation"
+                ),
+            ],
+            returns="RiskMeasureResult",
+            tags=["risk", "finance", "var", "expected-shortfall"],
+            alternatives=["garch", "gpd_fit", "fit_distribution"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="sample_quantile",
+            category="utils",
+            description=(
+                "Sample quantiles under R's nine definitions (quantile(type=1..9));"
+                " type 2 is Stata _pctile and type 6 is Stata centile."
+            ),
+            params=[],
+            assumptions=[
+                "Missing or infinite values raise DataInsufficient (drop them first)",
+                "type follows Hyndman and Fan's numbering",
+            ],
+            returns="np.ndarray",
+            tags=["utils", "quantile", "descriptive", "stata", "r"],
+            alternatives=["value_at_risk", "ecdf"],
+            validation_status="validated",
+            validation_notes=[
+                "tests/test_book_dec05r2_risk.py: "
+                "all nine types equal R quantile(); Stata centile / pctile definitions",
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="fit_distribution",
+            category="inference",
+            description=(
+                "Maximum-likelihood fit of a univariate distribution with "
+                "standard errors, AIC / BIC, the Kolmogorov-Smirnov statistic "
+                "and a frozen scipy object (pdf, cdf, ppf, moments): normal, t "
+                "and skewed return distributions as in R fGarch (with VaR and "
+                "expected shortfall), and gamma, lognormal, exponential, "
+                "Weibull, Pareto, beta, chi-squared, logistic, Cauchy, Poisson, "
+                "negative binomial and geometric as in R MASS::fitdistr; also the "
+                "generalized hyperbolic family (ghyp, hyp, nig, vg; R ghyp) and "
+                "the generalized lambda distribution (gld, gld_rs; R gld, GLDEX)."
+            ),
+            params=[],
+            assumptions=[
+                "Observations are independent and identically distributed",
+                "The chosen parametric family is correct",
+            ],
+            returns="DistributionFitResult",
+            tags=["risk", "finance", "distribution", "mle"],
+            alternatives=["value_at_risk", "garch"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="hill",
+            category="inference",
+            description=(
+                "Hill estimator of the tail index from the k largest order "
+                "statistics; a sequence of k gives the Hill-plot table. "
+                "convention='evir' matches R evir::hill; p= gives Weissman's "
+                "extreme-quantile estimate."
+            ),
+            params=[],
+            assumptions=[
+                "The tail is of Pareto type (regularly varying)",
+                "k is small relative to the sample size",
+            ],
+            returns="HillResult",
+            tags=["risk", "extreme-value", "tail-index"],
+            alternatives=["gpd_fit", "gev_fit"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="gpd_fit",
+            category="inference",
+            description=(
+                "Peaks-over-threshold fit of the generalized Pareto distribution to"
+                " exceedances by maximum likelihood or probability-weighted "
+                "moments, with VaR, expected shortfall, return levels and "
+                "profile-likelihood intervals (R evir gpd, riskmeasures; ismev "
+                "gpd.fit)."
+            ),
+            params=[],
+            assumptions=[
+                "Exceedances over the threshold are independent",
+                "The threshold is high enough for the GPD approximation",
+            ],
+            returns="GPDFitResult",
+            tags=["risk", "extreme-value", "pot", "mle"],
+            alternatives=["hill", "gev_fit", "value_at_risk"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="gev_fit",
+            category="inference",
+            description=(
+                "Generalized extreme value fit to block maxima, or to the r "
+                "largest values of each block, with profile-likelihood return "
+                "levels and Tsay's extreme-value VaR (R evir gev, ismev "
+                "rlarg.fit, lmom pelgev)."
+            ),
+            params=[],
+            assumptions=[
+                "Block maxima are independent and identically distributed",
+                "Blocks are long enough for the GEV limit",
+            ],
+            returns="GEVFitResult",
+            tags=["risk", "extreme-value", "block-maxima", "mle"],
+            alternatives=["gpd_fit", "extremal_index"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="extremal_index",
+            category="inference",
+            description=(
+                "Extremal index of a stationary series by the intervals (Ferro-"
+                "Segers), runs or blocks estimator."
+            ),
+            params=[],
+            assumptions=[
+                "The series is stationary",
+                "The threshold is high enough that exceedances are rare",
+            ],
+            returns="ExtremalIndexResult",
+            tags=["risk", "extreme-value", "clustering"],
+            alternatives=["gev_fit", "gpd_fit"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="acd",
+            category="timeseries",
+            description=(
+                "Autoregressive conditional duration ACD(r,s) model for the times "
+                "between events, fitted by maximum likelihood with exponential, "
+                "Weibull or generalized-gamma innovations."
+            ),
+            params=[],
+            assumptions=[
+                "Durations are positive",
+                "Innovations are i.i.d. with mean one",
+                "sum(alpha) + sum(beta) < 1 (stationarity)",
+            ],
+            returns="ACDResult",
+            tags=["timeseries", "finance", "duration", "mle"],
+            alternatives=["garch"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="keenan_test",
+            category="timeseries",
+            description=(
+                "Keenan's one-degree-of-freedom F test of linearity, adding the "
+                "squared fitted values of an AR(m) fit. constant=False reproduces R"
+                " TSA::Keenan.test."
+            ),
+            params=[],
+            assumptions=[
+                "The series is stationary",
+                "Under the null it is a linear AR(m) process",
+            ],
+            returns="NonlinearityTestResult",
+            tags=["timeseries", "nonlinearity", "specification-test"],
+            alternatives=["tsay_test", "threshold"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="tsay_test",
+            category="timeseries",
+            description=(
+                "Tsay's F test of linearity against quadratic products of the lags "
+                "of an AR(m) fit (R TSA::Tsay.test)."
+            ),
+            params=[
+                ParamSpec(
+                    "min_abs_t",
+                    "float",
+                    False,
+                    0.0,
+                    "Build the products only from lags whose t-ratio in the linear "
+                    "autoregression is at least this large in absolute value (thres= "
+                    "of R NTS::F.test); 0 uses every lag",
+                ),
+            ],
+            assumptions=[
+                "The series is stationary",
+                "Under the null it is a linear AR(m) process",
+            ],
+            returns="NonlinearityTestResult",
+            tags=["timeseries", "nonlinearity", "specification-test"],
+            alternatives=["keenan_test", "threshold"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="phillips_ouliaris",
+            category="timeseries",
+            description=(
+                "Phillips-Ouliaris residual-based tests of the null of no "
+                "cointegration (Pu, Pz, Zalpha, Zt) with Bartlett long-run "
+                "variance; Pu matches urca::ca.po and Zalpha tseries::po.test."
+            ),
+            params=[],
+            assumptions=[
+                "The series are I(1)",
+                "Null of no cointegration",
+                "Bartlett kernel long-run variance",
+            ],
+            returns="PhillipsOuliarisResult",
+            tags=["timeseries", "cointegration", "unit-root"],
+            alternatives=["johansen", "engle_granger"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="gformula_survival",
+            category="causal",
+            description=(
+                "Standardized survival curves under treatment and control by the "
+                "parametric g-formula: person-time expansion, pooled logistic "
+                "hazard, standardization over baseline covariates, delta-method "
+                "standard errors."
+            ),
+            params=[],
+            assumptions=[
+                "No unmeasured confounding of the baseline treatment",
+                "The pooled logistic hazard model is correctly specified",
+                "Censoring is non-informative",
+            ],
+            returns="GFormulaSurvivalResult",
+            tags=["causal", "survival", "g-formula", "standardization"],
+            alternatives=["gformula", "survreg", "cox"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="snaft",
+            category="causal",
+            description=(
+                "G-estimation of a structural nested accelerated failure time model"
+                " with artificial censoring; the step-function estimating equation "
+                "is solved exactly and the confidence set comes from test "
+                "inversion."
+            ),
+            params=[],
+            assumptions=[
+                "No unmeasured confounding",
+                "The propensity model is correctly specified",
+                (
+                    "Only administrative censoring at the horizon (other censoring "
+                    "is refused)"
+                ),
+            ],
+            returns="SNAFTResult",
+            tags=["causal", "survival", "g-estimation", "snm"],
+            alternatives=["g_estimation", "gformula_survival"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="midas",
+            category="timeseries",
+            description=(
+                "Mixed-data-sampling regression: lags of a high-frequency regressor"
+                " enter through a parametric weight (normalized exponential Almon "
+                "or beta) estimated by nonlinear least squares, or unrestricted "
+                "(U-MIDAS). Matches R midasr."
+            ),
+            params=[],
+            assumptions=[
+                "Errors are i.i.d.",
+                "The lag length is correct",
+                "The weight function is correctly specified",
+            ],
+            returns="MIDASResult",
+            tags=["timeseries", "forecasting", "mixed-frequency", "nls"],
+            alternatives=["midas_lags", "regress"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="midas_lags",
+            category="timeseries",
+            description=(
+                "Build the matrix of high-frequency lags aligned to low-frequency "
+                "periods for a MIDAS regression."
+            ),
+            params=[],
+            assumptions=[
+                (
+                    "The high-frequency series has exactly m observations per low-"
+                    "frequency period"
+                ),
+            ],
+            returns="pd.DataFrame",
+            tags=["timeseries", "mixed-frequency", "utils"],
+            alternatives=["midas"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="tvar",
+            category="timeseries",
+            description=(
+                "Two-regime threshold VAR with the threshold chosen by grid search "
+                "on the total SSR; linearity_test() gives the bootstrap sup-LR test"
+                " against a linear VAR. Matches R tsDyn::TVAR."
+            ),
+            params=[
+                ParamSpec(
+                    "grid",
+                    "int | list[float]",
+                    False,
+                    None,
+                    "Thresholds tried: default every observed value inside trim; an "
+                    "integer takes that many equally spaced values between the trim "
+                    "quantiles; a list gives the values",
+                ),
+            ],
+            assumptions=[
+                "A single threshold (two regimes)",
+                "The threshold variable is stationary",
+                "Trimming excludes regimes that are too small",
+            ],
+            returns="TVARResult",
+            tags=["timeseries", "var", "nonlinear", "threshold"],
+            alternatives=["var", "threshold"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="panel_var",
+            category="panel",
+            description=(
+                "Panel VAR estimated by GMM after forward orthogonal deviations or "
+                "first differences; one-step or two-step with Windmeijer standard "
+                "errors and Hansen's J. Matches R panelvar::pvargmm. method='fe': "
+                "within least squares for long panels, balanced or not."
+            ),
+            params=[
+                ParamSpec(
+                    "method",
+                    "str",
+                    False,
+                    "gmm",
+                    "'gmm' (R pvargmm) or 'fe': least squares on the "
+                    "within-transformed data, equation by equation (Stata xtreg, fe; R "
+                    "pvarfeols); biased of order 1/T, so for long panels",
+                    ["gmm", "fe", "ols"],
+                ),
+                ParamSpec(
+                    "vce",
+                    "str",
+                    False,
+                    None,
+                    "method='fe' only: 'nonrobust' (default) or 'robust' (clustered on "
+                    "the unit)",
+                    ["nonrobust", "robust"],
+                ),
+            ],
+            assumptions=[
+                "Balanced panel (method='gmm')",
+                "No serial correlation in the idiosyncratic errors",
+                "Slopes are homogeneous across units",
+            ],
+            returns="PanelVARResult",
+            tags=["panel", "var", "gmm", "dynamic-panel"],
+            alternatives=["var", "xtabond"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="gw_test",
+            category="timeseries",
+            description=(
+                "Giacomini-White test of equal conditional predictive ability of "
+                "two forecasts (n R^2 form with lag or constant instruments)."
+            ),
+            params=[],
+            assumptions=[
+                "One-step-ahead forecasts",
+                "The loss differential is stationary",
+            ],
+            returns="Dict[str, Any]",
+            tags=["timeseries", "forecasting", "forecast-evaluation"],
+            alternatives=["dm_test", "fluctuation_test"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="fluctuation_test",
+            category="timeseries",
+            description=(
+                "Giacomini-Rossi fluctuation test: a Diebold-Mariano statistic on "
+                "rolling windows with simulated critical values, to detect changes "
+                "in relative forecast performance."
+            ),
+            params=[],
+            assumptions=[
+                "The loss differential is stationary under the null",
+                "A consistent HAC variance",
+            ],
+            returns="Dict[str, Any]",
+            tags=["timeseries", "forecasting", "forecast-evaluation", "instability"],
+            alternatives=["dm_test", "gw_test"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="spatial_gini",
+            category="spatial",
+            description=(
+                "Rey-Smith spatial decomposition of the Gini coefficient into "
+                "neighbor and non-neighbor pairs, with a permutation test of the "
+                "non-neighbor share. Matches PySAL Gini_Spatial."
+            ),
+            params=[],
+            assumptions=[
+                "Binary neighbor structure",
+                "Non-negative attribute",
+                "Exchangeability under the null",
+            ],
+            returns="SpatialGiniResult",
+            tags=["spatial", "inequality", "gini", "permutation"],
+            alternatives=["moran"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="centrography",
+            category="spatial",
+            description=(
+                "Centrography of a point pattern: mean center, Manhattan and "
+                "Euclidean medians, standard distance and the standard deviational "
+                "ellipse (pointpats)."
+            ),
+            params=[],
+            assumptions=[
+                "Planar projected coordinates",
+            ],
+            returns="CentrographyResult",
+            tags=["spatial", "point-pattern", "descriptive"],
+            alternatives=["ripley", "quadrat_test"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="quadrat_test",
+            category="spatial",
+            description=(
+                "Quadrat-count chi-square test of complete spatial randomness on a "
+                "rectangular grid over the bounding box (pointpats)."
+            ),
+            params=[],
+            assumptions=[
+                "Planar projected coordinates",
+                "Rectangular study window",
+                "Counts follow CSR under the null",
+            ],
+            returns="QuadratResult",
+            tags=["spatial", "point-pattern", "csr"],
+            alternatives=["ripley", "centrography"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="ripley",
+            category="spatial",
+            description=(
+                "Ripley's G, F, K and L functions of a point pattern with CSR "
+                "simulation envelopes and p-values, without edge correction "
+                "(pointpats)."
+            ),
+            params=[],
+            assumptions=[
+                "Planar projected coordinates",
+                "Rectangular study window",
+                "No edge correction",
+            ],
+            returns="RipleyResult",
+            tags=["spatial", "point-pattern", "csr", "simulation"],
+            alternatives=["quadrat_test", "centrography"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="lowess",
+            category="nonparametric",
+            description=(
+                "Locally weighted scatterplot smoothing with Stata's lowess "
+                "conventions (bwidth, mean, noweight, logit, adjust) or R's lowess "
+                "(f, iter, delta)."
+            ),
+            params=[],
+            assumptions=[
+                "The conditional mean is smooth",
+                "Stata windows are counted in observations, not distance",
+            ],
+            returns="LowessResult",
+            tags=["nonparametric", "smoothing", "stata", "r"],
+            alternatives=["lpoly"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="kmeans",
+            category="multivariate",
+            description=(
+                "K-means clustering by Lloyd's algorithm with Stata's starting "
+                "rules (krandom, firstk, lastk, everykth, segments) and tie rule; "
+                "matches R kmeans(algorithm='Lloyd')."
+            ),
+            params=[],
+            assumptions=[
+                "Euclidean distance on the variables as given",
+                "The solution is a local optimum that depends on the start",
+            ],
+            returns="KMeansResult",
+            tags=["multivariate", "clustering", "stata", "r"],
+            alternatives=["hclust"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="hclust",
+            category="multivariate",
+            description=(
+                "Agglomerative hierarchical clustering with R hclust's eight "
+                "linkages and four metrics; .cut(k=|h=) as cutree."
+            ),
+            params=[],
+            assumptions=[
+                "Distances are computed on the variables as given",
+            ],
+            returns="HClustResult",
+            tags=["multivariate", "clustering", "dendrogram", "r"],
+            alternatives=["kmeans"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="discrim",
+            category="multivariate",
+            description=(
+                "Discriminant analysis: linear, quadratic, naive Bayes or "
+                "k-nearest-neighbor, with posteriors, classification and leave-one-"
+                "out classification (Stata discrim, R MASS / e1071)."
+            ),
+            params=[],
+            assumptions=[
+                "Normal groups (common covariance for LDA)",
+                "Independence within group for naive Bayes",
+            ],
+            returns="DiscrimResult",
+            tags=["multivariate", "classification", "stata", "r"],
+            alternatives=["logit", "mlogit"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="pls",
+            category="regression",
+            description=(
+                "Partial least squares regression for one outcome (PLS1) with "
+                "explained variance and cross-validated RMSEP; matches R pls::plsr."
+            ),
+            params=[],
+            assumptions=[
+                "Single outcome",
+                "Linear model",
+            ],
+            returns="PLSResult",
+            tags=["regression", "dimension-reduction", "prediction"],
+            alternatives=["shrinkage", "pca"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="cv_error",
+            category="regression",
+            description=(
+                "Leave-one-out or K-fold cross-validated prediction error of an OLS"
+                " formula, with the raw and bias-adjusted estimates of "
+                "boot::cv.glm."
+            ),
+            params=[],
+            assumptions=[
+                "OLS fit",
+                (
+                    "The leave-one-out shortcut assumes design columns do not "
+                    "depend on the deleted row"
+                ),
+            ],
+            returns="CVErrorResult",
+            tags=["regression", "cross-validation", "prediction"],
+            alternatives=["regress", "shrinkage"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="anova",
+            category="regression",
+            description=(
+                "ANOVA table of a linear model: type I (sequential), II or III sums"
+                " of squares with F tests; type III matches Stata anova's partial "
+                "SS, type II R car::Anova. Or a comparison of fitted nested "
+                "models, sp.anova(m1, m2, ...), with F or likelihood-ratio "
+                "tests, as R anova(m1, m2)."
+            ),
+            params=[],
+            assumptions=[
+                "Linear model fitted by OLS or WLS from a formula",
+                "Type III codes factors as sum-to-zero contrasts",
+                "Type I follows formula order",
+            ],
+            returns="pd.DataFrame",
+            tags=["regression", "anova", "stata", "r"],
+            alternatives=["regress", "contrast"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="mkspline",
+            category="regression",
+            description=(
+                "Linear or restricted cubic spline basis variables, as Stata "
+                "mkspline (knots, n equal groups, pctile, marginal, cubic with 3 to"
+                " 7 knots), and B-spline bases of order 1 to 3, as Stata makespline"
+                " bspline (bspline=True)."
+            ),
+            params=[],
+            assumptions=[
+                "Knots are strictly increasing",
+                "Cubic default knots are Harrell's percentiles",
+                "pctile uses Stata's centile definition",
+            ],
+            returns="pd.DataFrame",
+            tags=["regression", "spline", "stata"],
+            alternatives=["fracpoly", "regress"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="fracpoly",
+            category="regression",
+            description=(
+                "Fractional polynomial search over Stata fp's power set for one "
+                "continuous regressor, with the closed-form deviance comparison "
+                "table."
+            ),
+            params=[],
+            assumptions=[
+                "x > 0, or scale=True",
+                "Normal-errors deviance",
+            ],
+            returns="Any",
+            tags=["regression", "fractional-polynomial", "stata"],
+            alternatives=["mkspline", "regress"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="nnest",
+            category="postestimation",
+            description=(
+                "Non-nested model tests between two linear regressions: Davidson-"
+                "MacKinnon J test and Cox-Pesaran test in both directions (Stata "
+                "nnest, R lmtest::jtest / coxtest)."
+            ),
+            params=[],
+            assumptions=[
+                "Both models share the outcome and sample",
+                "Linear models fitted by OLS",
+                "Large-sample tests",
+            ],
+            returns="pd.DataFrame",
+            tags=["postestimation", "specification-test", "non-nested"],
+            alternatives=["vuong"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="levpredict",
+            category="postestimation",
+            description=(
+                "Level predictions of y after a regression of ln y, under normal "
+                "errors or Duan's smearing (Stata levpredict)."
+            ),
+            params=[],
+            assumptions=[
+                "The outcome of the fit was ln y",
+                "normal: normal errors",
+                "duan: homoskedastic errors",
+            ],
+            returns="pd.Series",
+            tags=["postestimation", "prediction", "retransformation"],
+            alternatives=["regress"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="xttest0",
+            category="postestimation",
+            description=(
+                "Breusch-Pagan Lagrange multiplier test for random effects after "
+                "sp.panel(method='re'), with the chibar2(01) p-value; unbalanced "
+                "panels allowed."
+            ),
+            params=[],
+            assumptions=[
+                "The fit is an sp.panel(method='re') result",
+                "Normal-errors LM test",
+            ],
+            returns="Dict[str, Any]",
+            tags=["postestimation", "panel", "random-effects", "stata"],
+            alternatives=["hausman", "panel"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="cfregress",
+            category="regression",
+            description=(
+                "Linear control-function IV estimated as one just-identified GMM "
+                "system, with a joint chi-square exogeneity test on the control "
+                "terms."
+            ),
+            params=[],
+            assumptions=[
+                "Linear first stages",
+                "Every endogenous variable has at least one excluded instrument",
+                "The cluster variance has no G/(G-1) factor, as Stata 18 gmm",
+            ],
+            returns="Any",
+            tags=["regression", "iv", "control-function", "gmm"],
+            alternatives=["ivreg", "iv"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="pggls",
+            category="panel",
+            description=(
+                "General FGLS for panels with an unrestricted T x T error "
+                "covariance shared by all units (R plm::pggls), for pooling, within"
+                " or first-difference models."
+            ),
+            params=[
+                ParamSpec(
+                    "omega",
+                    "str",
+                    False,
+                    "auto",
+                    "Covariance of the errors on an unbalanced panel: 'pairwise' "
+                    "averages the products of the periods observed together (plm), "
+                    "'ml' is the maximum likelihood estimate, always positive "
+                    "definite, 'auto' uses the pairwise one when it is positive "
+                    "definite",
+                    ["auto", "pairwise", "ml"],
+                ),
+            ],
+            assumptions=[
+                "Many more units than periods",
+                "Periods missing at random when the panel is unbalanced",
+                "No correlation between units",
+            ],
+            returns="EconometricResults",
+            tags=["panel", "fgls", "r"],
+            alternatives=["panel", "panel_fgls"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="xtrc",
+            category="panel",
+            description=(
+                "Swamy random-coefficients panel regression combining unit OLS "
+                "slopes by GLS, with the parameter-constancy chi-square test (Stata"
+                " xtrc, plm::pvcm)."
+            ),
+            params=[],
+            assumptions=[
+                "Slopes are random around a common mean",
+                "Unit errors are independent",
+                "Each unit has more periods than regressors",
+            ],
+            returns="EconometricResults",
+            tags=["panel", "heterogeneous-slopes", "stata", "r"],
+            alternatives=["xtmg", "panel"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="xtmg",
+            category="panel",
+            description=(
+                "Mean group, demeaned mean group and common correlated effects "
+                "(mean group or pooled) estimators for heterogeneous panels (Stata "
+                "xtmg / xtdcce2, plm pmg / pcce)."
+            ),
+            params=[],
+            assumptions=[
+                "Heterogeneous slopes",
+                "Common factors are captured by cross-sectional means (CCE)",
+                "N and T moderately large",
+            ],
+            returns="EconometricResults",
+            tags=["panel", "heterogeneous-slopes", "cce", "stata", "r"],
+            alternatives=["xtrc", "panel"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="pcdtest",
+            category="panel",
+            description=(
+                "Cross-sectional dependence tests for panels: Pesaran CD, Breusch-"
+                "Pagan LM, scaled and bias-corrected scaled LM, average "
+                "correlations, and local CD with a weight matrix (plm::pcdtest)."
+            ),
+            params=[],
+            assumptions=[
+                "Null of no cross-sectional correlation",
+                "Each pair of units shares at least two periods",
+            ],
+            returns="PCDTestResult",
+            tags=["panel", "cross-sectional-dependence", "r"],
+            alternatives=["cortab", "cips"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="cortab",
+            category="panel",
+            description=(
+                "Mean pairwise correlation of a variable within and between groups "
+                "of panel units (plm::cortab)."
+            ),
+            params=[],
+            assumptions=[
+                "The group column is constant within each unit",
+            ],
+            returns="pd.DataFrame",
+            tags=["panel", "cross-sectional-dependence", "descriptive"],
+            alternatives=["pcdtest"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="cips",
+            category="panel",
+            description=(
+                "Pesaran CIPS panel unit-root test under cross-sectional "
+                "dependence, with simulated p-values (plm::cipstest, Stata "
+                "pescadf)."
+            ),
+            params=[],
+            assumptions=[
+                "Null of a unit root in every unit",
+                "Factor-type cross-sectional dependence",
+            ],
+            returns="PanelUnitRootResult",
+            tags=["panel", "unit-root", "cross-sectional-dependence"],
+            alternatives=["panel_unitroot", "pcdtest"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="dwtest",
+            category="diagnostics",
+            description=(
+                "Durbin-Watson test with an exact (Imhof) or exact-moment normal "
+                "p-value; exact=None uses the exact method below n = 100, as R "
+                "lmtest::dwtest."
+            ),
+            params=[],
+            assumptions=[
+                "Normal homoskedastic errors",
+                "Fixed regressors (no lagged dependent variable)",
+            ],
+            returns="Dict[str, Any]",
+            tags=["diagnostics", "autocorrelation", "r"],
+            alternatives=["estat"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="ar_yw",
+            category="timeseries",
+            description=(
+                "Yule-Walker AR fit with the order chosen by AIC, forecasts and the"
+                " asymptotic coefficient variance (R ar.yw)."
+            ),
+            params=[],
+            assumptions=[
+                "Stationary series",
+                "Mean removed (demean=True)",
+            ],
+            returns="ARYWResult",
+            tags=["timeseries", "ar", "yule-walker", "r"],
+            alternatives=["arima"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="cross_spectrum",
+            category="timeseries",
+            description=(
+                "Smoothed cross-periodogram of two series with squared coherency "
+                "and phase, Daniell or modified Daniell kernels (R spec.pgram)."
+            ),
+            params=[],
+            assumptions=[
+                "Jointly stationary series",
+                "Detrended before transforming",
+            ],
+            returns="CrossSpectrumResult",
+            tags=["timeseries", "spectral", "coherence", "r"],
+            alternatives=["periodogram"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="gph",
+            category="timeseries",
+            description=(
+                "Geweke-Porter-Hudak log-periodogram regression estimate of the "
+                "fractional-differencing parameter d."
+            ),
+            params=[],
+            assumptions=[
+                "-0.5 < d < 0.5",
+                "The bandwidth m grows slowly relative to n",
+            ],
+            returns="GPHResult",
+            tags=["timeseries", "long-memory", "spectral"],
+            alternatives=["arfima"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="arfima",
+            category="timeseries",
+            description=(
+                "ARFIMA(p,d,q) by exact Gaussian maximum likelihood (Stata arfima) "
+                "or Whittle estimation."
+            ),
+            params=[],
+            assumptions=[
+                "Stationary and invertible",
+                "|d| < 0.5",
+                "Gaussian errors for the exact likelihood",
+            ],
+            returns="ARFIMAResult",
+            tags=["timeseries", "long-memory", "mle", "stata"],
+            alternatives=["arima", "gph"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="ucm",
+            category="timeseries",
+            description=(
+                "Unobserved-components model (Stata ucm trend models with an "
+                "optional stochastic seasonal), estimated by exact diffuse maximum "
+                "likelihood."
+            ),
+            params=[],
+            assumptions=[
+                "Gaussian linear state-space model",
+                "Non-negative variances",
+            ],
+            returns="UCMResult",
+            tags=["timeseries", "state-space", "structural", "stata"],
+            alternatives=["arima", "statespace"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="mhbounds",
+            category="diagnostics",
+            description=(
+                "Mantel-Haenszel sensitivity bounds for a treatment effect on a "
+                "binary outcome in matched or stratified data (Stata rmhbounds), "
+                "with exact Fisher noncentral hypergeometric moments in each "
+                "stratum."
+            ),
+            params=[],
+            assumptions=[
+                "Binary outcome and binary treatment",
+                "The sample is matched or stratified",
+                (
+                    "Within a stratum hidden bias changes the odds of treatment by "
+                    "at most Gamma"
+                ),
+            ],
+            returns="SensitivityTestResult",
+            tags=["diagnostics", "sensitivity", "matching", "stata"],
+            alternatives=["rosenbaum_bounds", "evalue"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="lprobust",
+            category="nonparametric",
+            description=(
+                "Local polynomial regression on a grid of evaluation points with "
+                "robust bias-corrected inference and optional covariance across "
+                "points (Stata / R nprobust lprobust)."
+            ),
+            params=[],
+            assumptions=[
+                "The regression function is smooth enough for the chosen order",
+                "Enough kernel-weighted observations near each evaluation point",
+                "Nearest-neighbor variance estimation",
+            ],
+            returns="LProbustResult",
+            tags=[
+                "nonparametric",
+                "local-polynomial",
+                "robust-bias-correction",
+                "stata",
+                "r",
+            ],
+            alternatives=["lpoly", "lowess"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="did_multiplegt_stat",
+            category="causal",
+            description=(
+                "Average slopes (AS and WAS) of an outcome with respect to a "
+                "treatment that takes many values, comparing switchers with stayers"
+                " at equal previous treatment, by exact matching or with a doubly "
+                "robust adjustment (Stata did_multiplegt_stat)."
+            ),
+            params=[
+                ParamSpec(
+                    "order",
+                    "int | list[int]",
+                    False,
+                    1,
+                    "Polynomial order(s) in the previous treatment for "
+                    "exact_match=False: one integer, or four for (outcome change of "
+                    "stayers, P(stay), P(increase), P(decrease)), as Stata's order().",
+                ),
+                ParamSpec(
+                    "extrapolate",
+                    "bool",
+                    False,
+                    True,
+                    "With exact_match=False, keep switchers whose previous treatment "
+                    "is outside the stayers' range; False drops them (Stata "
+                    "noextrapolation).",
+                ),
+                ParamSpec(
+                    "se_scale",
+                    "str",
+                    False,
+                    "panel",
+                    "'panel': Stata's scale, too large by panel units / units used "
+                    "when some units of a period are unused (missing rows, placebos). "
+                    "'sample': standard errors that match the sampling variation.",
+                    ["panel", "sample"],
+                ),
+            ],
+            assumptions=[
+                "Parallel trends for stayers",
+                "The effect in a period depends only on the previous treatment level",
+                "Units are independent",
+            ],
+            returns="CausalResult",
+            tags=["causal", "did", "continuous-treatment", "stata"],
+            alternatives=["did_multiplegt", "did"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="mle",
+            category="regression",
+            description=(
+                "Maximum likelihood for a user-written per-observation log-"
+                "likelihood (Stata mlexp): complex-step derivatives, OIM, OPG, "
+                "robust or cluster variance."
+            ),
+            params=[
+                ParamSpec(
+                    "lower",
+                    "dict|list|float",
+                    False,
+                    None,
+                    "Lower bounds of the parameters: a dict {name: value} for some of "
+                    "them, one value per parameter, or one number for all (R "
+                    "bbmle::mle2 L-BFGS-B lower=). start must lie inside. A parameter "
+                    "that ends on its bound gets a NaN standard error and is listed in "
+                    "model_info['at_bound'].",
+                ),
+                ParamSpec(
+                    "upper",
+                    "dict|list|float",
+                    False,
+                    None,
+                    "Upper bounds of the parameters, written as lower=. Equal bounds "
+                    "hold a parameter fixed at that value.",
+                ),
+            ],
+            assumptions=[
+                "The log-likelihood is smooth in the parameters",
+                "The maximum is in the interior of the parameter space",
+            ],
+            returns="EconometricResults",
+            tags=["regression", "mle", "custom-likelihood", "stata"],
+            alternatives=["gmm"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="hetregress",
+            category="regression",
+            description=(
+                "Linear regression with multiplicative heteroskedasticity, "
+                "ln(sigma^2) linear in z, by maximum likelihood or Harvey's two-"
+                "step estimator (Stata hetregress)."
+            ),
+            params=[],
+            assumptions=[
+                "Normal errors",
+                "ln(sigma^2) is linear in the variance regressors",
+            ],
+            returns="EconometricResults",
+            tags=["regression", "heteroskedasticity", "mle", "stata"],
+            alternatives=["regress", "hetprobit"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="hetprobit",
+            category="regression",
+            description=(
+                "Heteroskedastic probit: the latent error variance is exp(2 "
+                "z'gamma), with the likelihood-ratio test of homoskedasticity "
+                "(Stata hetprobit)."
+            ),
+            params=[],
+            assumptions=[
+                "Normal latent errors",
+                "z has no constant term",
+            ],
+            returns="EconometricResults",
+            tags=["regression", "binary", "heteroskedasticity", "stata"],
+            alternatives=["probit", "hetregress"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="tpoisson",
+            category="regression",
+            description=(
+                "Truncated Poisson regression with a known left and/or right "
+                "truncation point (Stata tpoisson), with conditional-mean and "
+                "probability predictions."
+            ),
+            params=[],
+            assumptions=[
+                "Truncation points are known",
+                "Poisson conditional distribution before truncation",
+            ],
+            returns="EconometricResults",
+            tags=["regression", "count", "truncation", "stata"],
+            alternatives=["poisson", "tnbreg"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="tnbreg",
+            category="regression",
+            description=(
+                "Left-truncated NB2 negative binomial regression (Stata tnbreg) "
+                "with the boundary test of alpha = 0."
+            ),
+            params=[
+                ParamSpec(
+                    "dispersion",
+                    "str",
+                    False,
+                    "mean",
+                    "'mean' is NB2, 'constant' NB1 (Stata dispersion(constant)), with "
+                    "ln(delta) for ln(alpha)",
+                    ["mean", "constant"],
+                ),
+            ],
+            assumptions=[
+                "The truncation point is known",
+                "NB2 variance mu + alpha mu^2",
+            ],
+            returns="EconometricResults",
+            tags=["regression", "count", "truncation", "stata"],
+            alternatives=["nbreg", "tpoisson"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="rreg",
+            category="regression",
+            description=(
+                "Stata's robust regression: drop rows with Cook's D above 1, then "
+                "Huber iterations, then biweight iterations to convergence."
+            ),
+            params=[],
+            assumptions=[
+                "Less than half the sample is contaminated",
+                "Symmetric errors",
+            ],
+            returns="EconometricResults",
+            tags=["regression", "robust", "stata"],
+            alternatives=["robreg", "qreg"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="fitstat",
+            category="postestimation",
+            description=(
+                "SPost fit statistics after a maximum-likelihood fit: McFadden, "
+                "adjusted, Cox-Snell, Cragg-Uhler, McKelvey-Zavoina and count "
+                "pseudo R-squared, AIC, BIC and BIC'."
+            ),
+            params=[],
+            assumptions=[
+                "A maximum-likelihood fit with an intercept-only log-likelihood",
+            ],
+            returns="pd.Series",
+            tags=["postestimation", "fit", "pseudo-r2", "stata"],
+            alternatives=["estat"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="meprobit",
+            category="panel",
+            description=(
+                "Random-effects probit (Stata meprobit) by Laplace or adaptive "
+                "Gauss-Hermite quadrature, with nested grouping levels."
+            ),
+            params=[],
+            assumptions=[
+                "Responses are independent given the random effects",
+                "Normal random effects",
+            ],
+            returns="MEGLMResult",
+            tags=["multilevel", "glmm", "binary", "stata"],
+            alternatives=["melogit", "meglm"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="mecloglog",
+            category="panel",
+            description=(
+                "Random-effects complementary log-log model (Stata mecloglog): a "
+                "discrete-time proportional-hazards model with a normal frailty."
+            ),
+            params=[],
+            assumptions=[
+                "Responses are independent given the random effects",
+                "Normal random effects",
+                "Proportional hazards on the cloglog scale",
+            ],
+            returns="MEGLMResult",
+            tags=["multilevel", "glmm", "binary", "survival", "stata"],
+            alternatives=["melogit", "meprobit"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="meoprobit",
+            category="panel",
+            description=(
+                "Random-effects ordered probit (Stata meoprobit) by Laplace or "
+                "adaptive quadrature."
+            ),
+            params=[],
+            assumptions=[
+                "Ordered thresholds",
+                "Normal latent errors",
+                "Normal random effects",
+            ],
+            returns="MEGLMResult",
+            tags=["multilevel", "glmm", "ordinal", "stata"],
+            alternatives=["meologit"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="xtpoisson",
+            category="panel",
+            description=(
+                "Random-effects Poisson panel model with gamma heterogeneity (Stata"
+                " xtpoisson, re), from the closed-form panel likelihood, with "
+                "exposure / offset and the boundary test of alpha = 0."
+            ),
+            params=[],
+            assumptions=[
+                "Heterogeneity is gamma with mean one and independent of x",
+                "Counts are Poisson given the heterogeneity",
+            ],
+            returns="EconometricResults",
+            tags=["panel", "count", "random-effects", "stata"],
+            alternatives=["poisson", "fepois"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="mte",
+            category="causal",
+            description=(
+                "Marginal treatment effect curve from a binary treatment and "
+                "instruments by the polynomial (separate-MTR) estimator of "
+                "Brinch, Mogstad and Wiswall, with ATE / ATT / ATU and "
+                "bootstrap or analytic standard errors (same engine as sp.iv.mte)."
+            ),
+            params=[],
+            assumptions=[
+                "Binary treatment with a threshold-crossing selection equation",
+                (
+                    "Instruments are independent of potential outcomes and "
+                    "unobserved resistance"
+                ),
+                "Marginal treatment response functions are polynomials in u",
+            ],
+            returns="MTEResult",
+            tags=["causal", "iv", "mte", "heckman-vytlacil", "late"],
+            alternatives=["ivmte_bounds", "ivreg"],
+            validation_status="validated",
+            validation_notes=[
+                "tests/reference_parity/test_mte_local_iv_identity.py: "
+                "local IV recovers known normal / uniform-scale MTE curves (T1)",
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="ivmte_bounds",
+            category="causal",
+            description=(
+                "Sharp bounds on an MTE-weighted target (ATE, ATT, ATU, LATE or "
+                "PRTE) by the linear-programming method of Mogstad, Santos and "
+                "Torgovitsky, with optional shape restrictions (same engine as "
+                "sp.iv.ivmte_bounds)."
+            ),
+            params=[],
+            assumptions=[
+                "Binary treatment with a threshold-crossing selection equation",
+                (
+                    "Instruments are independent of potential outcomes and "
+                    "unobserved resistance"
+                ),
+                (
+                    "Marginal treatment response functions lie in the chosen "
+                    "polynomial basis"
+                ),
+            ],
+            returns="IVMTEBounds",
+            tags=["causal", "iv", "mte", "partial-identification", "bounds"],
+            alternatives=["mte", "ivreg"],
+            validation_status="validated",
+            validation_notes=[
+                "tests/iv/test_ivmte_bounds.py: "
+                "ATE / LATE bounds cover the known truth of the MTE DGP (T1)",
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="c_statistic",
+            category="diagnostics",
+            description=(
+                "C statistic (difference-in-Sargan / difference-in-Hansen) for the "
+                "orthogonality of a subset of instruments after a 2SLS fit (Stata "
+                "ivreg2 orthog()). The full-model and restricted J statistics share"
+                " the full model's moment covariance, so C is non-negative; chi2 "
+                "with as many degrees of freedom as instruments tested."
+            ),
+            params=[],
+            assumptions=[
+                "The instruments not under test are valid",
+                "The equation stays identified without the instruments under test",
+                "The fit is 2SLS (sp.iv / sp.ivreg)",
+            ],
+            returns="CStatisticResult",
+            tags=["diagnostics", "iv", "overidentification", "stata"],
+            alternatives=["iv_diag", "iv_redundancy"],
+            validation_status="validated",
+            validation_notes=[
+                "tests/test_book_dec05r2_ivdiag.py: "
+                "C statistic equals Stata ivreg2 orthog() (1e-6)",
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="iv_redundancy",
+            category="diagnostics",
+            description=(
+                "Redundancy test of a subset of excluded instruments after 2SLS "
+                "(Stata ivreg2 redundant()): an LM test that the instruments under "
+                "test, net of the other instruments and exogenous regressors, carry"
+                " no information on the endogenous regressors (Anderson LM, or the "
+                "Kleibergen-Paap rank-zero LM when robust / clustered)."
+            ),
+            params=[],
+            assumptions=[
+                "The fit is 2SLS",
+                "The instruments under test are not collinear given the others",
+            ],
+            returns="IVRedundancyResult",
+            tags=["diagnostics", "iv", "instruments", "stata"],
+            alternatives=["c_statistic", "iv_diag"],
+            validation_status="validated",
+            validation_notes=[
+                "tests/test_book_dec05r2_ivdiag.py: "
+                "LM redundancy statistic equals Stata ivreg2 redundant() (1e-6)",
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="pagan_hall",
+            category="diagnostics",
+            description=(
+                "Pagan-Hall test of heteroskedasticity after IV (Stata ivhettest, "
+                "all): the general statistic, which does not assume the other "
+                "equations of the system are homoskedastic, plus the normal-errors "
+                "version, White / Koenker nR2 and Breusch-Pagan / Godfrey."
+            ),
+            params=[],
+            assumptions=[
+                "2SLS or two-step GMM residuals (GMM ones after method='gmm')",
+                "The indicator variables are exogenous",
+                "No absorbed fixed effects",
+            ],
+            returns="PaganHallResult",
+            tags=["diagnostics", "iv", "heteroskedasticity", "stata"],
+            alternatives=["het_test", "iv_diag"],
+            validation_status="validated",
+            validation_notes=[
+                "tests/test_book_dec05r2_ivdiag.py: "
+                "Pagan-Hall statistic equals Stata ivhettest (1e-6)",
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="cumby_huizinga",
+            category="diagnostics",
+            description=(
+                "Cumby-Huizinga test for serial correlation after OLS / 2SLS / "
+                "two-step GMM (Stata actest / ivactest): H0 the error is MA(q), "
+                "testing "
+                "autocorrelations at lags q+1 to q+s with the coefficient "
+                "estimation accounted for, iid or heteroskedasticity-robust. "
+                "d_weight='efficient' reproduces Stata actest; kernel= with bw= "
+                "gives actest's kernel() bw() HAC/AC covariance."
+            ),
+            params=[],
+            assumptions=[
+                (
+                    "A single time series with consecutive rows (or time= given) "
+                    "and no gaps"
+                ),
+                "No clustering or panel structure",
+            ],
+            returns="CumbyHuizingaResult",
+            tags=["diagnostics", "iv", "autocorrelation", "timeseries", "stata"],
+            alternatives=["iv_diag"],
+            validation_status="validated",
+            validation_notes=[
+                "tests/test_book_dec05r2_ivdiag.py: "
+                "statistics equal Stata ivactest / actest (1e-6)",
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="jarque_bera",
+            category="inference",
+            description=(
+                "Jarque-Bera normality test of one variable: n/6 (S^2 + (K - 3)^2 /"
+                " 4) against chi2(2), with the moment skewness, kurtosis and sample"
+                " size (R tseries::jarque.bera.test, statsmodels jarque_bera). "
+                "Missing values are dropped and counted."
+            ),
+            params=[],
+            assumptions=[
+                "Independent and identically distributed observations",
+                (
+                    "Asymptotic test: conservative in small samples (consider "
+                    "sktest or swilk), and tiny departures are significant in large"
+                    " ones"
+                ),
+            ],
+            returns="JarqueBeraResult",
+            tags=["inference", "normality", "diagnostics"],
+            alternatives=["sktest", "swilk"],
+            validation_status="validated",
+            validation_notes=[
+                "tests/test_book_dec05r2_small.py: "
+                "statistic and p-value equal R tseries::jarque.bera.test",
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="histogram",
+            category="nonparametric",
+            description=(
+                "Histogram bin edges, counts and density heights (density times "
+                "width sums to one): bins='sturges' is R hist() with pretty() "
+                "breaks, right-closed; bins='stata' is Stata histogram's default, "
+                "left-closed; an integer or explicit edges follow numpy.histogram."
+            ),
+            params=[],
+            assumptions=[
+                "A finite numeric variable",
+                "For bins='stata' the variable is not constant",
+                "Explicit edges cover the data",
+            ],
+            returns="HistogramResult",
+            tags=["nonparametric", "descriptive", "density", "stata", "r"],
+            alternatives=["kdensity", "ecdf"],
+            validation_status="validated",
+            validation_notes=[
+                "tests/test_book_dec05r2_small.py: "
+                "breaks and counts equal R hist() and Stata histogram",
+            ],
+        )
+    )
+
+    # --- Third batch of textbook reports (2026-12-08): new tools ---
+    register(
+        FunctionSpec(
+            name="huber_location",
+            category="inference",
+            description=(
+                "Huber M-estimate of location with the scale fixed at the MAD (R "
+                "MASS::huber): an iterated winsorised mean with tuning constant k."
+            ),
+            params=[],
+            assumptions=[
+                "Independent observations; a robust centre is the target",
+                "The MAD is positive (a constant majority raises, as in R)",
+            ],
+            returns="HuberLocationResult",
+            tags=["inference", "robust", "location"],
+            alternatives=["robreg", "qreg"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_huber_location_parity.py: mu and s "
+                    "equal R MASS::huber to 1e-13"
+                )
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="check_zeroinflation",
+            category="diagnostics",
+            description=(
+                "Compare the observed number of zeros with the sum of fitted P(y = 0) "
+                "after a Poisson GLM or negative binomial (NB2 / NB1) fit (R "
+                "performance::check_zeroinflation). A ratio with a tolerance, not a "
+                "formal test."
+            ),
+            params=[],
+            assumptions=[
+                "A count fit that keeps the outcome and fitted means",
+                "The outcome has at least one zero",
+            ],
+            returns="dict",
+            tags=["diagnostics", "count", "zero-inflation"],
+            alternatives=["zip_model", "zinb", "hurdle"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_check_zeroinflation_parity.py: "
+                    "predicted zeros equal R performance 0.16.0 (Poisson), MASS "
+                    "dnbinom (NB2) and Stata 18 predict pr(0) (NB1)"
+                )
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="power_onecorrelation",
+            reference="Stata power onecorrelation",
+            category="power",
+            description=(
+                "Power, sample size or detectable correlation for the Fisher z test "
+                "of one correlation against r0 (Stata power onecorrelation); give two "
+                "of n, effect_size and power."
+            ),
+            params=[],
+            assumptions=[
+                (
+                    "Bivariate normal data, so the Fisher z transform is "
+                    "approximately normal"
+                ),
+                "n > 3 and |r| < 1",
+            ],
+            returns="PowerResult",
+            tags=["power", "sample-size", "correlation"],
+            alternatives=["power", "power_ols"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_power_onecorrelation_stata_parity.py: "
+                    "power, N and detectable r equal Stata 18 power onecorrelation to "
+                    "1e-9 or better"
+                )
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="match_distance",
+            category="causal",
+            description=(
+                "Treated-by-control distance matrix built from terms (Mahalanobis, "
+                "rank-based Mahalanobis, near-exact penalties, calipers on a score), "
+                "as R DOS2 mahal / smahal / addalmostexact / addcaliper; pass it to "
+                "full_match, optimal_match or two_criteria_match."
+            ),
+            params=[],
+            assumptions=["Numeric covariates", "Caliper terms need the score column"],
+            returns="pd.DataFrame",
+            tags=["matching", "distance", "causal"],
+            alternatives=["full_match", "optimal_match", "two_criteria_match"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_matching_b_dec08_parity.py: rows "
+                    "equal R DOS2 0.5.2 to 1e-13"
+                )
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="ps_select",
+            category="causal",
+            description=(
+                "Imbens-Rubin stepwise propensity-score specification: add linear "
+                "terms whose likelihood-ratio statistic exceeds c_lin, then "
+                "second-order terms above c_qua, all fitted by logit on one sample."
+            ),
+            params=[],
+            assumptions=[
+                "Logit propensity model",
+                "Every candidate fit uses the same complete-case sample",
+            ],
+            returns="PSSelectResult",
+            tags=["matching", "propensity-score", "causal"],
+            alternatives=["pscore", "ps_blocks"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_matching_b_dec08_parity.py: LR path "
+                    "and final log-likelihood equal a Stata 18 logit loop (atol 2e-9)"
+                )
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="ps_blocks",
+            category="causal",
+            description=(
+                "Imbens-Rubin blocking on the linearised propensity score: split a "
+                "block at its median while the t-statistic of the score difference "
+                "exceeds t_max and each half keeps enough treated and control units."
+            ),
+            params=[],
+            assumptions=[
+                "Scores strictly inside (0, 1) when linearize=True",
+                "Enough treated and control units per block",
+            ],
+            returns="PSBlocksResult",
+            tags=["matching", "propensity-score", "blocking", "causal"],
+            alternatives=["ps_select", "pscore"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_matching_b_dec08_parity.py::test_ps_"
+                    "blocks_match_stata: "
+                    "block counts and bounds equal a Stata 18 Mata version of the rule"
+                )
+            ],
+        )
+    )
+
+    # --- Third batch, wave two (2026-12-08): new tools ---
+    register(
+        FunctionSpec(
+            name="read_gal",
+            reference="R spdep read.gal",
+            category="spatial",
+            description=(
+                "Read a GeoDa .gal contiguity file into a binary spatial weights "
+                "object W (spdep read.gal)."
+            ),
+            params=[],
+            assumptions=[
+                "A GeoDa GAL file",
+                "Rows follow the file's record order unless id_order is given",
+            ],
+            returns="W",
+            tags=["spatial", "weights", "io"],
+            alternatives=["read_gwt", "spatial_correlogram"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_spatial_correlogram_gal_R_parity.py::"
+                    "test_read_gal_structure: "
+                    "neighbour lists equal spdep read.gal"
+                )
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="read_gwt",
+            reference="R spdep read.gwt2nb",
+            category="spatial",
+            description=(
+                "Read a GeoDa .gwt file into a spatial weights object W with the "
+                "third column as the weights (spdep read.gwt2nb)."
+            ),
+            params=[],
+            assumptions=[
+                "A GeoDa GWT file",
+                "IDs in 1..n or 0..n-1, or id_order is given",
+            ],
+            returns="W",
+            tags=["spatial", "weights", "io"],
+            alternatives=["read_gal"],
+            validation_status="validated",
+            validation_notes=[
+                "tests/reference_parity/test_spatial_correlogram_gal_R_parity.py::test_"
+                "read_gwt_matches_read_gwt2nb"
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="spatial_correlogram",
+            category="spatial",
+            description=(
+                "Moran's I, Geary's C or the correlation at neighbour lags "
+                "1..order with Cliff-Ord moments, as spdep sp.correlogram; isolates "
+                "at higher lags use the adjusted n."
+            ),
+            params=[],
+            assumptions=[
+                "At least three units with neighbours at every lag",
+                "Cliff-Ord null under randomisation or normality",
+            ],
+            returns="pd.DataFrame",
+            tags=["spatial", "autocorrelation", "correlogram"],
+            alternatives=["moran", "moran_local"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_spatial_correlogram_gal_R_parity.py: "
+                    "I, variance and corr equal spdep sp.correlogram to 1e-10"
+                )
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="rolling_var",
+            reference="Danielsson, Financial Risk Forecasting, Listing 8.5 (R)",
+            category="inference",
+            description=(
+                "One-step-ahead rolling Value-at-Risk and Expected Shortfall "
+                "forecasts (historical, normal, EWMA or a distribution of "
+                "sp.fit_distribution refitted on the window) using data up to t-1 "
+                "only, optionally for a weighted portfolio."
+            ),
+            params=[],
+            assumptions=[
+                "Exchangeable returns within the window (historical)",
+                "Conditional normality (normal, ewma)",
+                "Zero-mean returns for EWMA",
+            ],
+            returns="RollingVaRResult",
+            tags=["risk", "var", "forecast", "backtest"],
+            alternatives=["value_at_risk", "var_backtest"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_book_dec08_risk_nonparam_parity.py::"
+                    "test_rolling_var_and_backtest_match_r: "
+                    "forecasts and violations equal the Danielsson listings run in R"
+                )
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="var_backtest",
+            reference="R rugarch VaRTest",
+            category="inference",
+            description=(
+                "Backtest VaR forecasts: violation ratio, Kupiec "
+                "unconditional-coverage LR, Christoffersen independence and "
+                "conditional-coverage LR, and normalised ES."
+            ),
+            params=[],
+            assumptions=[
+                "Violations Bernoulli(p) under the null",
+                "First-order Markov alternative for the independence test",
+            ],
+            returns="VaRBacktestResult",
+            tags=["risk", "var", "backtest"],
+            alternatives=["rolling_var", "value_at_risk"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_book_dec08_risk_nonparam_parity.py::"
+                    "test_var_backtest_constant_var_matches_rugarch: "
+                    "uc / cc statistics equal rugarch VaRTest"
+                )
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="arma_spectrum",
+            category="timeseries",
+            description=(
+                "Theoretical spectral density of an ARMA (or seasonal ARMA) model "
+                "from its coefficients or a fitted sp.arima (astsa arma.spec, TSA "
+                "ARMAspec)."
+            ),
+            params=[],
+            assumptions=[
+                "Stationary AR part (roots outside the unit circle)",
+                "Positive innovation variance",
+            ],
+            returns="pd.DataFrame",
+            tags=["timeseries", "spectral", "arma"],
+            alternatives=["periodogram", "arma_acf"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_book_dec08_spectral_parity.py: "
+                    "equals astsa arma.spec and TSA ARMAspec to 1e-12"
+                )
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="eacf",
+            reference="R TSA eacf",
+            category="timeseries",
+            description=(
+                "Tsay-Tiao extended sample autocorrelation table with x/o symbols for "
+                "ARMA order identification (TSA eacf)."
+            ),
+            params=[],
+            assumptions=[
+                "A gap-free, approximately stationary ARMA series",
+                "The 2/sqrt(n-p-q-1) band is a rough two-standard-error rule",
+            ],
+            returns="EACFResult",
+            tags=["timeseries", "identification", "arma"],
+            alternatives=["arima", "corrgram"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_book_dec08_spectral_parity.py::test_"
+                    "eacf_matches_tsa: "
+                    "values to 1e-12 and identical symbols"
+                )
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="boxcox_ar",
+            category="timeseries",
+            description=(
+                "Profile log-likelihood of the Box-Cox lambda under an AR model with "
+                "confidence interval (TSA BoxCox.ar), by exact Gaussian likelihood or "
+                "Yule-Walker."
+            ),
+            params=[],
+            assumptions=[
+                "A strictly positive series",
+                "The transformed series is a stationary Gaussian AR",
+            ],
+            returns="BoxCoxARResult",
+            tags=["timeseries", "transformation", "box-cox"],
+            alternatives=["boxcox", "ar_yw"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_book_dec08_spectral_parity.py: "
+                    "Yule-Walker profile equals TSA BoxCox.ar to 1e-11; exact "
+                    "likelihood equals R arima(method='ML') to 1e-8"
+                )
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="mq",
+            reference="R MTS mq",
+            category="timeseries",
+            description=(
+                "Multivariate Ljung-Box portmanteau statistics Q_k(m) for m = "
+                "1..lags, with a degrees-of-freedom adjustment for fitted residuals "
+                "(MTS mq)."
+            ),
+            params=[],
+            assumptions=[
+                "A stationary series under the null",
+                "Chi-squared(K^2 m - adj) approximation",
+            ],
+            returns="pd.DataFrame",
+            tags=["timeseries", "portmanteau", "multivariate"],
+            alternatives=["ljungbox", "march_test"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_book_dec08_ts_var_parity.py::test_mq_"
+                    "matches_mts: "
+                    "all rows equal MTS mq"
+                )
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="march_test",
+            reference="R MTS MarchTest",
+            category="timeseries",
+            description=(
+                "Tsay's four multivariate ARCH tests: Q(m) of squared norms, its rank "
+                "version, Q_k(m) of squared series and the robust trimmed version "
+                "(MTS MarchTest)."
+            ),
+            params=[],
+            assumptions=[
+                "Mean-zero series under the null",
+                "No conditional heteroskedasticity under the null",
+            ],
+            returns="pd.DataFrame",
+            tags=["timeseries", "arch", "multivariate"],
+            alternatives=["mq", "garch"],
+            validation_status="validated",
+            validation_notes=[
+                "tests/reference_parity/test_book_dec08_ts_var_parity.py::test_march_"
+                "test_matches_mts"
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="var_autocov",
+            category="timeseries",
+            description=(
+                "Theoretical autocovariances Gamma_0..Gamma_lags of a stationary VAR, "
+                "exactly through the companion-form Lyapunov equation (MTS VARMAcov)."
+            ),
+            params=[],
+            assumptions=[
+                "All companion eigenvalues inside the unit circle (raises otherwise)"
+            ],
+            returns="dict",
+            tags=["timeseries", "var", "autocovariance"],
+            alternatives=["var", "irf"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_book_dec08_ts_var_parity.py::test_var_"
+                    "autocov_matches_mts_varmacov: "
+                    "to 1e-12"
+                )
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="bayes_custom",
+            category="bayes",
+            description=(
+                "Random-walk Metropolis on a user-written log posterior (Stata "
+                "bayesmh llf()), with a Laplace proposal covariance adapted during "
+                "burn-in."
+            ),
+            params=[],
+            assumptions=[
+                (
+                    "logpost is a proper log posterior on unrestricted parameters, "
+                    "priors included"
+                ),
+                "The chain has converged (check diagnostics)",
+            ],
+            returns="BayesRegressResult",
+            tags=["bayes", "mcmc", "custom"],
+            alternatives=["bayes_regress", "bayes_mixed"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_bayes_custom_exact_posterior.py: "
+                    "posterior means within 4 MCSE and sds within 5% of grid "
+                    "integration"
+                )
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="pcorr",
+            category="utils",
+            description=(
+                "Partial and semipartial correlations of y with each x, with "
+                "their squares and p-values (Stata pcorr)."
+            ),
+            reference="Stata pcorr",
+            params=[],
+            assumptions=[
+                "Complete cases on y and every x",
+                "p-values use the t distribution with n - k - 1 df",
+            ],
+            returns="pd.DataFrame",
+            tags=["utils", "correlation", "partial correlation"],
+            alternatives=["regress"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_pcorr_corr2data_parity.py::"
+                    "test_pcorr_matches_stata: equals Stata 18 pcorr"
+                )
+            ],
+        )
+    )
+    register(
+        FunctionSpec(
+            name="corr2data",
+            category="utils",
+            description=(
+                "Draw n rows whose sample means, SDs and correlations are exactly "
+                "the ones given (Stata corr2data)."
+            ),
+            reference="Stata corr2data",
+            params=[],
+            assumptions=[
+                "corr (or cov) is symmetric positive semi-definite",
+                "Sample moments use the n - 1 divisor",
+            ],
+            returns="pd.DataFrame",
+            tags=["utils", "simulation", "correlation"],
+            alternatives=["dgp_observational"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_pcorr_corr2data_parity.py::"
+                    "test_corr2data_has_exact_sample_moments"
+                )
+            ],
+        )
+    )
+    register(
+        FunctionSpec(
+            name="random_sample",
+            reference="R randomizr",
+            category="experimental",
+            description=(
+                "Draw a simple, complete, stratified, cluster or stratified-cluster "
+                "random sample and return a 0/1 inclusion indicator (randomizr *_rs)."
+            ),
+            params=[],
+            assumptions=[
+                "Independent rows; clusters nested in strata",
+                "n, prob, strata_n and strata_prob are mutually exclusive",
+            ],
+            returns="pd.Series",
+            tags=["experimental", "sampling", "design"],
+            alternatives=["randomize"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_random_sample_randomizr_parity.py: "
+                    "counts equal randomizr 2.0.1"
+                )
+            ],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="conjugate_mvreg",
+            reference="ramirezhassan2026introduction",
+            category="bayes",
+            description=(
+                "Conjugate matrix-normal inverse-Wishart multivariate regression "
+                "('y1 + y2 ~ x'): closed-form posterior of B and Sigma, matrix-t "
+                "intervals and the log marginal likelihood."
+            ),
+            params=[],
+            assumptions=[
+                "Independent rows with N(0, Sigma) errors",
+                "The same regressors in every equation",
+                "A conjugate MNIW prior",
+            ],
+            returns="ConjugateMVRegResult",
+            tags=["bayes", "multivariate", "conjugate"],
+            alternatives=["bayes_sur", "bvar"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_ramirez_bayes_conjugate_parity.py::"
+                    "test_conjugate_mvreg_chib_identity: Chib identity with scipy "
+                    "matrix_normal / invwishart densities to 1e-9"
+                )
+            ],
+        )
+    )
+    register(
+        FunctionSpec(
+            name="dirichlet_multinomial",
+            reference="ramirezhassan2026introduction",
+            category="bayes",
+            description=(
+                "Conjugate Dirichlet posterior of multinomial category probabilities, "
+                "with credible intervals, posterior predictive and draws."
+            ),
+            params=[],
+            assumptions=[
+                "Counts from one multinomial distribution",
+                "A Dirichlet prior",
+            ],
+            returns="DirichletMultinomialResult",
+            tags=["bayes", "multinomial", "conjugate"],
+            alternatives=["dirichlet_mle"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_ramirez_bayes_conjugate_parity.py::"
+                    "test_dirichlet_multinomial_closed_form: "
+                    "equals scipy closed forms to 1e-12"
+                )
+            ],
+        )
+    )
+    register(
+        FunctionSpec(
+            name="dirichlet_mle",
+            reference="R sirt dirichlet.mle",
+            category="inference",
+            description=(
+                "Maximum likelihood of a Dirichlet distribution for compositional "
+                "data (Minka fixed point), optionally weighted, with standard errors."
+            ),
+            params=[],
+            assumptions=[
+                "Every row strictly positive and summing to one",
+                "Independent rows",
+            ],
+            returns="DirichletMLEResult",
+            tags=["inference", "compositional", "dirichlet"],
+            alternatives=["dirichlet_multinomial"],
+            validation_status="validated",
+            validation_notes=[
+                (
+                    "tests/reference_parity/test_ramirez_bayes_conjugate_parity.py::"
+                    "test_dirichlet_mle_sirt: "
+                    "alpha equals R sirt::dirichlet.mle to 1e-11"
+                )
+            ],
+        )
+    )
+
+    # --- Second batch of textbook reports (2026-12): new tests and tools ---
+    register(
+        FunctionSpec(
+            name="fisher_test",
+            category="inference",
+            description=(
+                "Fisher's exact test of independence for an r x c table "
+                "(R fisher.test, Stata tabulate, exact). For a 2 x 2 table "
+                "also the conditional ML odds ratio with its interval and the "
+                "one-sided p-values. Not the randomization test sp.fisher_exact."
+            ),
+            params=[
+                ParamSpec(
+                    "data", "DataFrame", True, None, "Table of counts or raw data"
+                ),
+                ParamSpec("row", "str", False, None, "Row variable for raw data"),
+                ParamSpec("col", "str", False, None, "Column variable for raw data"),
+            ],
+            assumptions=[
+                "Both margins are treated as fixed (conditional test)",
+                "Independent observations, each counted in exactly one cell",
+            ],
+            returns="ClassicTestResult",
+            example="sp.fisher_test([[10, 3], [2, 15]])",
+            tags=["inference", "exact", "contingency", "stata", "r"],
+            alternatives=["tab", "fisher_exact"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="cronbach_alpha",
+            category="inference",
+            description=(
+                "Cronbach's alpha with Stata's item analysis (alpha, asis "
+                "item): item-test and item-rest correlations, average "
+                "interitem covariance and alpha if the item is deleted."
+            ),
+            params=[
+                ParamSpec("data", "DataFrame", True, None, "Data"),
+                ParamSpec("items", "list[str]", True, None, "Item columns"),
+                ParamSpec(
+                    "missing",
+                    "str",
+                    False,
+                    "casewise",
+                    "Rows with a missing item: 'casewise' drops them, 'pairwise' uses "
+                    "every observed pair (the default of Stata's alpha)",
+                    ["casewise", "pairwise"],
+                ),
+                ParamSpec(
+                    "min_items",
+                    "int",
+                    False,
+                    None,
+                    "With missing='pairwise', least number of observed items a row "
+                    "needs (Stata min(#))",
+                ),
+            ],
+            assumptions=[
+                "Items are scored in the same direction (reverse-scored items "
+                "recoded first)",
+                "Rows with a missing item are dropped (casewise)",
+            ],
+            returns="CronbachAlphaResult",
+            example='sp.cronbach_alpha(df, ["q1", "q2", "q3"])',
+            tags=["inference", "reliability", "psychometrics", "stata"],
+            alternatives=["factor"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="ecdf",
+            category="utils",
+            description=(
+                "Empirical distribution function of one variable: each "
+                "distinct value with its frequency, cumulative frequency and "
+                "ECDF (R ecdf, Stata cumul, equal)."
+            ),
+            params=[
+                ParamSpec("data", "DataFrame", True, None, "Series, array or frame"),
+                ParamSpec("x", "str", False, None, "Column when data is a frame"),
+            ],
+            assumptions=["Missing values are dropped before counting"],
+            returns="DataFrame",
+            example='sp.ecdf(df, "income")',
+            tags=["utils", "distribution", "descriptive"],
+            alternatives=["ksmirnov"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="gqtest",
+            category="diagnostics",
+            description=(
+                "Goldfeld-Quandt test of constant error variance after "
+                "sp.regress: refits on the first and last segments of the "
+                "sample sorted by order_by and refers the RSS ratio to F "
+                "(R lmtest::gqtest). Also sp.estat(fit, 'gqtest')."
+            ),
+            params=[
+                ParamSpec("result", "EconometricResults", True, None, "OLS fit"),
+            ],
+            assumptions=[
+                "Unweighted linear model with normal errors under the null",
+                "The variance, if it changes, changes monotonically in order_by",
+            ],
+            returns="dict",
+            example='sp.gqtest(sp.regress("y ~ x", data=df), order_by="x")',
+            tags=["diagnostics", "heteroskedasticity", "r"],
+            alternatives=["estat"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="dispersiontest",
+            category="regression",
+            description=(
+                "Cameron-Trivedi test of a Poisson fit for over- or "
+                "underdispersion, with the variance forms of R "
+                "AER::dispersiontest (trafo=None, 1, 2, a power or a callable)."
+            ),
+            params=[
+                ParamSpec("result", "EconometricResults", True, None, "Poisson fit"),
+            ],
+            assumptions=[
+                "The conditional mean of the Poisson fit is correctly specified",
+                "Unweighted fit; the statistic is referred to the standard normal",
+            ],
+            returns="dict",
+            example="sp.dispersiontest(sp.poisson('y ~ x', data=df))",
+            tags=["regression", "count", "diagnostics", "r"],
+            alternatives=["nbreg", "poisson"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="clark_west",
+            category="timeseries",
+            description=(
+                "Clark-West test that a nested model forecasts as well as the "
+                "larger model nesting it: the MSPE differential adjusted for "
+                "the noise of the larger model, with a Newey-West standard "
+                "error and a one-sided normal p-value."
+            ),
+            params=[
+                ParamSpec("e1", "array", True, None, "Errors of the nested model"),
+                ParamSpec("e2", "array", True, None, "Errors of the larger model"),
+            ],
+            assumptions=[
+                "The two models are nested; for non-nested models use sp.dm_test",
+                "Errors are over the same out-of-sample periods",
+            ],
+            returns="dict",
+            example="sp.clark_west(e_rw, e_model, h=1)",
+            tags=["timeseries", "forecast", "evaluation"],
+            alternatives=["dm_test"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="runtest",
+            category="timeseries",
+            description=(
+                "Runs test that a series is random about a threshold (Stata "
+                "runtest): number of runs above / not above the median, mean "
+                "or a value, with its normal z statistic."
+            ),
+            params=[
+                ParamSpec("data", "DataFrame", True, None, "Series, array or frame"),
+                ParamSpec("y", "str", False, None, "Column when data is a frame"),
+            ],
+            assumptions=[
+                "Observations are in time (or the relevant) order",
+                "Large-sample normal approximation to the number of runs",
+            ],
+            returns="RunsTestResult",
+            example="sp.runtest(resid)",
+            tags=["timeseries", "randomness", "stata"],
+            alternatives=["ljungbox"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="tssmooth",
+            category="timeseries",
+            description=(
+                "Stata tssmooth: exponential, double exponential, Holt and "
+                "Holt-Winters smoothing with Stata's starting values and "
+                "least-squares parameters, weighted moving averages and "
+                "Tukey running-median smoothers, with forecasts."
+            ),
+            params=[
+                ParamSpec("data", "DataFrame", True, None, "Series, array or frame"),
+                ParamSpec("y", "str", False, None, "Column when data is a frame"),
+                ParamSpec(
+                    "seasonal0",
+                    "list",
+                    False,
+                    None,
+                    "method='shwinters': the `period` seasonal starting values (Stata "
+                    "sn0_0()), factors for the multiplicative model or additive terms, "
+                    "the first for the season of the first observation",
+                ),
+                ParamSpec(
+                    "altstarts",
+                    "bool",
+                    False,
+                    False,
+                    "method='shwinters': Stata's altstarts, level and slope from the "
+                    "regression on time alone and seasonal terms from the season means "
+                    "relative to the overall mean",
+                ),
+                ParamSpec(
+                    "normalize",
+                    "bool",
+                    False,
+                    False,
+                    "method='shwinters': report seasonal terms that average one "
+                    "(multiplicative) or zero (additive), level and slope adjusted so "
+                    "that the forecasts do not change",
+                ),
+            ],
+            assumptions=[
+                "One series in time order without gaps inside the sample",
+            ],
+            returns="TSSmoothResult",
+            example='sp.tssmooth(y, method="hwinters", forecast=4)',
+            tags=["timeseries", "smoothing", "forecast", "stata"],
+            alternatives=["ets", "tsfilter"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="arma_acf",
+            category="timeseries",
+            description=(
+                "Theoretical autocorrelation (pacf=True: partial autocorrelation) "
+                "function of an ARMA model given its coefficients (R ARMAacf)."
+            ),
+            params=[
+                ParamSpec(
+                    "ar", "list[float]", False, None, "AR coefficients phi_1..phi_p"
+                ),
+                ParamSpec(
+                    "ma", "list[float]", False, None, "MA coefficients theta_1..theta_q"
+                ),
+            ],
+            assumptions=[
+                "Coefficients follow the sign convention x_t = phi_1 x_(t-1) + ... + "
+                "e_t + theta_1 e_(t-1) + ...",
+            ],
+            returns="Series",
+            example="sp.arma_acf(ar=[0.5], ma=[0.3])",
+            tags=["timeseries", "arima"],
+            alternatives=["arima"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="arma_roots",
+            category="timeseries",
+            description=(
+                "Roots of the AR and MA lag polynomials of an ARMA model, with their "
+                "moduli, to check stationarity and invertibility."
+            ),
+            params=[
+                ParamSpec(
+                    "ar", "list[float]", False, None, "AR coefficients phi_1..phi_p"
+                ),
+                ParamSpec(
+                    "ma", "list[float]", False, None, "MA coefficients theta_1..theta_q"
+                ),
+            ],
+            assumptions=[
+                "Coefficients follow the sign convention x_t = phi_1 x_(t-1) + ... + "
+                "e_t + theta_1 e_(t-1) + ...",
+            ],
+            returns="DataFrame",
+            example="sp.arma_roots(ar=[0.5], ma=[0.3])",
+            tags=["timeseries", "arima"],
+            alternatives=["arima"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="arma_to_ar",
+            category="timeseries",
+            description=(
+                "pi weights of the AR(infinity) representation of an invertible ARMA "
+                "model."
+            ),
+            params=[
+                ParamSpec(
+                    "ar", "list[float]", False, None, "AR coefficients phi_1..phi_p"
+                ),
+                ParamSpec(
+                    "ma", "list[float]", False, None, "MA coefficients theta_1..theta_q"
+                ),
+            ],
+            assumptions=[
+                "Coefficients follow the sign convention x_t = phi_1 x_(t-1) + ... + "
+                "e_t + theta_1 e_(t-1) + ...",
+            ],
+            returns="Series",
+            example="sp.arma_to_ar(ar=[0.5], ma=[0.3])",
+            tags=["timeseries", "arima"],
+            alternatives=["arima"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="arma_to_ma",
+            category="timeseries",
+            description=(
+                "psi weights of the MA(infinity) representation of an ARMA model (R "
+                "ARMAtoMA)."
+            ),
+            params=[
+                ParamSpec(
+                    "ar", "list[float]", False, None, "AR coefficients phi_1..phi_p"
+                ),
+                ParamSpec(
+                    "ma", "list[float]", False, None, "MA coefficients theta_1..theta_q"
+                ),
+            ],
+            assumptions=[
+                "Coefficients follow the sign convention x_t = phi_1 x_(t-1) + ... + "
+                "e_t + theta_1 e_(t-1) + ...",
+            ],
+            returns="Series",
+            example="sp.arma_to_ma(ar=[0.5], ma=[0.3])",
+            tags=["timeseries", "arima"],
+            alternatives=["arima"],
         )
     )
 
@@ -13201,6 +16473,57 @@ def _build_registry() -> None:
                 "Homoskedastic errors within groups",
             ],
             alternatives=["oneway", "icc", "mixed"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="moulton",
+            category="inference",
+            description=(
+                "Moulton's parametric correction of regression standard errors "
+                "for grouped data (the moulton / mmoulton programs used with "
+                "Mostly Harmless Econometrics): each conventional variance is "
+                "multiplied by 1 + [V(n_g)/mean(n_g) + mean(n_g) - 1] * rho_e * "
+                "rho_x, with rho_e the intraclass correlation of the residuals "
+                "and rho_x that of the regressor. Takes an sp.regress fit or an "
+                "sp.iv 2SLS fit (first-stage fitted values give rho_x)."
+            ),
+            params=[
+                ParamSpec(
+                    "result",
+                    "EconometricResults",
+                    True,
+                    None,
+                    "Unweighted sp.regress or sp.iv (2SLS) fit with classical "
+                    "standard errors",
+                ),
+                ParamSpec(
+                    "data", "DataFrame", True, None, "Data the model was fitted on"
+                ),
+                ParamSpec("cluster", "str", True, None, "Grouping column"),
+                ParamSpec(
+                    "icc",
+                    "str",
+                    False,
+                    "moulton",
+                    "Intraclass correlation: Moulton's formula or the one-way "
+                    "ANOVA estimator of loneway",
+                    ["moulton", "anova"],
+                ),
+            ],
+            returns="EconometricResults",
+            example=(
+                'sp.moulton(sp.regress("score ~ class_size", data=df), '
+                'data=df, cluster="classid")'
+            ),
+            tags=["inference", "cluster", "moulton", "icc", "standard errors"],
+            reference="moulton1986random",
+            assumptions=[
+                "Equicorrelated errors within groups (random group effect)",
+                "Unweighted fit with classical standard errors",
+            ],
+            alternatives=["cr2_se", "loneway", "wild_cluster_boot"],
         )
     )
 
@@ -13521,16 +16844,40 @@ def _build_registry() -> None:
         "str | list[str] | dict",
         False,
         None,
-        "Variables (default all); a dict maps a numeric variable to its "
-        "change: a number, 'sd', '2sd', 'iqr', 'minmax' or a (low, high) pair",
+        "Variables (default all); for comparisons a dict maps a variable to "
+        "its change. Numeric: a number, 'sd', '2sd', 'iqr', 'minmax' (of the "
+        "estimation sample) or a (low, high) pair. Factor: 'reference', "
+        "'sequential', 'pairwise', 'minmax' or a (low, high) pair of levels",
     )
     _me_result = ParamSpec(
         "result",
         "result",
         True,
         None,
-        "Fit of sp.regress / logit / probit / cloglog / poisson / nbreg / glm",
+        "Fit of sp.regress / logit / probit / cloglog / poisson / nbreg / glm, a "
+        "limited-dependent-variable or mixed model, or any fitted object with "
+        "predict / predict_proba (scikit-learn): estimates without standard "
+        "errors, which sp.inferences adds",
     )
+    _me_tests = [
+        ParamSpec(
+            "hypothesis",
+            "str | list[str] | float | array",
+            False,
+            None,
+            "Return a function of the table's rows instead: 'difference ~ "
+            "pairwise', 'ratio ~ reference | g', 'b2 = b1' ... (see "
+            "sp.hypotheses)",
+        ),
+        ParamSpec(
+            "equivalence",
+            "list[float]",
+            False,
+            None,
+            "Bounds [low, high] of the values that count as equivalent: adds "
+            "the two one-sided tests and p_value_equiv (TOST)",
+        ),
+    ]
     _me_assumptions = [
         "The coefficient estimates are asymptotically normal with the "
         "reported covariance matrix (delta-method inference)",
@@ -13558,8 +16905,9 @@ def _build_registry() -> None:
             "Unit-level contrasts of predictions (marginaleffects::comparisons): "
             "factor levels against the first, 0/1 variables 1 - 0, numeric "
             "variables +1 or a chosen change; difference, ratio, lnratio, "
-            "ratioavg, lnratioavg.",
-            ["comparison"],
+            "lift, log odds ratio, slopes or a function of the two "
+            "predictions; cross=True changes several variables at once.",
+            ["comparison", "cross"],
             'sp.comparisons(fit, "treat")',
         ),
         (
@@ -13568,7 +16916,7 @@ def _build_registry() -> None:
             "binary treatment on the response scale, the model-implied "
             "average treatment effect (g-formula). Averaged ratios are "
             "ratios of average predictions.",
-            ["comparison"],
+            ["comparison", "cross"],
             'sp.avg_comparisons(fit, "treat")',
         ),
         (
@@ -13595,9 +16943,36 @@ def _build_registry() -> None:
             "str",
             False,
             "difference",
-            "'difference', 'ratio', 'lnratio', 'ratioavg' or 'lnratioavg'; "
-            "when averaged, 'ratio' / 'lnratio' mean the ratio of averages",
-            enum=["difference", "ratio", "lnratio", "ratioavg", "lnratioavg"],
+            "What is computed from the predictions hi and lo: 'difference', "
+            "'ratio', 'lnratio', 'lnor' (log odds ratio), 'lift' (hi - lo) / lo; "
+            "the avg forms use the average predictions, which the plain names "
+            "also mean once the contrasts are averaged. 'dydx', 'eyex', "
+            "'eydx', 'dyex', 'expdydx' are slopes of a numeric variable. In "
+            "Python also a function f(hi, lo)",
+            enum=[
+                _base + _suffix
+                for _base in (
+                    "difference",
+                    "ratio",
+                    "lnratio",
+                    "lnor",
+                    "lift",
+                    "dydx",
+                    "eyex",
+                    "eydx",
+                    "dyex",
+                    "expdydx",
+                )
+                for _suffix in ("", "avg")
+            ],
+        ),
+        "cross": ParamSpec(
+            "cross",
+            "bool",
+            False,
+            False,
+            "True changes all of variables= at once, one contrast per "
+            "combination of their changes; False moves one at a time",
         ),
         "slope": ParamSpec(
             "slope",
@@ -13645,6 +17020,7 @@ def _build_registry() -> None:
         _params.extend(_me_common[2:])
         if _name in ("predictions", "avg_predictions"):
             _params.extend(_me_counterfactual)
+        _params.extend(_me_tests)
         register(
             FunctionSpec(
                 name=_name,
@@ -13655,7 +17031,7 @@ def _build_registry() -> None:
                 example=_example,
                 tags=["postestimation", "marginaleffects", "delta-method", "r"],
                 assumptions=list(_me_assumptions),
-                alternatives=["margins", "nlcom", "lincom"],
+                alternatives=["margins", "nlcom", "lincom", "inferences", "datagrid"],
                 reference=_me_reference,
             )
         )
@@ -13684,12 +17060,18 @@ def _build_registry() -> None:
                 ),
                 ParamSpec(
                     "hypothesis",
-                    "str | list[str]",
+                    "str | list[str] | float | array",
                     False,
                     None,
                     "E.g. 'b1 - b2 = 0', 'b2 / b3 = 1', 'x1 = 2 * x2', or a list "
                     "of such strings (one row each, or one joint test with "
-                    "joint=True); may be omitted when joint names the estimates",
+                    "joint=True); a formula '<difference|ratio> ~ <reference|"
+                    "sequential|pairwise|revreference|revsequential|revpairwise|"
+                    "meandev|meanotherdev|trt_vs_ctrl>', '~ poly', '~ helmert', "
+                    "with '| column' to compare within groups; a number every "
+                    "estimate is tested against; or a matrix of weights with one "
+                    "column per sum. May be omitted when joint names the "
+                    "estimates or with equivalence",
                 ),
                 _me_common[4],
                 _me_common[5],
@@ -13711,6 +17093,7 @@ def _build_registry() -> None:
                     "convention; 'chisq': W on q",
                     enum=["f", "chisq"],
                 ),
+                _me_tests[1],
             ],
             returns="DataFrame",
             example='sp.hypotheses(fit, "b2 = b3")',
@@ -14037,8 +17420,9 @@ def _build_registry() -> None:
                     "glm = inverse (generalized) propensity score; cbps = "
                     "just-identified CBPS (categorical treatments); ebal = "
                     "entropy balancing; energy = energy balancing (categorical "
-                    "treatments)",
-                    enum=["glm", "cbps", "ebal", "energy"],
+                    "treatments); optweight = minimum-dispersion weights within "
+                    "balance tolerances tols= (R optweight)",
+                    enum=["glm", "cbps", "ebal", "energy", "optweight"],
                 ),
                 ParamSpec(
                     "estimand",
@@ -14228,7 +17612,10 @@ def _build_registry() -> None:
                     "str",
                     False,
                     "raw",
-                    "Binary covariates as raw differences in proportion or standardized",
+                    (
+                        "Binary covariates as raw differences in proportion or "
+                        "standardized"
+                    ),
                     enum=["raw", "std"],
                 ),
                 ParamSpec(
@@ -14774,7 +18161,7 @@ def _build_registry() -> None:
             description=(
                 "Generalized estimating equations (Liang-Zeger) for clustered "
                 "or longitudinal data: a population-averaged GLM with a "
-                "working correlation (independence, exchangeable, AR(1), "
+                "working correlation (independence, exchangeable, AR(k), "
                 "unstructured) and the cluster-robust sandwich covariance, "
                 "valid even when the working correlation is wrong. R "
                 "gee::gee / Stata xtgee. Returns coefficients plus both the "
@@ -14790,8 +18177,16 @@ def _build_registry() -> None:
                     "str",
                     False,
                     "gaussian",
-                    "Marginal variance function",
-                    ["gaussian", "binomial", "poisson", "gamma"],
+                    "Marginal variance function; 'negative_binomial' has "
+                    "variance mu + nb_alpha mu^2",
+                    [
+                        "gaussian",
+                        "binomial",
+                        "poisson",
+                        "gamma",
+                        "inverse_gaussian",
+                        "negative_binomial",
+                    ],
                 ),
                 ParamSpec("link", "str", False, None, "Link; canonical when omitted"),
                 ParamSpec(
@@ -14800,8 +18195,16 @@ def _build_registry() -> None:
                     False,
                     "independence",
                     "Working correlation; 'ar1' estimates the AR(1) parameter "
-                    "as Stata xtgee, 'ar-m' as R gee",
-                    ["independence", "exchangeable", "ar1", "ar-m", "unstructured"],
+                    "as Stata xtgee, 'ar-m' as R gee; 'ar2' (any 'ar<k>') is "
+                    "Stata's corr(ar k), by Yule-Walker",
+                    [
+                        "independence",
+                        "exchangeable",
+                        "ar1",
+                        "ar2",
+                        "ar-m",
+                        "unstructured",
+                    ],
                 ),
                 ParamSpec(
                     "time",
@@ -14837,6 +18240,14 @@ def _build_registry() -> None:
                 ParamSpec("maxiter", "int", False, 100),
                 ParamSpec("tol", "float", False, 1e-8),
                 ParamSpec("alpha", "float", False, 0.05),
+                ParamSpec(
+                    "nb_alpha",
+                    "float",
+                    False,
+                    None,
+                    "Known dispersion of family='negative_binomial' (Stata "
+                    "family(nbinomial #)), 1 when omitted; it is not estimated",
+                ),
             ],
             returns="EconometricResults",
             example='sp.gee("y ~ treat + x", df, id="village", '
@@ -14886,8 +18297,10 @@ def _build_registry() -> None:
             category="regression",
             description=(
                 "Finite mixture of regressions (Stata fmm): k latent classes, "
-                "each with its own linear (with its own error variance), logit "
-                "or Poisson regression on the same covariates, and class "
+                "each with its own regression on the same covariates (linear, "
+                "logit, probit, cloglog, ordered or multinomial logit, Poisson, "
+                "negative binomial, gamma, tobit or a parametric duration "
+                "model), and class "
                 "membership by a multinomial logit in optional class "
                 "covariates (Stata lcprob()). Maximum likelihood: EM and "
                 "quasi-Newton from several starts, Newton-Raphson on the best, "
@@ -14902,7 +18315,8 @@ def _build_registry() -> None:
                     "formula",
                     "str",
                     True,
-                    description="Outcome equation, e.g. 'y ~ x1 + x2'",
+                    description="Outcome equation, e.g. 'y ~ x1 + x2'; 'y1 + y2 ~ "
+                    "x' for several responses that share the classes",
                 ),
                 ParamSpec("data", "DataFrame", True),
                 ParamSpec(
@@ -14913,8 +18327,27 @@ def _build_registry() -> None:
                     "str",
                     False,
                     "gaussian",
-                    "Class density: Stata regress / logit / poisson",
-                    ["gaussian", "logit", "poisson"],
+                    "Class density, named after the Stata command: gaussian is "
+                    "regress, gamma is glm with a log link, the last four are "
+                    "streg distributions. With several responses also a dict by "
+                    "response",
+                    [
+                        "gaussian",
+                        "logit",
+                        "poisson",
+                        "nbreg",
+                        "gamma",
+                        "tobit",
+                        "probit",
+                        "cloglog",
+                        "mlogit",
+                        "ologit",
+                        "oprobit",
+                        "weibull",
+                        "exponential",
+                        "lognormal",
+                        "loglogistic",
+                    ],
                 ),
                 ParamSpec(
                     "class_covariates",
@@ -14975,6 +18408,60 @@ def _build_registry() -> None:
                 ),
                 ParamSpec(
                     "alpha", "float", False, 0.05, "Level of the reported intervals"
+                ),
+                ParamSpec(
+                    "dispersion",
+                    "str",
+                    False,
+                    "mean",
+                    "Negative binomial variance: 'mean' is NB2, mu(1 + alpha mu); "
+                    "'constant' is NB1, mu(1 + delta)",
+                    ["mean", "constant"],
+                ),
+                ParamSpec(
+                    "ll",
+                    "float",
+                    False,
+                    None,
+                    "Lower censoring limit of family='tobit'",
+                ),
+                ParamSpec(
+                    "ul",
+                    "float",
+                    False,
+                    None,
+                    "Upper censoring limit of family='tobit'",
+                ),
+                ParamSpec(
+                    "event",
+                    "str",
+                    False,
+                    None,
+                    "Column with 1 for a failure and 0 for a right-censored "
+                    "duration, for the duration families",
+                ),
+                ParamSpec(
+                    "metric",
+                    "str",
+                    False,
+                    None,
+                    "Weibull / exponential metric: proportional hazards (default) "
+                    "or accelerated failure time (streg, time)",
+                    ["ph", "aft"],
+                ),
+                ParamSpec(
+                    "base_value",
+                    "any",
+                    False,
+                    None,
+                    "Base category of family='mlogit'; the first when omitted",
+                ),
+                ParamSpec(
+                    "lcbase",
+                    "int",
+                    False,
+                    1,
+                    "Base class of the membership equation (Stata lcbase())",
                 ),
             ],
             returns="FMMResult",
@@ -15172,11 +18659,12 @@ def _build_registry() -> None:
             category="regression",
             description=(
                 "Distribution-free prediction intervals for a least-squares "
-                "regression: split conformal, jackknife+ or exact full "
+                "regression: split conformal, jackknife+, CV+ or exact full "
                 "conformal. Each covers a new exchangeable outcome with "
                 "probability at least 1 - alpha (1 - 2 alpha worst case for "
-                "jackknife+) without assuming normal or homoskedastic errors "
-                "or a correct mean. All three are computed without refitting "
+                "jackknife+ and about that for CV+) without assuming normal or "
+                "homoskedastic errors or a correct mean. Split, jackknife+ and "
+                "full are computed without refitting "
                 "in a loop. Without newdata, every row is predicted from the "
                 "others."
             ),
@@ -15197,13 +18685,16 @@ def _build_registry() -> None:
                     False,
                     "jackknife+",
                     "Construction of the interval",
-                    ["jackknife+", "split", "full"],
+                    ["jackknife+", "cv+", "split", "full"],
                 ),
                 ParamSpec("alpha", "float", False, 0.1, "1 - target coverage"),
                 ParamSpec(
                     "train_frac", "float", False, 0.5, "Fitting share (split only)"
                 ),
-                ParamSpec("seed", "int", False, None, "Seed of the split"),
+                ParamSpec(
+                    "seed", "int", False, None, "Seed of the split or of the folds"
+                ),
+                ParamSpec("folds", "int", False, 10, "Number of folds (cv+ only)"),
             ],
             returns="DataFrame",
             example='sp.conformal_regression("y ~ x1 + x2", df, new, alpha=0.1)',
@@ -15227,7 +18718,12 @@ def _build_registry() -> None:
                 "with n squared per new point (about 3 s for 600 points "
                 "predicted in sample)."
             ),
-            alternatives=["regress", "conformal", "weighted_conformal_prediction"],
+            alternatives=[
+                "regress",
+                "conformal",
+                "inferences",
+                "weighted_conformal_prediction",
+            ],
         )
     )
 
@@ -15308,6 +18804,302 @@ def _build_registry() -> None:
             ],
             alternatives=["regress", "feols", "panel", "twoway_cluster"],
             typical_n_min=10,
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="assign_portfolios",
+            category="panel",
+            description=(
+                "Assign units to portfolios (deciles, quintiles, a 30/40/30 "
+                "split) at breakpoints of a characteristic in each period, "
+                "optionally computed from a subsample such as NYSE stocks or "
+                "within another sort. Adds a group column; Stata xtile / "
+                "astile, R tidyfinance::assign_portfolio. Breakpoints that "
+                "fall on an observation are exact, so a stock is not "
+                "misplaced by rounding."
+            ),
+            params=[
+                ParamSpec("data", "DataFrame", True),
+                ParamSpec("var", "str", True, description="Characteristic to sort on"),
+                ParamSpec(
+                    "time",
+                    "str",
+                    True,
+                    description="Period column; None treats data as one cross-section",
+                ),
+                ParamSpec(
+                    "n", "int", False, None, "Number of equal-sized portfolios (10)"
+                ),
+                ParamSpec(
+                    "cuts",
+                    "list",
+                    False,
+                    None,
+                    "Percentiles of the breakpoints instead of n, e.g. (30, 70)",
+                ),
+                ParamSpec(
+                    "breakpoint_sample",
+                    "str | boolean mask",
+                    False,
+                    None,
+                    "Rows the breakpoints are computed from: a query string "
+                    "such as 'exchcd == 1' (NYSE breakpoints), a boolean "
+                    "column or a mask. Every row is assigned either way",
+                ),
+                ParamSpec(
+                    "within",
+                    "str | list",
+                    False,
+                    None,
+                    "Columns whose groups get their own breakpoints, for a "
+                    "dependent sort",
+                ),
+                ParamSpec(
+                    "method",
+                    "str",
+                    False,
+                    "linear",
+                    "Quantile definition: 'linear' (R type 7), 'stata' or "
+                    "'sas' (type 2, behind Stata xtile), or a method name of "
+                    "numpy.percentile",
+                ),
+                ParamSpec(
+                    "ties",
+                    "str",
+                    False,
+                    "lower",
+                    "Portfolio of a value equal to a breakpoint: 'lower' "
+                    "(Stata xtile, R cut), 'upper' (R tidyfinance) or 'both' "
+                    "(Bali-Engle-Murray: every portfolio it touches)",
+                    ["lower", "upper", "both"],
+                ),
+                ParamSpec("name", "str", False, "portfolio", "Name of the new column"),
+            ],
+            returns="DataFrame",
+            example='sp.assign_portfolios(df, "size", time="month", n=10, '
+            "breakpoint_sample='exchcd == 1')",
+            tags=["panel", "finance", "asset pricing", "portfolio", "quantile"],
+            reference="fama1992cross",
+            assumptions=[
+                "The characteristic is known when the portfolio is formed",
+            ],
+            pre_conditions=[
+                "One row per unit and period",
+                "A numeric characteristic without infinite values",
+            ],
+            failure_modes=[
+                FailureMode(
+                    symptom="Many units share one value, so breakpoints "
+                    "coincide and a portfolio is empty",
+                    exception="AssumptionWarning",
+                    remedy="Use fewer portfolios or cuts= at percentiles "
+                    "where the variable does not bunch.",
+                    alternative="",
+                ),
+                FailureMode(
+                    symptom="cuts written as fractions, (0.3, 0.7)",
+                    exception="MethodIncompatibility",
+                    remedy="Write percentiles: (30, 70), as in sp.winsor.",
+                    alternative="",
+                ),
+            ],
+            alternatives=["portfolio_sort", "winsor"],
+            typical_n_min=10,
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="portfolio_sort",
+            category="panel",
+            description=(
+                "Portfolio sort of empirical asset pricing: equal- or "
+                "value-weighted returns of portfolios formed on a "
+                "characteristic each period, the high-minus-low (long-short) "
+                "spread, Newey-West t statistics and factor-model alphas; "
+                "one-way, or two-way with an independent or dependent "
+                "control sort, NYSE or all-stock breakpoints. R tidyfinance, "
+                "Stata portfolio."
+            ),
+            params=[
+                ParamSpec("data", "DataFrame", True),
+                ParamSpec(
+                    "ret",
+                    "str",
+                    True,
+                    description="Return earned after the characteristic is "
+                    "known; no lag is taken",
+                ),
+                ParamSpec("by", "str", True, description="Characteristic to sort on"),
+                ParamSpec("time", "str", True, description="Period column"),
+                ParamSpec(
+                    "control",
+                    "str",
+                    False,
+                    None,
+                    "Second sort variable to hold fixed (two-way sort)",
+                ),
+                ParamSpec(
+                    "control_sort",
+                    "str",
+                    False,
+                    "independent",
+                    "Breakpoints of by over the whole period ('independent') "
+                    "or within each control group ('dependent')",
+                ),
+                ParamSpec(
+                    "n",
+                    "int",
+                    False,
+                    None,
+                    "Portfolios of by (10, or 5 in a two-way sort)",
+                ),
+                ParamSpec("control_n", "int", False, None, "Portfolios of control (5)"),
+                ParamSpec(
+                    "cuts",
+                    "list",
+                    False,
+                    None,
+                    "Percentile breakpoints of by instead of n, e.g. (30, 70)",
+                ),
+                ParamSpec(
+                    "control_cuts",
+                    "list",
+                    False,
+                    None,
+                    "Percentile breakpoints of control instead of control_n",
+                ),
+                ParamSpec(
+                    "breakpoint_sample",
+                    "str | boolean mask",
+                    False,
+                    None,
+                    "Rows the breakpoints are computed from: a query string "
+                    "such as 'exchcd == 1' (NYSE breakpoints), a boolean "
+                    "column or a mask. Every row is assigned either way",
+                ),
+                ParamSpec(
+                    "method",
+                    "str",
+                    False,
+                    "linear",
+                    "Quantile definition: 'linear' (R type 7), 'stata' or "
+                    "'sas' (type 2, behind Stata xtile), or a method name of "
+                    "numpy.percentile",
+                ),
+                ParamSpec(
+                    "ties",
+                    "str",
+                    False,
+                    "lower",
+                    "Portfolio of a value equal to a breakpoint: 'lower' "
+                    "(Stata xtile, R cut), 'upper' (R tidyfinance) or 'both' "
+                    "(Bali-Engle-Murray: every portfolio it touches)",
+                    ["lower", "upper", "both"],
+                ),
+                ParamSpec(
+                    "weights",
+                    "str",
+                    False,
+                    None,
+                    "Weight column, usually market value at formation; equal "
+                    "weights by default",
+                ),
+                ParamSpec(
+                    "factors",
+                    "str | list",
+                    False,
+                    None,
+                    "Factor columns, one value per period; adds alphas and "
+                    "loadings. ret should then be an excess return",
+                ),
+                ParamSpec(
+                    "lags",
+                    "int",
+                    False,
+                    None,
+                    "Newey-West lags; default floor(4 (T/100)^(2/9))",
+                ),
+                ParamSpec(
+                    "characteristics",
+                    "str | list",
+                    False,
+                    None,
+                    "Columns to average by portfolio",
+                ),
+                ParamSpec(
+                    "id",
+                    "str",
+                    False,
+                    None,
+                    "Unit column; a unit repeated within a period is refused",
+                ),
+                ParamSpec("alpha", "float", False, 0.05, "Significance level"),
+            ],
+            returns="PortfolioSortResult",
+            example='sp.portfolio_sort(df, "ret", "bm", time="month", '
+            'weights="mktcap", factors="mkt", lags=6)',
+            tags=[
+                "panel",
+                "finance",
+                "accounting",
+                "asset pricing",
+                "portfolio",
+                "anomaly",
+            ],
+            reference="fama1992cross",
+            assumptions=[
+                "The characteristic and the weights were known before the "
+                "return was earned",
+                "The spread series is stationary, with autocorrelation that "
+                "dies out within the chosen lags",
+            ],
+            pre_conditions=[
+                "One row per unit and period, with the return that follows "
+                "the sort on the same row",
+                "Enough units per period to fill every portfolio",
+            ],
+            failure_modes=[
+                FailureMode(
+                    symptom="A large spread because ret is the return of the "
+                    "period in which the characteristic was measured",
+                    exception="",
+                    remedy="Put next period's return on the row, or lag the "
+                    "characteristic; the function takes no lag.",
+                    alternative="",
+                ),
+                FailureMode(
+                    symptom="Empty cells in an independent two-way sort of "
+                    "correlated variables",
+                    exception="AssumptionWarning",
+                    remedy="Use control_sort='dependent' or fewer groups.",
+                    alternative="sp.fama_macbeth",
+                ),
+                FailureMode(
+                    symptom="A unit appears twice in a period after a merge",
+                    exception="DataInsufficient",
+                    remedy="Pass id= to have it checked; keep one row per "
+                    "unit and period.",
+                    alternative="",
+                ),
+                FailureMode(
+                    symptom="A factor column varies across units within a " "period",
+                    exception="MethodIncompatibility",
+                    remedy="Factors are one number per period; a unit-level "
+                    "column belongs in by= or characteristics=.",
+                    alternative="",
+                ),
+            ],
+            not_recommended_when=[
+                "Several characteristics must be held fixed at once: sorts "
+                "on three or more run out of units",
+                "Few periods: the standard error comes from the time series "
+                "of the spread",
+            ],
+            alternatives=["fama_macbeth", "assign_portfolios", "abnormal_returns"],
+            typical_n_min=500,
         )
     )
 
@@ -15509,8 +19301,8 @@ def _build_registry() -> None:
             description=(
                 "Robust regression that bounds the influence of outliers: "
                 "MM (S start, 50% breakdown, 85% efficiency by default), "
-                "Huber or bisquare M, and S estimators. R "
-                "robustbase::lmrob / MASS::rlm, Stata robreg. Returns "
+                "Huber or bisquare M, S and least trimmed squares. R "
+                "robustbase::lmrob / ltsReg / MASS::rlm, Stata robreg. Returns "
                 "coefficients, a sandwich or Huber-formula covariance, the "
                 "residual scale and the robustness weight of every "
                 "observation."
@@ -15523,8 +19315,9 @@ def _build_registry() -> None:
                     "str",
                     False,
                     "mm",
-                    "Estimator; 'mm' is the general recommendation",
-                    ["mm", "m", "s"],
+                    "Estimator; 'mm' is the general recommendation, 'lts' "
+                    "is sp.ltsreg",
+                    ["mm", "m", "s", "lts"],
                 ),
                 ParamSpec(
                     "psi",
@@ -16442,9 +20235,12 @@ def _build_registry() -> None:
                 ),
             ],
             returns="Sensitivity analysis result",
-            example='sp.sensemakr(df, y="wage", treat="education", controls=["experience"], benchmark=["experience"])',
+            example=(
+                'sp.sensemakr(df, y="wage", treat="education", '
+                'controls=["experience"], benchmark=["experience"])'
+            ),
             tags=["sensitivity", "omitted-variable", "robustness"],
-            reference="Cinelli & Hazlett (2020)",
+            reference="Cinelli & Hazlett (2020) [@cinelli2020making]",
         )
     )
 
@@ -16526,9 +20322,193 @@ def _build_registry() -> None:
                 ),
             ],
             returns="SpecCurveResult",
-            example='sp.spec_curve(df, y="outcome", x="treat", controls=[[], ["x1"], ["x1", "x2"]])',
+            example=(
+                'sp.spec_curve(df, y="outcome", x="treat", controls=[[], ["x1"], '
+                '["x1", "x2"]])'
+            ),
             tags=["robustness", "specification", "multiverse"],
-            reference="Simonsohn, Simmons & Nelson (2020)",
+            reference=(
+                "Simonsohn, Simmons & Nelson (2020) [@simonsohn2020specification]"
+            ),
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="match_analyses",
+            category="robustness",
+            validation_notes=[
+                "Known-truth tests in tests/test_replay.py: analyses equal by "
+                "construction or by an algebraic identity "
+                "(Frisch-Waugh-Lovell, a rescaled outcome, two sample rules "
+                "that select the same rows) share a group; analyses that "
+                "agree on the full data only do not.",
+            ],
+            description=(
+                "Decide by computation, not by description, which analyses "
+                "are the same. Runs each analysis on the full data and on "
+                "random subsets and groups those whose estimates agree on "
+                "all of them. Use it to check whether two specifications "
+                "written in different words are one analysis, to count the "
+                "distinct analyses behind a set of calls, or to decide which "
+                "replays of an agent selected the original analysis."
+            ),
+            params=[
+                ParamSpec(
+                    "analyses",
+                    "dict",
+                    True,
+                    description=(
+                        "Name -> analysis. An analysis is a call written as "
+                        "text, \"sp.feols('y ~ x', data=df)\" (literal "
+                        "arguments only), or in Python a function of the "
+                        "table"
+                    ),
+                ),
+                ParamSpec("data", "DataFrame", True),
+                ParamSpec(
+                    "reference",
+                    "str",
+                    False,
+                    None,
+                    "Name of the analysis to compare the others with",
+                ),
+                ParamSpec(
+                    "term",
+                    "str",
+                    False,
+                    None,
+                    "Coefficient to compare when a result has several; a "
+                    "dict name -> term when it differs by analysis",
+                ),
+                ParamSpec(
+                    "n_subsets",
+                    "int",
+                    False,
+                    5,
+                    "Random subsets besides the full data",
+                ),
+                ParamSpec(
+                    "subset_frac", "float", False, 0.6, "Share of rows in a subset"
+                ),
+                ParamSpec(
+                    "cluster",
+                    "str",
+                    False,
+                    None,
+                    "Column whose units are kept whole in a subset, such as "
+                    "the unit of a panel",
+                ),
+                ParamSpec(
+                    "up_to",
+                    "str",
+                    False,
+                    "sign",
+                    "Differences that do not count: none, the sign, or any "
+                    "constant factor (units)",
+                    ["nothing", "sign", "scale"],
+                ),
+                ParamSpec(
+                    "tol",
+                    "float",
+                    False,
+                    1e-8,
+                    "Largest relative difference between equal estimates",
+                ),
+                ParamSpec("seed", "int", False, 0, "Seed for the subsets"),
+            ],
+            returns="AnalysisMatches",
+            example=(
+                "sp.match_analyses({'A': \"sp.regress('y ~ t', data=df)\", "
+                "'B': \"sp.feols('y ~ t', data=df)\"}, df, reference='A', "
+                "term='t')"
+            ),
+            tags=[
+                "robustness",
+                "replay",
+                "agent",
+                "specification",
+                "same analysis",
+                "audit",
+            ],
+            reference="[@gunsilius2026inference]",
+            alternatives=["spec_curve", "ledger_summary"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="replay_correction",
+            category="inference",
+            validation_notes=[
+                "R reference: the corrected p-value and both interval ends "
+                "equal the authors' replay.R on 16 count configurations, "
+                "including zero cells "
+                "(tests/reference_parity/test_replay_correction_parity.py).",
+            ],
+            description=(
+                "Correct a p-value for the specification search of the AI "
+                "agent that reported it, from replays of that agent "
+                "(Gunsilius, Van Dijcke and Wuthrich 2026). Takes how many "
+                "replays on subsamples where the original analysis looks "
+                "significant (tail) and on the others (body) selected the "
+                "original analysis. Returns the corrected p-value, its upper "
+                "bound and the tipping ratio, the difference in matching "
+                "errors that would change the conclusion."
+            ),
+            params=[
+                ParamSpec(
+                    "pvalue",
+                    "float",
+                    True,
+                    description="p-value of the original analysis on the full data",
+                ),
+                ParamSpec(
+                    "tail_matches",
+                    "int",
+                    True,
+                    description=(
+                        "Tail replays that selected the original analysis; tail "
+                        "means the original gives p <= pvalue on the subsample"
+                    ),
+                ),
+                ParamSpec("tail_replays", "int", True, description="Tail replays run"),
+                ParamSpec(
+                    "body_matches",
+                    "int",
+                    True,
+                    description="Body replays that selected the original analysis",
+                ),
+                ParamSpec("body_replays", "int", True, description="Body replays run"),
+                ParamSpec(
+                    "alpha",
+                    "float",
+                    False,
+                    0.05,
+                    "Level of the replay test and of the upper bound",
+                ),
+            ],
+            returns="ReplayCorrection",
+            example="sp.replay_correction(0.0252, 143, 1135, 133, 1850)",
+            tags=[
+                "replay",
+                "agent",
+                "post-selection",
+                "p-hacking",
+                "specification search",
+            ],
+            reference="[@gunsilius2026inference]",
+            pre_conditions=[
+                "the agent was reset and rerun on subsamples of the data",
+                "each replay is judged to have selected the original analysis "
+                "or not",
+            ],
+            assumptions=[
+                "Replays behave like the original run of the agent",
+                "The judge misses true matches at the same rate in tail and "
+                "body replays",
+            ],
+            alternatives=["match_analyses", "adjust_pvalues", "romano_wolf"],
         )
     )
 
@@ -16560,9 +20540,66 @@ def _build_registry() -> None:
             validation_notes=[
                 "API/unit contract evidence: tests/test_silence_diagnostics.py",
             ],
-            example='with sp.silence("listwise_deletion"): fit = sp.regress("y ~ x", df)',
+            example=(
+                'with sp.silence("listwise_deletion"): fit = sp.regress("y ~ x", df)'
+            ),
             tags=["warnings", "diagnostics", "simulation", "session"],
             alternatives=["reset_spec_counter"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="set_frame_output",
+            # Session setting, not an estimator.
+            category="utils",
+            description=(
+                "Choose the DataFrame type StatsPAI hands back: 'pandas' "
+                "(default) or 'polars'. With 'polars', tables returned by "
+                "sp.* functions (also inside a returned dict, list or "
+                "tuple), result.tidy() / result.glance() and "
+                "result.matched_data come back as polars DataFrames; an "
+                "informative pandas index becomes a column. Other result "
+                "attributes stay pandas, and StatsPAI's calls to itself "
+                "are unaffected. Applies for the session, or to one with "
+                "block."
+            ),
+            params=[
+                ParamSpec(
+                    "kind",
+                    "str",
+                    True,
+                    None,
+                    "'pandas' or 'polars'",
+                ),
+            ],
+            returns="context manager (the choice already applies; a with "
+            "block makes it local to the block)",
+            validation_notes=[
+                "API/unit contract evidence: tests/test_frame_output.py",
+            ],
+            example='sp.set_frame_output("polars"); sp.regress("y ~ x", df).tidy()',
+            tags=["polars", "dataframe", "output", "session"],
+            alternatives=["get_frame_output"],
+        )
+    )
+
+    register(
+        FunctionSpec(
+            name="get_frame_output",
+            category="utils",
+            description=(
+                "The DataFrame type StatsPAI currently hands back to user "
+                "code: 'pandas' (default) or 'polars'. See set_frame_output."
+            ),
+            params=[],
+            returns="str ('pandas' or 'polars')",
+            validation_notes=[
+                "API/unit contract evidence: tests/test_frame_output.py",
+            ],
+            example="sp.get_frame_output()",
+            tags=["polars", "dataframe", "output", "session"],
+            alternatives=["set_frame_output"],
         )
     )
 
@@ -16764,9 +20801,12 @@ def _build_registry() -> None:
                 _MISSING_PARAM,
             ],
             returns="CausalResult",
-            example='sp.ipw(df, y="wage", treat="training", covariates=["age","edu"], estimand="ATT")',
+            example=(
+                'sp.ipw(df, y="wage", treat="training", covariates=["age","edu"], '
+                'estimand="ATT")'
+            ),
             tags=["ipw", "weighting", "propensity", "treatment"],
-            reference="Hirano, Imbens & Ridder (2003)",
+            reference="Hirano, Imbens & Ridder (2003) [@hirano2003efficient]",
         )
     )
 
@@ -16818,7 +20858,10 @@ def _build_registry() -> None:
                 "collider",
                 "bad control",
             ],
-            reference="Pearl (2009); Cunningham (2021)",
+            reference=(
+                "Pearl (2009) [@pearl2009causality]; Cunningham (2021) "
+                "[@cunningham2021causal]"
+            ),
         )
     )
     register(
@@ -16841,7 +20884,7 @@ def _build_registry() -> None:
             returns="DAG object with pre-built structure",
             example='g = sp.dag_example("discrimination"); print(g.summary("D", "Y"))',
             tags=["dag", "causal", "example", "textbook", "mixtape"],
-            reference="Cunningham (2021) ch.3",
+            reference="Cunningham (2021) ch.3 [@cunningham2021causal]",
         )
     )
 
@@ -16903,9 +20946,14 @@ def _build_registry() -> None:
                 ),
             ],
             returns="CausalResult with period-level effects and placebo inference",
-            example='sp.augsynth(df, outcome="gdp", unit="state", time="year", treated_unit="CA", treatment_time=1989)',
+            example=(
+                'sp.augsynth(df, outcome="gdp", unit="state", time="year", '
+                'treated_unit="CA", treatment_time=1989)'
+            ),
             tags=["synth", "augmented", "scm", "bias-correction"],
-            reference="Ben-Michael, Feller & Rothstein (2021)",
+            reference=(
+                "Ben-Michael, Feller & Rothstein (2021) [@benmichael2021augmented]"
+            ),
         )
     )
 
@@ -16921,11 +20969,21 @@ def _build_registry() -> None:
                 ),
                 ParamSpec("data", "DataFrame", True),
                 ParamSpec("formula", "str", True, description="'y ~ x1 + x2'"),
+                ParamSpec(
+                    "vce",
+                    "str",
+                    False,
+                    "eim",
+                    "Variance of the ML estimates: 'eim' the inverse expected "
+                    "information (R spatialreg), 'oim' the inverse observed "
+                    "information (Stata spregress, ml)",
+                    ["eim", "oim"],
+                ),
             ],
             returns="EconometricResults with ρ (rho) parameter",
             example='sp.sar(W, data=df, formula="crime ~ income + education")',
             tags=["spatial", "sar", "lag", "ml", "weights"],
-            reference="Anselin (1988)",
+            reference="Anselin (1988) [@anselin1988spatial]",
         )
     )
 
@@ -16940,11 +20998,21 @@ def _build_registry() -> None:
                 ),
                 ParamSpec("data", "DataFrame", True),
                 ParamSpec("formula", "str", True),
+                ParamSpec(
+                    "vce",
+                    "str",
+                    False,
+                    "eim",
+                    "Variance of the ML estimates: 'eim' the inverse expected "
+                    "information (R spatialreg), 'oim' the inverse observed "
+                    "information (Stata spregress, ml)",
+                    ["eim", "oim"],
+                ),
             ],
             returns="EconometricResults with λ (lambda) parameter",
             example='sp.sem(W, data=df, formula="crime ~ income + education")',
             tags=["spatial", "sem", "error", "ml"],
-            reference="Anselin (1988)",
+            reference="Anselin (1988) [@anselin1988spatial]",
         )
     )
 
@@ -16966,7 +21034,7 @@ def _build_registry() -> None:
             returns="EconometricResults with ρ, β, θ, and effect decomposition",
             example='sp.sdm(W, data=df, formula="crime ~ income + education")',
             tags=["spatial", "sdm", "durbin", "spillover"],
-            reference="LeSage & Pace (2009)",
+            reference="LeSage & Pace (2009) [@lesage2009introduction]",
         )
     )
 
@@ -17017,7 +21085,7 @@ def _build_registry() -> None:
             ),
             example='sp.bootstrap(df, lambda d: d["y"].mean(), n_boot=2000)',
             tags=["bootstrap", "inference", "ci", "resampling"],
-            reference="Efron & Tibshirani (1993)",
+            reference="Efron & Tibshirani (1993) [@efron1993introduction]",
         )
     )
 
@@ -17136,11 +21204,26 @@ def _build_registry() -> None:
                 ),
                 ParamSpec("alpha", "float", False, 0.05, "Significance level"),
                 ParamSpec("seed", "int", False, None, "Bootstrap random seed"),
+                ParamSpec(
+                    "cluster",
+                    "str",
+                    False,
+                    None,
+                    "Column of cluster labels: with se_method='analytic' the influence "
+                    "function is summed within clusters (Stata teffects ra / ipwra, "
+                    "vce(cluster c)); with the bootstrap whole clusters are resampled",
+                ),
             ],
             returns="CausalResult",
-            example='sp.g_computation(df, y="wage", treat="trained", covariates=["age","edu"])',
+            example=(
+                'sp.g_computation(df, y="wage", treat="trained", '
+                'covariates=["age","edu"])'
+            ),
             tags=["g-computation", "g-formula", "standardization", "causal", "robins"],
-            reference="Robins (1986); Hernán & Robins (2020) ch. 13",
+            reference=(
+                "Robins (1986) [@robins1986new]; Hernán & Robins (2020) ch. 13 "
+                "[@hernan2020causal]"
+            ),
         )
     )
 
@@ -17205,7 +21288,9 @@ def _build_registry() -> None:
                     ),
                 ),
             ],
-            example='sp.front_door(df, y="y", treat="d", mediator="m", covariates=["x"])',
+            example=(
+                'sp.front_door(df, y="y", treat="d", mediator="m", covariates=["x"])'
+            ),
             tags=[
                 "front-door",
                 "pearl",
@@ -17213,7 +21298,10 @@ def _build_registry() -> None:
                 "mediator",
                 "unobserved-confounding",
             ],
-            reference="Pearl (1995); Fulcher et al. (2020)",
+            reference=(
+                "Pearl (1995) [@pearl1995causal]; Fulcher et al. (2020) "
+                "[@fulcher2020robust]"
+            ),
         )
     )
 
@@ -17322,7 +21410,10 @@ def _build_registry() -> None:
                 'time_varying=["L_lag"], baseline=["V"])'
             ),
             tags=["msm", "iptw", "time-varying", "robins", "g-methods", "causal"],
-            reference="Robins, Hernán & Brumback (2000); Cole & Hernán (2008)",
+            reference=(
+                "Robins, Hernán & Brumback (2000) [@robins2000marginal]; Cole & Hernán "
+                "(2008) [@cole2008constructing]"
+            ),
         )
     )
 
@@ -17350,6 +21441,32 @@ def _build_registry() -> None:
                     False,
                     description="Treatment-induced M-Y confounders",
                 ),
+                ParamSpec(
+                    "interaction",
+                    "bool",
+                    False,
+                    False,
+                    "Treatment x mediator product in the outcome model (Stata cmed's "
+                    "default); the means are then computed exactly, without Monte "
+                    "Carlo draws",
+                ),
+                ParamSpec(
+                    "confounder_models",
+                    "str | dict",
+                    False,
+                    None,
+                    "Model of each treatment-induced confounder: one family for all, "
+                    "or a dict {column: family}; default linear",
+                    ["linear", "logit", "poisson", "ologit"],
+                ),
+                ParamSpec(
+                    "mediator_model",
+                    "str",
+                    False,
+                    "linear",
+                    "Model of the mediator given treatment and covariates",
+                    ["linear", "logit", "poisson", "ologit"],
+                ),
             ],
             returns="CausalResult (IIE; IDE and Total in .detail)",
             example=(
@@ -17357,7 +21474,9 @@ def _build_registry() -> None:
                 'tv_confounders=["L"])'
             ),
             tags=["mediation", "interventional", "indirect-effect", "causal"],
-            reference="VanderWeele, Vansteelandt & Robins (2014)",
+            reference=(
+                "VanderWeele, Vansteelandt & Robins (2014) [@vanderweele2014effect]"
+            ),
         )
     )
 
@@ -17404,8 +21523,8 @@ def _build_registry() -> None:
             example='sp.proximal(df, y="y", treat="d", proxy_z=["z"], proxy_w=["w"])',
             tags=["proximal", "unobserved-confounding", "bridge", "causal", "2sls"],
             reference=(
-                "Tchetgen Tchetgen et al. (2020); Miao, Geng & Tchetgen Tchetgen "
-                "(2018)"
+                "Tchetgen Tchetgen et al. (2020) [@tchetgen2020introduction]; Miao, "
+                "Geng & Tchetgen Tchetgen (2018)"
             ),
             pre_conditions=[
                 "at least one treatment-side proxy Z (independent of outcome given U, "
@@ -17537,7 +21656,8 @@ def _build_registry() -> None:
             example='sp.principal_strat(df, y="y", treat="d", strata="s")',
             tags=["principal-stratification", "sace", "late", "compliance", "causal"],
             reference=(
-                "Frangakis & Rubin (2002); Zhang & Rubin (2003); Ding & Lu (2017)"
+                "Frangakis & Rubin (2002) [@frangakis2002principal]; Zhang & Rubin "
+                "(2003) [@zhang2003estimation]; Ding & Lu (2017) [@ding2017principal]"
             ),
             limitations=[
                 "Always-survivor SACE under encouragement design (Mealli "
@@ -17665,13 +21785,30 @@ def _build_registry() -> None:
                     "(control, treated) levels to contrast when the treatment "
                     "is not 0/1 (inference 'robust' or 'bootstrap').",
                 ),
+                ParamSpec(
+                    "treat_by_covariates",
+                    "bool | list",
+                    False,
+                    False,
+                    "Treatment x covariate products in the outcome and mediator models "
+                    "(cxd of Stata cmed): True for all covariates, or a list of names; "
+                    "'d:x' in covariates is the same",
+                ),
+                ParamSpec(
+                    "mediator_by_covariates",
+                    "bool | list",
+                    False,
+                    False,
+                    "Mediator x covariate products in the outcome model (cxm of Stata "
+                    "cmed): True or a list of names; 'm:x' in covariates is the same",
+                ),
             ],
             returns="MediationAnalysis with .NDE, .NIE, .total, .proportion_mediated",
             example='sp.mediate(df, y="y", treat="d", mediator="m")',
             tags=["mediation", "NDE", "NIE", "imai-keele-tingley", "causal"],
             reference=(
-                "Imai, Keele & Tingley (2010) Psych Methods; VanderWeele (2015) "
-                "Explanation in Causal Inference"
+                "Imai, Keele & Tingley (2010) Psych Methods [@imai2010general]; "
+                "VanderWeele (2015) Explanation in Causal Inference"
             ),
             pre_conditions=[
                 "binary treatment 0/1",
@@ -17912,8 +22049,8 @@ def _build_registry() -> None:
             ),
             tags=["bartik", "shift-share", "iv", "causal", "labor", "trade"],
             reference=(
-                "Adão, Kolesár & Morales (2019) QJE; Borusyak, Hull & Jaravel (2022) "
-                "ReStud"
+                "Adão, Kolesár & Morales (2019) QJE [@ado2019shift]; Borusyak, Hull & "
+                "Jaravel (2022) ReStud [@borusyak2022quasi]"
             ),
             pre_conditions=[
                 "pre-period shares are pre-determined (measured strictly before the "
@@ -18023,7 +22160,10 @@ def _build_registry() -> None:
                 FailureMode(
                     symptom="Posterior mass outside the plausible effect range",
                     exception="statspai.AssumptionWarning",
-                    remedy="Prior too wide — report sensitivity to prior_sd over {1, 5, 20} × OLS jump SE.",
+                    remedy=(
+                        "Prior too wide — report sensitivity to prior_sd over {1, 5, "
+                        "20} × OLS jump SE."
+                    ),
                     alternative="",
                 ),
             ],
@@ -18055,7 +22195,9 @@ def _build_registry() -> None:
                 ParamSpec("chains", "int", False, 4),
             ],
             returns="CausalResult with .posterior, .rhat, .ess_bulk, .divergences",
-            example='sp.bayes_fuzzy_rd(df, y="y", treat="d", running="score", cutoff=0.5)',
+            example=(
+                'sp.bayes_fuzzy_rd(df, y="y", treat="d", running="score", cutoff=0.5)'
+            ),
             tags=["bayes", "rd", "fuzzy", "late", "wald"],
             reference="Geneletti, O'Keeffe & Baio (2015); Chib & Jacobi (2016)",
             pre_conditions=[
@@ -18123,7 +22265,8 @@ def _build_registry() -> None:
             example='sp.bayes_mte(df, y="y", treat="d", instrument="z")',
             tags=["bayes", "mte", "heckman-vytlacil", "hte", "late"],
             reference=(
-                "Heckman & Vytlacil (2005, 2007); Brinch, Mogstad & Wiswall (2017)"
+                "Heckman & Vytlacil (2005, 2007) [@heckman2005structural]; Brinch, "
+                "Mogstad & Wiswall (2017) [@brinch2017beyond]"
             ),
             pre_conditions=[
                 "pymc installed",
@@ -18143,7 +22286,10 @@ def _build_registry() -> None:
             ],
             failure_modes=[
                 FailureMode(
-                    symptom="Propensity-score support thin — ATE endpoints {0,1} not covered",
+                    symptom=(
+                        "Propensity-score support thin — ATE endpoints {0,1} not "
+                        "covered"
+                    ),
                     exception="statspai.IdentificationFailure",
                     remedy=(
                         "Only report estimands on the supported P-range; ATE not "
@@ -18215,9 +22361,13 @@ def _build_registry() -> None:
                 ParamSpec("time_varying_covariates", "list", False),
             ],
             returns="TargetTrialProtocol",
-            example='sp.target_trial_protocol(eligibility="age>=50", treatment_strategies=["statin", "none"], assignment="treat", time_zero="enroll", followup_end="end", outcome="event")',
+            example=(
+                'sp.target_trial_protocol(eligibility="age>=50", '
+                'treatment_strategies=["statin", "none"], assignment="treat", '
+                'time_zero="enroll", followup_end="end", outcome="event")'
+            ),
             tags=["target_trial", "epidemiology", "observational", "JAMA"],
-            reference="Hernan & Robins (2016); JAMA (2022)",
+            reference="Hernan & Robins (2016) [@hernan2016using]; JAMA (2022)",
         )
     )
     register(
@@ -18240,7 +22390,10 @@ def _build_registry() -> None:
             ],
             returns="CloneCensorWeightResult",
             tags=["target_trial", "ccw", "longitudinal", "dynamic_strategy"],
-            reference="Cain et al. 2010; Hernan et al. 2016",
+            reference=(
+                "Cain et al. 2010 [@cain2010when]; Hernan et al. 2016 "
+                "[@hernan2016specifying]"
+            ),
         )
     )
     register(
@@ -18270,7 +22423,10 @@ def _build_registry() -> None:
             ],
             returns="IPCWResult",
             tags=["censoring", "weighting", "survival", "What If"],
-            reference="Robins & Finkelstein (2000); Cole & Hernan (2008)",
+            reference=(
+                "Robins & Finkelstein (2000) [@robins2000correcting]; Cole & Hernan "
+                "(2008) [@cole2008constructing]"
+            ),
         )
     )
 
@@ -18625,7 +22781,7 @@ def _build_registry() -> None:
             ],
             returns="SWIGGraph",
             tags=["dag", "swig", "counterfactual"],
-            reference="Richardson & Robins (2013)",
+            reference="Richardson & Robins (2013) [@richardson2013single]",
         )
     )
 
@@ -18636,7 +22792,8 @@ def _build_registry() -> None:
             category="causal_discovery",
             description=(
                 "Invariant Causal Prediction: infer direct parents of Y by "
-                "testing invariance of P(Y | X_S) across environments."
+                "testing invariance of P(Y | X_S) across environments, with a "
+                "linear fit or (method='nonlinear') an additive model."
             ),
             params=[
                 ParamSpec("X", "DataFrame", True),
@@ -18647,7 +22804,24 @@ def _build_registry() -> None:
                     "method", "str", False, "linear", enum=["linear", "nonlinear"]
                 ),
                 ParamSpec("max_subset_size", "int", False),
-                ParamSpec("test", "str", False, "anova", enum=["anova", "normal"]),
+                ParamSpec(
+                    "test",
+                    "str",
+                    False,
+                    None,
+                    "Residual test. Linear method: 'anova' (default) or 'normal'. "
+                    "Nonlinear method: 'ks' (default) or 'levene_wilcoxon'.",
+                    enum=["anova", "normal", "ks", "levene_wilcoxon"],
+                ),
+                ParamSpec(
+                    "regression",
+                    "str",
+                    False,
+                    None,
+                    "Fit of the nonlinear method: 'gam' (default) or 'linear'.",
+                    enum=["gam", "linear"],
+                ),
+                ParamSpec("gam_k", "int", False, 10, "Basis functions of each smooth."),
             ],
             returns="ICPResult",
             tags=["causal_discovery", "invariance", "icp"],
@@ -18675,7 +22849,10 @@ def _build_registry() -> None:
             ],
             returns="TransportWeightResult",
             tags=["transport", "external_validity", "weighting"],
-            reference="Stuart et al. (2011); Dahabreh et al. (2020)",
+            reference=(
+                "Stuart et al. (2011) [@stuart2011propensity]; Dahabreh et al. (2020) "
+                "[@dahabreh2020extending]"
+            ),
         )
     )
     register(
@@ -18735,7 +22912,10 @@ def _build_registry() -> None:
             ],
             returns="OPEResult",
             tags=["ope", "contextual_bandits", "rl"],
-            reference="Dudik, Langford & Li (2011); Swaminathan & Joachims (2015)",
+            reference=(
+                "Dudik, Langford & Li (2011); Swaminathan & Joachims (2015) "
+                "[@swaminathan2015counterfactual]"
+            ),
         )
     )
 
@@ -18762,7 +22942,7 @@ def _build_registry() -> None:
             ],
             returns="CEVAEResult",
             tags=["neural_causal", "vae", "latent_confounder"],
-            reference="Louizos et al. (2017)",
+            reference="Louizos et al. (2017) [@louizos2017causal]",
         )
     )
 
@@ -18797,7 +22977,7 @@ def _build_registry() -> None:
                 "What If",
                 "bang_robins",
             ],
-            reference="Robins (1986); Bang & Robins (2005)",
+            reference="Robins (1986) [@robins1986new]; Bang & Robins (2005)",
         )
     )
 
@@ -18857,7 +23037,10 @@ def _build_registry() -> None:
             returns="OR2x2Result",
             example="sp.epi.odds_ratio(50, 20, 30, 40)",
             tags=["epidemiology", "odds_ratio", "2x2", "contingency"],
-            reference="Woolf (1955); Rothman, Greenland & Lash (2008)",
+            reference=(
+                "Woolf (1955) [@woolf1955estimating]; Rothman, Greenland & Lash (2008) "
+                "[@rothman2008modern]"
+            ),
         )
     )
     register(
@@ -18890,7 +23073,9 @@ def _build_registry() -> None:
             returns="RR2x2Result",
             example="sp.epi.relative_risk(50, 950, 10, 990)",
             tags=["epidemiology", "relative_risk", "risk_ratio"],
-            reference="Katz (1978); Rothman, Greenland & Lash (2008)",
+            reference=(
+                "Katz (1978); Rothman, Greenland & Lash (2008) [@rothman2008modern]"
+            ),
         )
     )
     register(
@@ -18994,7 +23179,10 @@ def _build_registry() -> None:
             ],
             returns="MantelHaenszelResult",
             tags=["epidemiology", "stratification", "mantel_haenszel", "confounding"],
-            reference="Mantel & Haenszel (1959); Robins, Breslow & Greenland (1986)",
+            reference=(
+                "Mantel & Haenszel (1959) [@mantel1959statistical]; Robins, Breslow & "
+                "Greenland (1986)"
+            ),
         )
     )
     register(
@@ -19011,7 +23199,10 @@ def _build_registry() -> None:
             ],
             returns="tuple (chi2, p_value)",
             tags=["epidemiology", "homogeneity", "stratification"],
-            reference="Breslow & Day (1980); Tarone (1985)",
+            reference=(
+                "Breslow & Day (1980) [@breslow1980statistical]; Tarone (1985) "
+                "[@tarone1985heterogeneity]"
+            ),
         )
     )
     register(
@@ -19050,7 +23241,7 @@ def _build_registry() -> None:
             ],
             returns="StandardizedRateResult",
             tags=["epidemiology", "standardization", "age_adjustment"],
-            reference="Rothman, Greenland & Lash (2008) ch. 3",
+            reference="Rothman, Greenland & Lash (2008) ch. 3 [@rothman2008modern]",
         )
     )
     register(
@@ -19152,7 +23343,7 @@ def _build_registry() -> None:
             ],
             returns="PleiotropyResult",
             tags=["mendelian_randomization", "egger", "pleiotropy"],
-            reference="Bowden et al. (2015)",
+            reference="Bowden et al. (2015) [@bowden2015mendelian]",
         )
     )
     register(
@@ -19210,7 +23401,7 @@ def _build_registry() -> None:
             ],
             returns="SteigerResult",
             tags=["mendelian_randomization", "directionality", "steiger"],
-            reference="Hemani et al. (2017)",
+            reference="Hemani et al. (2017) [@hemani2017orienting]",
         )
     )
     register(
@@ -19232,7 +23423,7 @@ def _build_registry() -> None:
             ],
             returns="MRPressoResult",
             tags=["mendelian_randomization", "outlier_detection", "presso"],
-            reference="Verbanck et al. (2018)",
+            reference="Verbanck et al. (2018) [@verbanck2018detection]",
         )
     )
     register(
@@ -19253,7 +23444,7 @@ def _build_registry() -> None:
             ],
             returns="RadialResult",
             tags=["mendelian_randomization", "radial", "outlier_detection"],
-            reference="Bowden et al. (2018)",
+            reference="Bowden et al. (2018) [@bowden2018improving]",
         )
     )
 
@@ -19306,7 +23497,9 @@ def _build_registry() -> None:
                 "ipw",
                 "dynamic_regime",
             ],
-            reference="Hernan & Robins (2020) Causal Inference: What If",
+            reference=(
+                "Hernan & Robins (2020) Causal Inference: What If [@hernan2020causal]"
+            ),
         )
     )
     register(
@@ -19399,7 +23592,10 @@ def _build_registry() -> None:
             returns="EstimatorRecommendation",
             example="sp.dag('X -> Y; Z -> X; Z -> Y').recommend_estimator('X', 'Y')",
             tags=["dag", "identification", "estimator_recommendation"],
-            reference="Pearl (2009); Greenland, Pearl & Robins (1999)",
+            reference=(
+                "Pearl (2009) [@pearl2009causality]; Greenland, Pearl & Robins (1999) "
+                "[@greenland1999causal]"
+            ),
         )
     )
 
@@ -19475,7 +23671,9 @@ def _build_registry() -> None:
                 "q.identify(); q.estimate(); q.report()"
             ),
             tags=["workflow", "estimand", "DSL", "target_trial", "identification"],
-            reference="Hernan (2016); Angrist & Pischke (2008)",
+            reference=(
+                "Hernan & Robins (2016) [@hernan2016using]; Angrist & Pischke (2008)"
+            ),
         )
     )
 
@@ -19540,7 +23738,7 @@ def _build_registry() -> None:
                 "f_statistic",
                 "weak_iv",
             ],
-            reference="Staiger & Stock (1997)",
+            reference="Staiger & Stock (1997) [@staiger1997instrumental]",
         )
     )
 
@@ -19581,7 +23779,7 @@ def _build_registry() -> None:
                 "sensitivity",
                 "specificity",
             ],
-            reference="Altman & Bland (1994)",
+            reference="Altman & Bland (1994) [@altman1994statistics]",
         )
     )
     register(
@@ -19624,7 +23822,7 @@ def _build_registry() -> None:
             ],
             returns="ROCResult",
             tags=["epidemiology", "ROC", "AUC", "binary_classification"],
-            reference="Hanley & McNeil (1982)",
+            reference="Hanley & McNeil (1982) [@hanley1982meaning]",
         )
     )
     register(
@@ -19649,7 +23847,7 @@ def _build_registry() -> None:
             ],
             returns="KappaResult",
             tags=["epidemiology", "agreement", "kappa", "inter_rater_reliability"],
-            reference="Cohen (1960); Landis & Koch (1977)",
+            reference="Cohen (1960) [@cohen1960coefficient]; Landis & Koch (1977)",
         )
     )
 
@@ -19911,8 +24109,10 @@ def _build_registry() -> None:
             example="sp.did(df, ...).sensitivity()",
             tags=["sensitivity", "robustness", "evalue", "oster", "rosenbaum"],
             reference=(
-                "VanderWeele & Ding (2017); Oster (2019); "
-                "Rosenbaum (2002); Cinelli & Hazlett (2020)"
+                "VanderWeele & Ding (2017) [@vanderweele2017sensitivity]; Oster (2019) "
+                "[@oster2019unobservable]; Rosenbaum (2002) "
+                "[@rosenbaum2002observational]; Cinelli & Hazlett (2020) "
+                "[@cinelli2020making]"
             ),
         )
     )
@@ -19952,7 +24152,10 @@ def _build_registry() -> None:
                 "surrogates=['s1','s2'], long_term_outcome='Y')"
             ),
             tags=["surrogate", "long_term", "causal", "ate"],
-            reference=("Athey, Chetty, Imbens & Kang (2019). NBER WP 26463."),
+            reference=(
+                "Athey, Chetty, Imbens & Kang (2019). NBER WP 26463 "
+                "[@athey2019surrogate]."
+            ),
         )
     )
 
@@ -20016,7 +24219,10 @@ def _build_registry() -> None:
             ],
             returns="EvidenceSynthesisResult",
             tags=["transport", "rwe", "synthesis"],
-            reference="arXiv:2511.19735 (2025); Dahabreh et al. 2020.",
+            reference=(
+                "arXiv:2511.19735 (2025); Dahabreh et al. 2020 "
+                "[@dahabreh2020extending]."
+            ),
         )
     )
     register(
@@ -20093,8 +24299,10 @@ def _build_registry() -> None:
             name="causal_bandit",
             category="causal_rl",
             description=(
-                "Bareinboim-Forney-Pearl contextual causal bandit: pick the optimal "
-                "arm by Monte-Carlo estimation of E[Y(a) | context]."
+                "Pick the best arm by Monte Carlo: call the user's reward_fn "
+                "n_samples times per arm and take the highest mean. Not an online "
+                "bandit and not the algorithm of Bareinboim, Forney & Pearl (2015), "
+                "which conditions on the agent's intended arm."
             ),
             params=[
                 ParamSpec("arms", "list", True),
@@ -20105,8 +24313,8 @@ def _build_registry() -> None:
             returns="CausalBanditResult",
             tags=["causal_rl", "bandit", "pearl"],
             reference=(
-                "Bareinboim, Forney & Pearl (NeurIPS 2015). 'Bandits with Unobserved "
-                "Confounders: A Causal Approach.'"
+                "Related work, not implemented: Bareinboim, Forney & Pearl "
+                "(NeurIPS 2015) [@bareinboim2015bandits]."
             ),
         )
     )
@@ -20159,7 +24367,9 @@ def _build_registry() -> None:
             name="dl_propensity_score",
             category="causal",
             description=(
-                "Neural-net propensity score estimator (arXiv:2404.04794, 2024)."
+                "Propensity scores from a scikit-learn MLPClassifier, clipped to "
+                "[0.02, 0.98]. Not the balance-calibrated network (LBC-Net) of "
+                "arXiv:2404.04794."
             ),
             params=[
                 ParamSpec("data", "DataFrame", True),
@@ -20169,7 +24379,7 @@ def _build_registry() -> None:
             ],
             returns="ndarray",
             tags=["propensity", "neural_net", "matching"],
-            reference="arXiv:2404.04794 (2024).",
+            reference="Related work, not implemented: arXiv:2404.04794 (2024).",
         )
     )
 
@@ -20179,9 +24389,12 @@ def _build_registry() -> None:
             name="conformal_continuous",
             category="conformal_causal",
             description=(
-                "Split-conformal prediction bands for continuous-treatment "
-                "dose-response curves (Schröder, Frauen, Schweisthal, Heß, Melnychuk, "
-                "Feuerriegel 2024, arXiv:2407.03094)."
+                "Split-conformal prediction bands for the outcome at chosen doses "
+                "of a continuous treatment: an outcome regression plus the absolute "
+                "residual quantile of a calibration split. Coverage holds for doses "
+                "drawn as in the data. It does not include the propensity-shift "
+                "calibration of arXiv:2407.03094, so coverage at an assigned dose is "
+                "not guaranteed."
             ),
             params=[
                 ParamSpec("data", "DataFrame", True),
@@ -20193,7 +24406,7 @@ def _build_registry() -> None:
             ],
             returns="ContinuousConformalResult",
             tags=["conformal", "continuous_treatment", "dose_response"],
-            reference="arXiv:2407.03094 (2024).",
+            reference="Related work, not implemented: arXiv:2407.03094 (2024).",
         )
     )
     register(
@@ -20225,8 +24438,11 @@ def _build_registry() -> None:
             name="sharp_ope_unobserved",
             category="ope",
             description=(
-                "Sharp bounds on off-policy value under unobserved confounding "
-                "via the marginal-sensitivity Gamma-model (Kallus, Mao, Uehara 2025)."
+                "Bounds on an off-policy value when an unrecorded variable may "
+                "have moved the odds of the logged action by up to gamma (marginal "
+                "sensitivity model). Default: quantile balancing, sharp when the "
+                "reward quantile given the covariates is right. method='hajek' is "
+                "the normalised box bound. No standard errors."
             ),
             params=[
                 ParamSpec("data", "DataFrame", True),
@@ -20235,10 +24451,30 @@ def _build_registry() -> None:
                 ParamSpec("logging_prob", "str", True),
                 ParamSpec("target_prob", "str", True),
                 ParamSpec("gamma", "float", False, 1.5),
+                ParamSpec(
+                    "covariates",
+                    "list",
+                    False,
+                    None,
+                    "Covariates of the reward quantile that the weights balance. "
+                    "None fits one quantile per action: valid, wider than sharp.",
+                ),
+                ParamSpec(
+                    "method",
+                    "str",
+                    False,
+                    "quantile_balancing",
+                    "'quantile_balancing', 'hajek' (normalised box) or 'ratio_box' "
+                    "(unnormalised, the only bound before 1.61).",
+                ),
             ],
             returns="SharpOPEResult",
-            tags=["ope", "sensitivity", "sharp", "bandit"],
-            reference="Hess, Frauen, Melnychuk & Feuerriegel (arXiv:2502.13022, 2025).",
+            tags=["ope", "sensitivity", "bounds", "bandit"],
+            reference=(
+                "Dorn & Guo (2023, JASA) [@dorn2023sharp]; Zhao, Small & "
+                "Bhattacharya (2019, JRSS-B) [@zhao2019sensitivity]; Hess, Frauen, "
+                "Melnychuk & Feuerriegel (arXiv:2502.13022) [@hess2025efficient]."
+            ),
         )
     )
     register(
@@ -20284,7 +24520,7 @@ def _build_registry() -> None:
             ],
             returns="NetworkHTEResult",
             tags=["interference", "network", "hte", "orthogonal"],
-            reference="Wu & Yuan (arXiv:2509.18484, 2025).",
+            reference="Wu & Yuan (arXiv:2509.18484, 2025) [@wu2025estimating].",
         )
     )
     register(
@@ -20304,7 +24540,9 @@ def _build_registry() -> None:
             ],
             returns="InwardOutwardResult",
             tags=["interference", "spillover", "directional"],
-            reference="Fang, Airoldi & Forastiere (arXiv:2506.06615, 2025).",
+            reference=(
+                "Fang, Airoldi & Forastiere (arXiv:2506.06615, 2025) [@fang2025inward]."
+            ),
         )
     )
 
@@ -20314,11 +24552,14 @@ def _build_registry() -> None:
             name="bayes_regress",
             category="bayes",
             description=(
-                "Bayesian regression by MCMC with a normal prior on the "
-                "coefficients: Gaussian linear (independent or conjugate "
-                "prior), Student-t errors, logit (also grouped binomial), "
-                "probit, ordered probit and logit, Poisson, negative "
-                "binomial, tobit and quantile regression. NumPy samplers "
+                "Bayesian regression by MCMC: Gaussian linear (independent "
+                "or conjugate prior), Student-t and skew-normal errors, "
+                "logit (also grouped binomial), probit, ordered probit and "
+                "logit, adjacent-category logit, Poisson, negative "
+                "binomial, tobit and quantile regression. Normal prior by "
+                "default, Student-t, Cauchy, Laplace or flat by coefficient; "
+                "inequality constraints; weights, a variance function and "
+                "AR or MA errors for linear models. NumPy samplers "
                 "(Gibbs, data augmentation, Metropolis); no PyMC needed. "
                 "Returns draws, credible intervals, effective sample sizes, "
                 "convergence diagnostics, the log marginal likelihood, and "
@@ -20347,6 +24588,8 @@ def _build_registry() -> None:
                         "tobit",
                         "quantile",
                         "mlogit",
+                        "skewnormal",
+                        "acat",
                     ],
                 ),
                 ParamSpec(
@@ -20471,7 +24714,7 @@ def _build_registry() -> None:
                     False,
                     "mcmc",
                     "'vb': mean-field variational Bayes (model='normal')",
-                    ["mcmc", "vb"],
+                    ["mcmc", "vb", "subsample"],
                 ),
                 ParamSpec(
                     "inits",
@@ -20570,9 +24813,14 @@ def _build_registry() -> None:
                 "longitudinal / panel data: random intercepts and slopes "
                 "with an inverse-Wishart prior on their covariance. Normal "
                 "outcomes by the blocked Gibbs sampler of Chib and Carlin "
-                "(1999); logit and Poisson outcomes by Metropolis within "
-                "Gibbs. NumPy only. Returns the posterior of the fixed "
-                "effects, variance components and every group's effects."
+                "(1999), with Student-t errors or an error variance per group "
+                "if asked; 0/1 logit by a Polya-Gamma Gibbs sampler; counts by "
+                "Metropolis within Gibbs, with an optional observation-level "
+                "error. unit_regressors= lets group characteristics shift the "
+                "coefficients (hierarchical linear model, R "
+                "bayesm::rhierLinearModel). Keeps the draws of every group's "
+                "effects, so sp.poststratify gives MRP and "
+                "sp.avg_predictions includes them."
             ),
             params=[
                 ParamSpec(
@@ -20586,8 +24834,9 @@ def _build_registry() -> None:
                     "str",
                     False,
                     "normal",
-                    "Outcome family",
-                    ["normal", "logit", "poisson"],
+                    "Outcome family; 't' is Student-t errors with dof degrees of "
+                    "freedom",
+                    ["normal", "logit", "poisson", "negbin", "t"],
                 ),
                 ParamSpec("random_intercept", "bool", False, True),
                 ParamSpec("prior_mean", "float | list", False, 0.0),
@@ -20656,6 +24905,76 @@ def _build_registry() -> None:
                     False,
                     "Keep the burn-in iterations in result.burnin_draws; never used "
                     "in the summaries",
+                ),
+                ParamSpec(
+                    "error_variance",
+                    "str",
+                    False,
+                    "common",
+                    "family='normal': 'common' error variance, or one per 'group' with "
+                    "the prior group_variance_prior (R bayesm::rhierLinearModel), "
+                    "reported in result.group_sigma2",
+                    enum=["common", "group"],
+                ),
+                ParamSpec(
+                    "group_variance_prior",
+                    "tuple",
+                    False,
+                    None,
+                    "(df, scale) of the group variances, sigma2_i ~ df * scale_i / "
+                    "chi2(df); scale a number or one per group. Default (3, var(y_i))",
+                ),
+                ParamSpec(
+                    "unit_regressors",
+                    "list[str]",
+                    False,
+                    None,
+                    "Columns describing the groups that shift the mean of every random "
+                    "coefficient, reported as <term>:<column>; their coefficients have "
+                    "the prior delta_prior, scaled by the covariance of the random "
+                    "effects",
+                ),
+                ParamSpec(
+                    "delta_prior",
+                    "tuple",
+                    False,
+                    None,
+                    "(mean, precision) of the matrix-normal prior of the coefficients "
+                    "on (1, unit_regressors) given D; default (0, 0.01) with "
+                    "unit_regressors",
+                ),
+                ParamSpec(
+                    "obs_error",
+                    "bool",
+                    False,
+                    False,
+                    "family='poisson' or 'logit': add a normal error with variance "
+                    "sigma2 to the linear index of every row (overdispersion; R "
+                    "MCMCpack::MCMChpoisson / MCMChlogit)",
+                ),
+                ParamSpec(
+                    "dof", "float", False, 5.0, "Degrees of freedom of family='t'"
+                ),
+                ParamSpec(
+                    "sampler",
+                    "str",
+                    False,
+                    "auto",
+                    "family='logit': 'polya-gamma' Gibbs sampler, random-walk "
+                    "'metropolis', or 'auto' (Polya-Gamma for a 0/1 outcome, "
+                    "Metropolis for grouped binomial data). family='normal': "
+                    "'collapsed' draws the covariance with the group effects "
+                    "integrated out (better mixing for small variance components)",
+                    enum=["auto", "metropolis", "polya-gamma", "collapsed"],
+                ),
+                ParamSpec(
+                    "keep_random",
+                    "bool",
+                    False,
+                    None,
+                    "Keep every draw of the group effects (result.random_draws), "
+                    "needed by predictions for a group. Default: up to ten million "
+                    "numbers",
                 ),
             ],
             returns="BayesMixedResult",
@@ -20890,6 +25209,34 @@ def _build_registry() -> None:
                     "Keep the burn-in iterations in result.burnin_draws; never used "
                     "in the summaries",
                 ),
+                ParamSpec(
+                    "in_mean",
+                    "bool",
+                    False,
+                    False,
+                    "Stochastic volatility in mean: y_t = x_t'b + alpha exp(h_t) + "
+                    "exp(h_t / 2) e_t, with exact block draws of the log variances",
+                    None,
+                ),
+                ParamSpec(
+                    "in_mean_prior",
+                    "tuple",
+                    False,
+                    (0.0, 100.0),
+                    "(mean, variance) of the normal prior of alpha, the in-mean "
+                    "coefficient",
+                    None,
+                ),
+                ParamSpec(
+                    "correct_mixture",
+                    "bool",
+                    False,
+                    False,
+                    "Remove the normal-mixture approximation of the log "
+                    "chi-square error with a Metropolis step (R stochvol expert "
+                    "option correct_model_misspecification)",
+                    None,
+                ),
             ],
             returns="BayesRegressResult",
             example="sp.stochvol(returns, seed=1).model_info['volatility']",
@@ -20981,6 +25328,26 @@ def _build_registry() -> None:
                     False,
                     "Keep the burn-in iterations in result.burnin_draws; never used "
                     "in the summaries",
+                ),
+                ParamSpec(
+                    "log_prior",
+                    "callable",
+                    False,
+                    None,
+                    "Own prior: function of a dict of the reported parameters "
+                    "returning the log joint density (-inf outside); replaces "
+                    "mean_prior, sigma2_prior and the uniform AR / MA prior inside the "
+                    "stationary and invertible region",
+                    None,
+                ),
+                ParamSpec(
+                    "init",
+                    "str",
+                    False,
+                    "stationary",
+                    "Likelihood of the start: exact stationary, or conditional on the "
+                    "first p values with zero earlier shocks",
+                    ["stationary", "conditional"],
                 ),
             ],
             returns="BayesRegressResult",
@@ -21145,6 +25512,45 @@ def _build_registry() -> None:
                     False,
                     "Keep the burn-in iterations in result.burnin_draws; never used "
                     "in the summaries",
+                ),
+                ParamSpec(
+                    "chid",
+                    "str",
+                    False,
+                    None,
+                    "Long form (one row per case and alternative): case identifier. "
+                    "The formula then lists attributes that vary over the "
+                    "alternatives, one coefficient each (R bayesm::rmnpGibbs, Stata "
+                    "cmmprobit)",
+                ),
+                ParamSpec(
+                    "alt",
+                    "str",
+                    False,
+                    None,
+                    "Long form: column naming the alternatives",
+                ),
+                ParamSpec(
+                    "case_vars",
+                    "list[str]",
+                    False,
+                    None,
+                    "Long form: variables constant within a case, one coefficient per "
+                    "alternative but the base",
+                ),
+                ParamSpec(
+                    "base",
+                    "str | int",
+                    False,
+                    None,
+                    "Long form: base alternative (default: the first in sorted order)",
+                ),
+                ParamSpec(
+                    "constants",
+                    "bool",
+                    False,
+                    True,
+                    "Long form: a constant for every alternative but the base",
                 ),
             ],
             returns="BayesRegressResult",
@@ -22544,8 +26950,9 @@ def _build_registry() -> None:
                     "auto",
                     "Candidate split points: sample quantiles or equally spaced "
                     "over the range; auto = quantile for bcf, uniform for bart "
-                    "(dbarts useQuantiles = FALSE)",
-                    enum=["auto", "quantile", "uniform"],
+                    "(dbarts useQuantiles = FALSE). range = equally spaced also "
+                    "for covariates with few values, as dbarts does",
+                    enum=["auto", "quantile", "uniform", "range"],
                 ),
                 ParamSpec(
                     "inits",
@@ -22706,7 +27113,7 @@ def _build_registry() -> None:
                     False,
                     "lasso",
                     "Prior on the slopes",
-                    ["lasso", "ssvs", "horseshoe"],
+                    ["lasso", "ssvs", "pointmass", "horseshoe"],
                 ),
                 ParamSpec(
                     "global_scale",
@@ -23207,6 +27614,15 @@ def _build_registry() -> None:
                     "beta_known", "matrix", False, None, "Known cointegrating vectors"
                 ),
                 ParamSpec("loading", "matrix", False, None, "A in alpha = A psi"),
+                ParamSpec(
+                    "restricted_vectors",
+                    "int",
+                    False,
+                    None,
+                    "With beta=: only this number (below rank) of the cointegrating "
+                    "vectors lies in the span of H, the others are free (the "
+                    "hypothesis of urca::bh6lrtest)",
+                ),
             ],
             returns="JohansenLRTest",
             example="sp.johansen_lrtest(df, rank=1, beta_known=[1, -1, 0])",
@@ -23250,8 +27666,9 @@ def _build_registry() -> None:
                     False,
                     "auto",
                     "Initial state when x0 / P0 are not given; 'exact' is "
-                    "the exact diffuse filter",
-                    ["auto", "stationary", "diffuse", "exact"],
+                    "the exact diffuse filter, 'steady_state' the limit of the "
+                    "filter's own covariance",
+                    ["auto", "stationary", "diffuse", "exact", "steady_state"],
                 ),
                 ParamSpec("kappa", "float", False, 1e7, "Diffuse prior variance"),
                 ParamSpec(
@@ -23806,6 +28223,38 @@ def _build_registry() -> None:
                     False,
                     "Keep the burn-in iterations in result.burnin_draws; never used "
                     "in the summaries",
+                ),
+                ParamSpec(
+                    "errors",
+                    "str",
+                    False,
+                    "normal",
+                    "Distribution of the two errors: bivariate normal, or 'dp' for a "
+                    "Dirichlet process mixture of normals (R bayesm::rivDP), robust to "
+                    "skewed and heavy-tailed errors",
+                    enum=["normal", "dp"],
+                ),
+                ParamSpec(
+                    "alpha",
+                    "float",
+                    False,
+                    1.0,
+                    "errors='dp': concentration of the process",
+                ),
+                ParamSpec(
+                    "alpha_prior",
+                    "tuple",
+                    False,
+                    None,
+                    "errors='dp': Gamma (shape, rate) prior of the concentration, then "
+                    "sampled",
+                ),
+                ParamSpec(
+                    "max_components",
+                    "int",
+                    False,
+                    None,
+                    "errors='dp': cap on the number of clusters (default min(n, 50))",
                 ),
             ],
             returns="BayesRegressResult",
@@ -25034,6 +29483,18 @@ def _build_registry() -> None:
                     "by", "str | list", False, None, "Also report within these columns"
                 ),
                 ParamSpec("level", "float", False, 0.95, "Interval mass"),
+                ParamSpec(
+                    "new_groups",
+                    "str",
+                    False,
+                    "error",
+                    "sp.bayes_mixed fits: cells of a group with no observation in the "
+                    "survey. 'error' refuses, 'sample' draws the group's effects from "
+                    "the "
+                    "estimated distribution of the groups, 'zero' puts it at the "
+                    "centre",
+                    enum=["error", "sample", "zero"],
+                ),
             ],
             returns="PoststratResult",
             example="sp.poststratify(fit, cells, count='N')",
@@ -25470,8 +29931,8 @@ def _build_registry() -> None:
             ),
             tags=["bayes", "did", "staggered", "hierarchical", "posterior"],
             reference=(
-                "Callaway & Sant'Anna (2021); Gelman & Hill (2006) hierarchical "
-                "models"
+                "Callaway & Sant'Anna (2021) [@callaway2021difference]; Gelman & Hill "
+                "(2006) hierarchical models [@gelman2006data]"
             ),
             pre_conditions=[
                 "pymc installed (pip install 'statspai[bayes]')",
@@ -25555,7 +30016,10 @@ def _build_registry() -> None:
                 "instrument='quarter_of_birth')"
             ),
             tags=["bayes", "iv", "2sls", "weak-iv", "posterior"],
-            reference="Kleibergen & Zivot (2003); Chen et al. (2018) weak-IV Bayesian",
+            reference=(
+                "Kleibergen & Zivot (2003) [@kleibergen2003bayesian]; Chen et al. "
+                "(2018) weak-IV Bayesian"
+            ),
             pre_conditions=[
                 "pymc installed",
                 "instrument column(s) exist; exclusion restriction is defensible a "
@@ -25634,7 +30098,10 @@ def _build_registry() -> None:
                 "exposures=['beta_ldl','beta_hdl'])"
             ),
             tags=["mr", "mvmr", "multivariable", "mendelian"],
-            reference="Sanderson et al. (IJE 2019); Yao et al. (arXiv:2509.11519).",
+            reference=(
+                "Sanderson et al. (IJE 2019) [@sanderson2019examination]; Yao et al. "
+                "(arXiv:2509.11519)."
+            ),
         )
     )
 
@@ -25655,7 +30122,10 @@ def _build_registry() -> None:
             ],
             returns="MediationMRResult",
             tags=["mr", "mediation", "two_step"],
-            reference="Burgess, Daniel, Butterworth, Thompson (IJE 2015).",
+            reference=(
+                "Burgess, Daniel, Butterworth, Thompson (IJE 2015) "
+                "[@burgess2015network]."
+            ),
         )
     )
 
@@ -25709,8 +30179,8 @@ def _build_registry() -> None:
             returns="MRBMAResult",
             tags=["mr", "bma", "bayesian", "model_averaging"],
             reference=(
-                "Zuber, Colijn, Klaver & Burgess (Nat Commun 11:29, 2020; "
-                "doi:10.1038/s41467-019-13870-3)."
+                "Zuber, Colijn, Klaver & Burgess (Nat Commun 11:29, 2020 "
+                "[@zuber2020selecting]; doi:10.1038/s41467-019-13870-3)."
             ),
         )
     )
@@ -25845,7 +30315,10 @@ def _build_registry() -> None:
                 "weak_instruments",
                 "pleiotropy",
             ],
-            reference="Wang, Zhao, Bowden, Hemani et al. (2021) PLoS Genet 17(6).",
+            reference=(
+                "Wang, Zhao, Bowden, Hemani et al. (2021) PLoS Genet 17(6) "
+                "[@wang2021causal]."
+            ),
         )
     )
     register(
@@ -25880,7 +30353,7 @@ def _build_registry() -> None:
                 "sparse_pleiotropy",
                 "bic",
             ],
-            reference="Xue, Shen & Pan (2021) AJHG 108(7).",
+            reference="Xue, Shen & Pan (2021) AJHG 108(7) [@xue2021constrained].",
         )
     )
     register(
@@ -25940,8 +30413,8 @@ def _build_registry() -> None:
                 "outlier_resistant",
             ],
             reference=(
-                "Zhao, Wang, Hemani, Bowden & Small (2020) "
-                "Annals of Statistics 48(3)."
+                "Zhao, Wang, Hemani, Bowden & Small (2020) Annals of Statistics 48(3) "
+                "[@zhao2020statistical]."
             ),
         )
     )
@@ -25997,7 +30470,8 @@ def _build_registry() -> None:
             ),
             tags=["bcf", "longitudinal", "panel", "hte"],
             reference=(
-                "Prevot, Häring, Nichols, Holmes & Ganjgahi (arXiv:2508.08418, 2025)."
+                "Prevot, Häring, Nichols, Holmes & Ganjgahi (arXiv:2508.08418, 2025) "
+                "[@prevot2025hierarchical]."
             ),
         )
     )
@@ -26021,7 +30495,7 @@ def _build_registry() -> None:
             returns="LPCMCIResult",
             example="sp.lpcmci(df, variables=['gdp','inflation'], tau_max=4)",
             tags=["causal_discovery", "time_series", "latent", "lpcmci"],
-            reference="Gerhardus & Runge (NeurIPS 2020).",
+            reference="Gerhardus & Runge (NeurIPS 2020) [@gerhardus2020high].",
         )
     )
     register(
@@ -26045,7 +30519,7 @@ def _build_registry() -> None:
             returns="DYNOTEARSResult",
             example="sp.dynotears(df, lag=2)",
             tags=["causal_discovery", "time_series", "notears", "svar"],
-            reference="Pamfil et al. (AISTATS 2020).",
+            reference="Pamfil et al. (AISTATS 2020) [@pamfil2020dynotears].",
         )
     )
 
@@ -26149,7 +30623,9 @@ def _build_registry() -> None:
                 "protected='gender')"
             ),
             tags=["fairness", "preprocessing", "residualize"],
-            reference="Chen & Zhu (arXiv:2403.17852v3, 2024).",
+            reference=(
+                "Chen & Zhu (arXiv:2403.17852v3, 2024) [@chen2024counterfactual]."
+            ),
         )
     )
 
@@ -26190,7 +30666,7 @@ def _build_registry() -> None:
             ],
             returns="FairnessResult",
             tags=["fairness", "equalized_odds", "audit"],
-            reference="Hardt, Price, Srebro (2016), NeurIPS.",
+            reference="Hardt, Price, Srebro (2016), NeurIPS [@hardt2016equality].",
         )
     )
 
@@ -26242,7 +30718,7 @@ def _build_registry() -> None:
             tags=["surrogate", "long_term", "proximal", "unobserved_confounding"],
             reference=(
                 "Imbens, Kallus, Mao & Wang (2025). JRSS-B 87(2), 362-388. "
-                "arXiv:2202.07234."
+                "arXiv:2202.07234 [@imbens2025long]."
             ),
         )
     )
@@ -26377,7 +30853,10 @@ def _build_registry() -> None:
                 ),
             ],
             returns="CausalResult",
-            example='sp.gardner_did(df, y="wage", group="county", time="year", first_treat="first_treat", event_study=True)',
+            example=(
+                'sp.gardner_did(df, y="wage", group="county", time="year", '
+                'first_treat="first_treat", event_study=True)'
+            ),
             tags=["did", "causal", "staggered", "two-stage", "did2s"],
             reference=(
                 "Gardner (2022) arXiv:2207.05943 [@gardner2022twostage]; Butts & "
@@ -26460,7 +30939,7 @@ def _build_registry() -> None:
             tags=["dml", "causal", "model_averaging", "ensemble", "plr"],
             reference=(
                 "Ahrens, Hansen, Schaffer & Wiemann (2025). JAE 40(3):249-269. DOI "
-                "10.1002/jae.3103."
+                "10.1002/jae.3103 [@ahrens2025model]."
             ),
         )
     )
@@ -26693,9 +31172,10 @@ def _build_registry() -> None:
                 "long_panel",
             ],
             reference=(
-                "Clarke & Polselli (2025) Econometrics Journal 29(1) 69-86, "
-                "DOI 10.1093/ectj/utaf011; "
-                "Chernozhukov et al. (2018); Cameron & Miller (2015)."
+                "Clarke & Polselli (2025) Econometrics Journal 29(1) 69-86, DOI "
+                "10.1093/ectj/utaf011 [@clarke2025double]; Chernozhukov et al. (2018) "
+                "[@chernozhukov2018double]; Cameron & Miller (2015) "
+                "[@cameron2015practitioner]."
             ),
             pre_conditions=[
                 "long panel: at least unit and outcome columns; include_time_fe=True "
@@ -26710,7 +31190,10 @@ def _build_registry() -> None:
                 "Conditional unconfoundedness within unit: E[ε_it | X_it, α_i, λ_t] = "
                 "0",
                 "Strict exogeneity conditional on covariates (weaker than standard FE)",
-                "Nuisance learners converge fast enough (op(n^{-1/4})) after within-transform",
+                (
+                    "Nuisance learners converge fast enough (op(n^{-1/4})) after "
+                    "within-transform"
+                ),
                 "Cluster-robust inference valid: ≥ 30 units; no cross-unit dependence "
                 "at t given X",
             ],
@@ -26774,7 +31257,10 @@ def _build_registry() -> None:
                 ParamSpec("y", "str", True),
                 ParamSpec("treat", "str", True, description="Continuous treatment D"),
                 ParamSpec(
-                    "instrument", "str", True, description="Continuous instrument Z"
+                    "instrument",
+                    "str | list[str]",
+                    True,
+                    description="One or several continuous instruments Z",
                 ),
                 ParamSpec(
                     "grid",
@@ -26788,9 +31274,20 @@ def _build_registry() -> None:
                 ParamSpec("alpha", "float", False, 0.05),
                 ParamSpec("n_boot", "int", False, 100),
                 ParamSpec("seed", "int", False, 0),
+                ParamSpec(
+                    "exog",
+                    "str | list[str]",
+                    False,
+                    None,
+                    "Exogenous regressors, entering linearly: y = h(D) + x'b + u. "
+                    "Their coefficients are in result.exog_coefficients",
+                ),
             ],
             returns="KernelIVResult",
-            example='sp.kernel_iv(df, y="wage", treat="schooling", instrument="compulsory")',
+            example=(
+                'sp.kernel_iv(df, y="wage", treat="schooling", '
+                'instrument="compulsory")'
+            ),
             tags=["iv", "kernel", "non-parametric", "uniform-ci", "continuous"],
             reference="Lob et al. (2025). arXiv:2511.21603.",
         )
@@ -26874,7 +31371,11 @@ def _build_registry() -> None:
                 "min_records=5)"
             ),
             tags=["diversity", "ecology", "entropy", "outcome-construction"],
-            reference="Shannon (1948); Simpson (1949); Pielou (1966); Hill (1973).",
+            reference=(
+                "Shannon (1948) [@shannon1948mathematical]; Simpson (1949) "
+                "[@simpson1949measurement]; Pielou (1966) [@pielou1966measurement]; "
+                "Hill (1973) [@hill1973diversity]."
+            ),
         )
     )
 
@@ -27145,11 +31646,11 @@ def _build_registry() -> None:
             ],
             reference=(
                 "Lal, Lockhart, Xu and Zu (2024) Political Analysis 32(4), 521-540. "
-                "Lee, McCrary, Moreira and Porter (2022) AER 112(10), 3260-3290. "
-                "Olea and Pflueger (2013) JBES 31(3), 358-369. "
-                "Conley, Hansen and Rossi (2012) ReStat 94(1), 260-272. "
-                "Blandhol, Bonney, Mogstad and Torgovitsky (2022/2025) NBER WP 29709. "
-                "Słoczyński (2024) arXiv:2011.06695."
+                "Lee, McCrary, Moreira and Porter (2022) AER 112(10), 3260-3290. Olea "
+                "and Pflueger (2013) JBES 31(3), 358-369. Conley, Hansen and Rossi "
+                "(2012) ReStat 94(1), 260-272. Blandhol, Bonney, Mogstad and "
+                "Torgovitsky (2022/2025) NBER WP 29709. Słoczyński (2024) "
+                "arXiv:2011.06695 [@lal2024much]."
             ),
         )
     )
@@ -27212,7 +31713,10 @@ def _build_registry() -> None:
                 ParamSpec("seed", "int", False, 0),
             ],
             returns="ContinuousLATEResult",
-            example='sp.continuous_iv_late(df, y="y", treat="d", instrument="z", n_quantiles=5)',
+            example=(
+                'sp.continuous_iv_late(df, y="y", treat="d", instrument="z", '
+                "n_quantiles=5)"
+            ),
             tags=["iv", "late", "continuous-instrument", "complier"],
             reference="Zeng et al. (2025). arXiv:2504.03063.",
         )
@@ -27438,7 +31942,10 @@ def _build_registry() -> None:
             returns="CausalResult",
             example='sp.hal_tmle(df, y="y", treat="d", covariates=["x1","x2","x3"])',
             tags=["tmle", "hal", "semiparametric", "causal", "double-robust"],
-            reference="Li, Qiu, Wang & van der Laan (2025). arXiv:2506.17214.",
+            reference=(
+                "Li, Qiu, Wang & van der Laan (2025). arXiv:2506.17214 "
+                "[@li2025regularized]."
+            ),
             limitations=[
                 "variant='projection' raises NotImplementedError — the "
                 "Riesz-projection targeting step from Li-Qiu-Wang-vdL "
@@ -27508,12 +32015,16 @@ def _build_registry() -> None:
             name="bridge",
             category="causal",
             description=(
-                "Unified dispatcher for six causal-inference bridging theorems "
-                "(2025-2026): DiD≡SC (Shi-Athey), EWM≡CATE (Ferman), "
-                "IPW≡DR≡CB (Zhao-Percival), Bunching≡RDD (Lu-Wang-Xie), "
-                "DR-via-Calibration (Zhang), Long-term-surrogate≡PCI "
-                "(Imbens-Kallus-Mao-Wang). "
-                "Reports both path estimates + doubly-robust recommendation."
+                "Run two simple estimators of the same quantity and test whether "
+                "they agree: DiD vs synthetic control, EWM vs CATE policy, IPW vs "
+                "entropy balancing, kink RD vs bunching, AIPW vs calibrated AIPW, "
+                "surrogate index vs two-arm regression. The paths are linear "
+                "versions written for the comparison, not the estimators of the "
+                "cited papers. estimate_dr is a precision-weighted average and is "
+                "not doubly robust. A path that cannot be computed stops the call. "
+                "Every kind takes alpha (default 0.05), the level of the agreement "
+                "test and of ci_a, ci_b, ci_diff and ci_dr. did_sc takes one "
+                "treated unit."
             ),
             params=[
                 ParamSpec("data", "DataFrame", True),
@@ -27533,13 +32044,17 @@ def _build_registry() -> None:
                 ),
             ],
             returns="BridgeResult",
-            example='sp.bridge(df, kind="did_sc", y="wage", group="state", time="year", first_treat="g")',
-            tags=["bridge", "causal", "identification", "doubly-robust"],
+            example=(
+                'sp.bridge(kind="did_sc", data=df, y="gdp", unit="state", '
+                'time="year", treated_unit="CA", treatment_time=1990)'
+            ),
+            tags=["bridge", "causal", "identification", "diagnostic"],
             reference=(
-                "Sun-Xie-Zhang (2503.11375); Ferman et al. (2510.26723); "
-                "Zhao-Percival (2310.18563); Lu-Wang-Xie (2404.09117); "
-                "Zhang et al. (2411.02771); Imbens-Kallus-Mao-Wang (2202.07234, "
-                "JRSS-B 2025)."
+                "Motivating papers: Sun, Xie & Zhang (arXiv:2503.11375); Kato "
+                "(arXiv:2510.26723); Słoczyński, Uysal & Wooldridge "
+                "(arXiv:2310.18563); Lu, Wang & Xie (arXiv:2404.09117); van der "
+                "Laan, Luedtke & Carone (arXiv:2411.02771); Imbens, Kallus, Mao & "
+                "Wang (arXiv:2202.07234)."
             ),
         )
     )
@@ -27549,10 +32064,11 @@ def _build_registry() -> None:
             name="causal_dqn",
             category="causal",
             description=(
-                "Causal deep Q-network (Li, Zhang, Bareinboim 2025, arXiv:2510.21110) "
-                "for offline policy "
-                "learning under unobserved confounding. Learns a "
-                "confounding-robust Q-function via bootstrap data augmentation."
+                "Tabular value iteration on logged transitions, with discount "
+                "discount * (1 - gamma_bound). There is no neural network, and "
+                "shrinking the discount is not the confounding-robust Bellman bound "
+                "of Li, Zhang & Bareinboim (2025): it does not protect against an "
+                "unobserved confounder."
             ),
             params=[
                 ParamSpec("data", "DataFrame", True),
@@ -27566,11 +32082,14 @@ def _build_registry() -> None:
                 ParamSpec("n_iter", "int", False, 100, "Fitted-Q iterations"),
             ],
             returns="CausalDQNResult",
-            example='sp.causal_dqn(df, state="s", action="a", reward="r", next_state="s_next")',
+            example=(
+                'sp.causal_dqn(df, state="s", action="a", reward="r", '
+                'next_state="s_next")'
+            ),
             tags=["rl", "causal", "policy", "offline"],
             reference=(
-                "Li, Zhang & Bareinboim (2025). arXiv:2510.21110. Cunha et al. "
-                "(2512.18135)."
+                "Related work, not implemented: Li, Zhang & Bareinboim (2025), "
+                "arXiv:2510.21110 [@li2025confounding]."
             ),
         )
     )
@@ -27580,25 +32099,65 @@ def _build_registry() -> None:
             name="fortified_pci",
             category="causal",
             description=(
-                "Fortified proximal causal inference (Yu, Shi & Tchetgen Tchetgen "
-                "2025). "
-                "Adds a bridge-function stability constraint that gives robust "
-                "ATT under mild misspecification of the outcome/treatment bridge."
+                "Proximal ATE of a binary treatment when only some of the candidate "
+                "treatment proxies are valid: the fortified multiply robust "
+                "estimator of Yu, Shi & Tchetgen Tchetgen (2025). gamma is the "
+                "number of proxies assumed valid, without naming them. detail has "
+                "the multiply robust estimate and those with one bridge only. "
+                "Sandwich standard errors."
             ),
             params=[
                 ParamSpec("data", "DataFrame", True),
                 ParamSpec("y", "str", True),
-                ParamSpec("treat", "str", True),
+                ParamSpec("treat", "str", True, description="Binary treatment (0/1)"),
                 ParamSpec(
-                    "proxy_z", "list", True, description="Treatment-side proxies"
+                    "proxy_z",
+                    "list",
+                    True,
+                    description="Candidate treatment-side proxies",
                 ),
-                ParamSpec("proxy_w", "list", True, description="Outcome-side proxies"),
+                ParamSpec(
+                    "proxy_w",
+                    "list",
+                    True,
+                    description="Outcome-side proxies, all of them valid",
+                ),
                 ParamSpec("covariates", "list", False, None),
+                ParamSpec("alpha", "float", False, 0.05),
+                ParamSpec(
+                    "n_boot",
+                    "int",
+                    False,
+                    0,
+                    "Bootstrap draws for the standard error; 0 is the sandwich",
+                ),
+                ParamSpec("seed", "int", False, 0),
+                ParamSpec(
+                    "gamma",
+                    "int",
+                    False,
+                    1,
+                    "Number of proxy_z columns assumed valid, 1 to all",
+                ),
+                ParamSpec(
+                    "by_arm",
+                    "str",
+                    False,
+                    "none",
+                    "Which bridge gets separate coefficients by treatment arm",
+                    ["none", "outcome", "treatment", "both"],
+                ),
             ],
             returns="CausalResult",
-            example='sp.fortified_pci(df, y="y", treat="d", proxy_z=["z"], proxy_w=["w"])',
+            example=(
+                'sp.fortified_pci(df, y="y", treat="d", proxy_z=["z1", "z2"], '
+                'proxy_w=["w"], gamma=1)'
+            ),
             tags=["proximal", "pci", "unobserved-confounding", "fortified"],
-            reference="Yu, Shi & Tchetgen Tchetgen (2025). arXiv:2506.13152.",
+            reference=(
+                "Yu, Shi & Tchetgen Tchetgen (2025), arXiv:2506.13152 "
+                "[@yu2025fortified]."
+            ),
         )
     )
 
@@ -27607,22 +32166,71 @@ def _build_registry() -> None:
             name="bidirectional_pci",
             category="causal",
             description=(
-                "Bidirectional proximal causal inference (Min, Zhang & Luo 2025). "
-                "Solves for both outcome and treatment bridges simultaneously "
-                "in a single two-way regression system."
+                "Effects in both directions between two continuous variables that "
+                "feed back on each other under unmeasured confounding: Bi-TSLS of "
+                "Min, Zhang & Luo (2025). estimate is treat on y; the effect of y "
+                "on treat is in detail and model_info. One proxy on each side. The "
+                "proxies must be related nonlinearly. Without feedback use "
+                "sp.proximal or sp.proximal_regression."
             ),
             params=[
                 ParamSpec("data", "DataFrame", True),
                 ParamSpec("y", "str", True),
                 ParamSpec("treat", "str", True),
-                ParamSpec("proxy_z", "list", True),
-                ParamSpec("proxy_w", "list", True),
+                ParamSpec(
+                    "proxy_z",
+                    "list",
+                    True,
+                    description="One proxy that affects treat directly, not y",
+                ),
+                ParamSpec(
+                    "proxy_w",
+                    "list",
+                    True,
+                    description="One proxy that affects y directly, not treat",
+                ),
                 ParamSpec("covariates", "list", False, None),
+                ParamSpec("alpha", "float", False, 0.05),
+                ParamSpec(
+                    "n_boot",
+                    "int",
+                    False,
+                    0,
+                    "Bootstrap draws for the standard error; 0 is the sandwich",
+                ),
+                ParamSpec("seed", "int", False, 0),
+                ParamSpec(
+                    "nonlinear",
+                    "str",
+                    False,
+                    "auto",
+                    "Instrument: proxy x covariates, squared proxy, or both",
+                    ["auto", "interaction", "square", "both"],
+                ),
+                ParamSpec(
+                    "r_w",
+                    "float",
+                    False,
+                    0.0,
+                    "Sensitivity: direct effect of proxy_w on treat relative to y",
+                ),
+                ParamSpec(
+                    "r_z",
+                    "float",
+                    False,
+                    0.0,
+                    "Sensitivity: direct effect of proxy_z on y relative to treat",
+                ),
             ],
             returns="CausalResult",
-            example='sp.bidirectional_pci(df, y="y", treat="d", proxy_z=["z"], proxy_w=["w"])',
+            example=(
+                'sp.bidirectional_pci(df, y="y", treat="d", proxy_z=["z"], '
+                'proxy_w=["w"], covariates=["v"])'
+            ),
             tags=["proximal", "pci", "bidirectional"],
-            reference="Min, Zhang & Luo (2025). arXiv:2507.13965.",
+            reference=(
+                "Min, Zhang & Luo (2025), arXiv:2507.13965 [@min2025regression]."
+            ),
         )
     )
 
@@ -27632,7 +32240,7 @@ def _build_registry() -> None:
             category="causal",
             description=(
                 "Proximal causal inference for modified treatment policies "
-                "(Park & Ying 2025). Estimates the effect of a policy that "
+                "(Olivas-Martinez, Gilbert & Rotnitzky 2025). Estimates the effect of a policy that "
                 "shifts the treatment distribution (e.g., raises the dose by 10%) "
                 "under unobserved confounding identified by PCI."
             ),
@@ -27653,9 +32261,15 @@ def _build_registry() -> None:
                 ),
             ],
             returns="CausalResult",
-            example='sp.pci_mtp(df, y="y", treat="d", proxy_z=["z"], proxy_w=["w"], delta=0.1)',
+            example=(
+                'sp.pci_mtp(df, y="y", treat="d", proxy_z=["z"], proxy_w=["w"], '
+                "delta=0.1)"
+            ),
             tags=["proximal", "mtp", "modified-treatment-policy", "pci"],
-            reference="Olivas-Martinez, Gilbert & Rotnitzky (2025). arXiv:2512.12038.",
+            reference=(
+                "Olivas-Martinez, Gilbert & Rotnitzky (2025). arXiv:2512.12038 "
+                "[@olivas2025proximal]."
+            ),
         )
     )
 
@@ -27681,7 +32295,10 @@ def _build_registry() -> None:
                 ),
             ],
             returns="CrossClusterRCTResult",
-            example='sp.cluster_cross_interference(df, y="y", cluster="city", treat="d", neighbour_treat_share="neighbour_d")',
+            example=(
+                'sp.cluster_cross_interference(df, y="y", cluster="city", treat="d", '
+                'neighbour_treat_share="neighbour_d")'
+            ),
             tags=["interference", "spillover", "cluster-rct", "sutva"],
             reference="Leung (2023). arXiv:2310.18836.",
         )
@@ -27692,9 +32309,8 @@ def _build_registry() -> None:
             name="beyond_average_late",
             category="causal",
             description=(
-                "Beyond-average LATE (Xie-Wu 2025). Identifies the entire "
-                "treatment-effect distribution among compliers under incomplete "
-                "compliance, not just its mean."
+                "Distributional LATE: quantile effects among compliers under "
+                "imperfect compliance, by Abadie kappa weighting."
             ),
             params=[
                 ParamSpec("data", "DataFrame", True),
@@ -27706,7 +32322,19 @@ def _build_registry() -> None:
                     "list",
                     False,
                     None,
-                    "Quantiles τ at which to evaluate QTE (default 0.1..0.9 step 0.1)",
+                    "Quantile levels (default 0.1, 0.25, 0.5, 0.75, 0.9)",
+                ),
+                ParamSpec("alpha", "float", False, 0.05, "Significance level"),
+                ParamSpec("n_boot", "int", False, 200, "Bootstrap replications"),
+                ParamSpec("seed", "int", False, 0, "Bootstrap seed"),
+                ParamSpec(
+                    "convention",
+                    "str",
+                    False,
+                    "monotone",
+                    "Inversion of the complier distribution functions: running "
+                    "maximum, or the rule of Stata ivqte",
+                    enum=["monotone", "ivqte"],
                 ),
             ],
             returns="BeyondAverageResult",
@@ -27721,10 +32349,12 @@ def _build_registry() -> None:
             name="conformal_fair_ite",
             category="causal",
             description=(
-                "Counterfactual-fair conformal prediction for ITE (2025). "
-                "Wraps standard conformal ITE intervals with a demographic-parity "
-                "adjustment, giving distribution-free coverage under "
-                "protected-attribute shifts."
+                "Conformal ITE intervals calibrated separately within each "
+                "protected group. The half-width is the sum of the two arms' "
+                "residual quantiles in that group. This equalises coverage across "
+                "groups, not the intervals: two people with the same covariates and "
+                "different groups can get different widths. It is not the "
+                "counterfactually fair method of arXiv:2510.08724."
             ),
             params=[
                 ParamSpec("data", "DataFrame", True),
@@ -27737,9 +32367,15 @@ def _build_registry() -> None:
                 ParamSpec("alpha", "float", False, 0.1),
             ],
             returns="FairConformalResult",
-            example='sp.conformal_fair_ite(df, y="y", treat="d", covariates=["x1","x2"], protected="race")',
-            tags=["conformal", "fairness", "ite", "counterfactual"],
-            reference="arXiv:2510.08724 / 2510.12822 (2025).",
+            example=(
+                'sp.conformal_fair_ite(df, y="y", treat="d", covariates=["x1","x2"], '
+                'protected="race")'
+            ),
+            tags=["conformal", "fairness", "ite", "group-conditional"],
+            reference=(
+                "Related work, not implemented: Guldogan, Sarna, Li & Berger (2025), "
+                "arXiv:2510.08724 [@guldogan2025counterfactually]."
+            ),
         )
     )
 
@@ -27852,9 +32488,9 @@ def _build_registry() -> None:
             name="bcf_ordinal",
             category="causal",
             description=(
-                "Bayesian Causal Forest for ordered / dose-level treatment "
-                "(Zorzetto et al. 2026).  Estimates cumulative dose-response "
-                "curves via chained BCF between consecutive levels."
+                "Bayesian Causal Forest for ordered / dose-level treatment. "
+                "Estimates cumulative dose-response curves by chaining "
+                "binary BCF fits between consecutive levels."
             ),
             params=[
                 ParamSpec("data", "DataFrame", True),
@@ -27872,7 +32508,7 @@ def _build_registry() -> None:
             returns="BCFOrdinalResult",
             example='sp.bcf_ordinal(df, y="Y", treat="dose", covariates=["x1","x2"])',
             tags=["bcf", "ordinal", "dose_response", "bayesian"],
-            reference="Zorzetto et al. (2026) working paper.",
+            reference="Hahn, Murray & Carvalho (2020), the binary BCF it chains.",
         )
     )
 
@@ -27930,7 +32566,8 @@ def _build_registry() -> None:
             ],
             returns="CausalMASResult",
             example=(
-                "sp.causal_llm.causal_mas(variables=['age','sex','treatment','outcome'])"
+                "sp.causal_llm.causal_mas(variables=['age','sex','treatment',"
+                "'outcome'])"
             ),
             tags=["llm", "causal_discovery", "multi_agent", "dag"],
             reference="arXiv:2509.00987 (2025).",
@@ -28163,8 +32800,8 @@ def _build_registry() -> None:
             name="text_treatment_effect",
             category="causal_text",
             description=(
-                "[experimental] Veitch-Wang-Blei (2020) text-as-treatment "
-                "ATE estimation. Embeds a text column into n_components "
+                "[experimental] Text-as-treatment ATE in the spirit of "
+                "Veitch, Sridhar and Blei. Embeds a text column into n_components "
                 "features (default hash embedder, deterministic) and uses "
                 "them as confounder adjustment in OLS with HC1 SEs."
             ),
@@ -28192,14 +32829,17 @@ def _build_registry() -> None:
                 "experimental",
                 "agent-native",
             ],
-            reference="Veitch, Sridhar & Blei (UAI 2019); arXiv:1905.12741.",
+            reference=(
+                "Veitch, Sridhar & Blei (UAI 2019) [@veitch2019adapting]; "
+                "arXiv:1905.12741."
+            ),
             stability="experimental",
             limitations=[
                 "embedder='sbert' requires the optional sentence-transformers "
                 "extra; the bundled 'hash' embedder is a deterministic "
                 "fallback, not a published parity reference",
-                "Veitch et al. (2020) full BERT/topic-model recipe is not yet "
-                "implemented — see module docstring",
+                "linear adjustment for one embedding only; the fine-tuned "
+                "model of Veitch, Sridhar and Blei is sp.causal_bert",
             ],
             assumptions=[
                 "All text-derived confounding is captured by the embedding",
@@ -28242,10 +32882,14 @@ def _build_registry() -> None:
                 "[experimental] Measurement-error correction for "
                 "downstream OLS coefficients when a regressor was "
                 "produced by an LLM (or any imperfect annotator). "
-                "Binary T uses Hausman (1998) 1/(1 - p_01 - p_10) "
-                "inflation; multi-class T (K>=3) uses the "
+                "It is regression calibration, not design-based supervised "
+                "learning (DSL, Egami et al. 2023): the labelling error must be "
+                "unrelated to the outcome given the true label, and the "
+                "human-coded rows must be representative. "
+                "Binary T divides the coefficient by P(true=1 | label=1) - "
+                "P(true=1 | label=0); multi-class T (K>=3) uses the "
                 "inverse-confusion-matrix transform built from the "
-                "validation-set Bayes posterior (Egami et al. 2023); "
+                "validation-set Bayes posterior; "
                 "continuous scores (e.g. LLM sentiment) use regression "
                 "calibration on the human-audited subsample (Fuller "
                 "1987; Carroll et al. 2006) — the classical "
@@ -28325,10 +32969,10 @@ def _build_registry() -> None:
                 "agent-native",
             ],
             reference=(
-                "Egami, Hinck, Stewart & Wei (NeurIPS 2023); "
-                "arXiv:2306.04746. Hausman et al. (1998). Fuller "
-                "(1987) doi:10.1002/9780470316665; Carroll et al. "
-                "(2006) doi:10.1201/9781420010138."
+                "Egami, Hinck, Stewart & Wei (NeurIPS 2023) [@egami2023imperfect]; "
+                "arXiv:2306.04746. Hausman et al. (1998). Fuller (1987) "
+                "doi:10.1002/9780470316665; Carroll et al. (2006) "
+                "doi:10.1201/9781420010138 [@carroll2006measurement]."
             ),
             stability="experimental",
             limitations=[
@@ -28554,7 +33198,7 @@ def _build_registry() -> None:
                 "outcome='vote', endog='expo', shares=S, shocks=g)"
             ),
             tags=["bartik", "shift_share", "iv", "political_science"],
-            reference="Park (2026), arXiv:2603.00135 [park2026shift].",
+            reference="Park (2026), arXiv:2603.00135 [@park2026shift].",
         )
     )
 
@@ -28660,7 +33304,7 @@ def _build_registry() -> None:
                 "outcome='vote', endog='exp', shares=S, shocks=G)"
             ),
             tags=["bartik", "shift_share", "iv", "panel", "political_science"],
-            reference="Park (2026), arXiv:2603.00135 [park2026shift].",
+            reference="Park (2026), arXiv:2603.00135 [@park2026shift].",
         )
     )
 
@@ -28816,9 +33460,11 @@ def _build_registry() -> None:
                 "two-sample",
             ],
             reference=(
-                "Burgess et al. 2013; Bowden et al. 2015/2016/2017/2018; "
-                "Verbanck et al. 2018; Hartwig et al. 2017; Sanderson et al. "
-                "2019; Zuber et al. 2020."
+                "Burgess et al. 2013 [@burgess2013mendelian]; Bowden et al. "
+                "2015/2016/2017/2018 [@bowden2015mendelian]; Verbanck et al. 2018 "
+                "[@verbanck2018detection]; Hartwig et al. 2017 [@hartwig2017robust]; "
+                "Sanderson et al. 2019 [@sanderson2019examination]; Zuber et al. 2020 "
+                "[@zuber2020selecting]."
             ),
             pre_conditions=[
                 "SNP-summary statistics for exposure and outcome aligned by SNP",
@@ -28934,7 +33580,8 @@ def _build_registry() -> None:
             ],
             reference=(
                 "Lei & Candès 2021 JRSS-B; Tibshirani et al. 2019 NeurIPS; "
-                "Kim-Jeong-Barber-Lee 2024; Romano et al. 2019."
+                "Kim-Jeong-Barber-Lee 2024; Romano et al. 2019 "
+                "[@romano2019conformalized]."
             ),
             pre_conditions=[
                 "calibration sample disjoint from training sample (auto-split or "
@@ -28977,8 +33624,8 @@ def _build_registry() -> None:
                     ),
                     exception="statspai.AssumptionWarning",
                     remedy=(
-                        "Use kind='debiased' which orthogonalises via DML-style "
-                        "nuisance handling."
+                        "Use kind='ite', whose coverage does not need the outcome "
+                        "model, and check the propensity with overlap diagnostics."
                     ),
                     alternative="",
                 ),
@@ -29046,10 +33693,11 @@ def _build_registry() -> None:
                 "causal",
             ],
             reference=(
-                "Hudgens & Halloran 2008 JASA; Aronow & Samii 2017 AoAS; "
-                "Manski 1993; Bramoullé-Djebbari-Fortin 2009; "
-                "Wu & Yuan 2025 (arXiv:2509.18484); Bai 2022; Ding et al. 2025; "
-                "Zhou et al. 2025; Zhao et al. 2026."
+                "Hudgens & Halloran 2008 JASA [@hudgens2008toward]; Aronow & Samii "
+                "2017 AoAS; Manski 1993 [@manski1993identification]; "
+                "Bramoullé-Djebbari-Fortin 2009; Wu & Yuan 2025 (arXiv:2509.18484) "
+                "[@wu2025estimating]; Bai 2022; Ding et al. 2025; Zhou et al. 2025; "
+                "Zhao et al. 2026."
             ),
             pre_conditions=[
                 "clustered data OR network / adjacency matrix",
@@ -29115,7 +33763,8 @@ def _build_registry() -> None:
                 "contrast to quantiles, [Q11(t)-Q10(t)] - [Q01(t)-Q00(t)], on "
                 "a 2x2 design with bootstrap SE. This is NOT changes-in-changes "
                 "— Athey & Imbens (2006) propose CiC and explicitly criticise "
-                "QDiD; use sp.cic for CiC."
+                "QDiD; use sp.cic for CiC. method='mdid' gives the mean-DiD "
+                "QTT of qte::mdid."
             ),
             params=[
                 ParamSpec("data", "DataFrame", True),
@@ -29134,13 +33783,38 @@ def _build_registry() -> None:
                 ),
                 ParamSpec("n_boot", "int", False, 500),
                 ParamSpec("alpha", "float", False, 0.05),
+                ParamSpec(
+                    "method",
+                    "str",
+                    False,
+                    "qdid",
+                    "'qdid' quantile DiD; 'mdid' mean DiD, the treated "
+                    "pre-period distribution shifted by the control mean "
+                    "change; 'cic' delegates to sp.cic.",
+                    ["qdid", "mdid", "cic"],
+                ),
+                ParamSpec(
+                    "quantile_type",
+                    "int",
+                    False,
+                    None,
+                    "Quantile convention (method='qdid' or 'mdid'). None "
+                    "keeps the interpolated empirical CDF; 7 uses R type-7 "
+                    "quantiles and reproduces qte::QDiD 1.3.1; 1 reproduces "
+                    "qte 2.1.0. For qdid that means type-1 quantiles of a "
+                    "unit-level counterfactual y + Q01(F10(y)) - Q00(F10(y)) "
+                    "built from the treated pre-period outcomes; for mdid, "
+                    "type-1 quantiles of the shifted sample (qte::mdid).",
+                    [7, 1],
+                ),
             ],
             returns="QTEResult",
             example='sp.qdid(df, y="wage", group="treat", time="post")',
             tags=["qte", "qdid", "cic", "distributional", "did", "causal"],
             reference=(
-                "Koenker & Bassett (1978) for the quantiles; Athey & Imbens "
-                "(2006) Econometrica §5 for why CiC is preferred to QDiD"
+                "Koenker & Bassett (1978) for the quantiles [@koenker1978regression]; "
+                "Athey & Imbens (2006) Econometrica §5 for why CiC is preferred to "
+                "QDiD [@athey2006identification]"
             ),
             pre_conditions=[
                 "panel or repeated cross-section",
@@ -29189,7 +33863,8 @@ def _build_registry() -> None:
                 "untreated outcomes for the treated group via distributional "
                 "DiD plus a copula-stability assumption. Needs a balanced "
                 "THREE-period panel (the third period identifies the copula). "
-                "Exact parity with R qte::panel.qtet (6.8e-12)."
+                "Exact parity with R qte::panel.qtet 1.3.1 (6.8e-12); "
+                "quantile_type=1 reproduces qte::panel_qtt 2.1.0."
             ),
             params=[
                 ParamSpec("data", "DataFrame", True, description="Long panel"),
@@ -29217,6 +33892,17 @@ def _build_registry() -> None:
                 ),
                 ParamSpec("n_boot", "int", False, 200),
                 ParamSpec("seed", "int", False, 0),
+                ParamSpec(
+                    "quantile_type",
+                    "int",
+                    False,
+                    7,
+                    "Sample-quantile convention used throughout. 7 (linear "
+                    "interpolation) reproduces qte::panel.qtet 1.3.1; 1 "
+                    "(smallest order statistic whose ECDF reaches the level) "
+                    "reproduces qte::panel_qtt 2.1.0.",
+                    [7, 1],
+                ),
             ],
             returns="QTEResult",
             example=(
@@ -29224,7 +33910,10 @@ def _build_registry() -> None:
                 'time="year", t=1978, tmin1=1975, tmin2=1974)'
             ),
             tags=["qte", "qtt", "did", "panel", "distributional", "causal"],
-            reference=("Callaway & Li (2019) Quantitative Economics 10(4), 1579-1618"),
+            reference=(
+                "Callaway & Li (2019) Quantitative Economics 10(4), 1579-1618 "
+                "[@callaway2019quantile]"
+            ),
             pre_conditions=[
                 "balanced panel over three periods",
                 "binary treatment, read at period t",
@@ -29301,12 +33990,27 @@ def _build_registry() -> None:
                 ParamSpec("controls", "list", False),
                 ParamSpec("n_boot", "int", False, 500),
                 ParamSpec("alpha", "float", False, 0.05),
+                ParamSpec(
+                    "parity",
+                    "str",
+                    False,
+                    None,
+                    "'stata' reproduces Stata ivqte's unconditional exogenous "
+                    "estimator: propensity scores outside the trim are dropped and the "
+                    "treated and control weights are shifted to have the same sum.",
+                    ["stata"],
+                ),
             ],
             returns="QTEResult",
-            example='sp.qte(df, y="earnings", treatment="training", quantiles=[0.25, 0.5, 0.75])',
+            example=(
+                'sp.qte(df, y="earnings", treatment="training", quantiles=[0.25, 0.5, '
+                "0.75])"
+            ),
             tags=["qte", "quantile", "distributional", "causal"],
             reference=(
-                "Koenker & Bassett (1978); Firpo (2007); Chernozhukov & Hansen (2005)"
+                "Koenker & Bassett (1978) [@koenker1978regression]; Firpo (2007) "
+                "[@firpo2007efficient]; Chernozhukov & Hansen (2005) "
+                "[@chernozhukov2005model]"
             ),
             pre_conditions=[
                 "binary treatment (all methods)",
@@ -29377,11 +34081,13 @@ def _build_registry() -> None:
                     "str",
                     False,
                     "gps",
-                    "gps = Hirano-Imbens GPS regression with bootstrap bands; "
+                    "gps = covariate-adjusted GPS regression with bootstrap bands; "
+                    "hirano_imbens = polynomial in the treatment and the score, "
+                    "averaged over the sample (Stata doseresponse); "
                     "dr = doubly robust local-linear curve on pseudo-outcomes "
                     "(Kennedy et al. 2017), consistent if the outcome model or "
                     "the normal treatment density is right",
-                    enum=["gps", "dr"],
+                    enum=["gps", "dr", "hirano_imbens"],
                 ),
                 ParamSpec(
                     "bandwidth",
@@ -29398,11 +34104,89 @@ def _build_registry() -> None:
                     5,
                     "method='dr': cross-fitting folds for the nuisances (1 = none)",
                 ),
+                ParamSpec(
+                    "density_floor",
+                    "float",
+                    False,
+                    None,
+                    "method='dr': raise conditional densities of the treatment below "
+                    "this value to it; on the scale of treat / sd(treat), between 0 "
+                    "and 1",
+                ),
+                ParamSpec(
+                    "trim",
+                    "float",
+                    False,
+                    None,
+                    "method='dr': leave out rows whose conditional density is below "
+                    "this value (same scale as density_floor)",
+                ),
+                ParamSpec(
+                    "doses",
+                    "list",
+                    False,
+                    None,
+                    "Treatment levels at which the curve is evaluated; default is a "
+                    "grid of n_dose_points",
+                ),
+                ParamSpec(
+                    "transform",
+                    "str",
+                    False,
+                    "identity",
+                    "method='hirano_imbens': transformation of the treatment that "
+                    "makes it normal (Stata gpscore t_transf)",
+                    enum=["identity", "log", "lnskew0", "bcskew0", "boxcox"],
+                ),
+                ParamSpec(
+                    "treat_degree",
+                    "int",
+                    False,
+                    2,
+                    "method='hirano_imbens': degree of the treatment polynomial in the "
+                    "outcome regression (1, 2 or 3)",
+                    enum=[1, 2, 3],
+                ),
+                ParamSpec(
+                    "gps_degree",
+                    "int",
+                    False,
+                    2,
+                    "method='hirano_imbens': degree of the score polynomial in the "
+                    "outcome regression (1, 2 or 3)",
+                    enum=[1, 2, 3],
+                ),
+                ParamSpec(
+                    "interaction",
+                    "bool",
+                    False,
+                    True,
+                    "method='hirano_imbens': include treatment x score",
+                ),
+                ParamSpec(
+                    "outcome_type",
+                    "str",
+                    False,
+                    "linear",
+                    "method='hirano_imbens': kind of the outcome regression",
+                    enum=["linear", "logit", "poisson"],
+                ),
+                ParamSpec(
+                    "delta",
+                    "float",
+                    False,
+                    None,
+                    "method='hirano_imbens': also report the effect of raising the "
+                    "dose by delta",
+                ),
             ],
             returns="DoseResponseResult",
             example='sp.dose_response(df, y="y", treat="dose", covariates=["x1","x2"])',
             tags=["continuous_treatment", "dose_response", "gps", "causal"],
-            reference="Hirano & Imbens (2004); Kennedy et al. (2017) JRSSB",
+            reference=(
+                "Hirano & Imbens (2004) [@hirano2004propensity]; Kennedy et al. (2017) "
+                "JRSSB [@kennedy2017parametric]"
+            ),
             pre_conditions=[
                 "treat is continuous (numeric, not binary)",
                 "covariates comprise the confounding set",
@@ -29513,7 +34297,10 @@ def _build_registry() -> None:
                 FailureMode(
                     symptom="Exposure function misspecified",
                     exception="statspai.AssumptionWarning",
-                    remedy="Compare estimates under exposure_fn in {fraction, any, count}.",
+                    remedy=(
+                        "Compare estimates under exposure_fn in {fraction, any, "
+                        "count}."
+                    ),
                     alternative="",
                 ),
             ],
@@ -29786,7 +34573,10 @@ def _build_registry() -> None:
                 ParamSpec("alpha", "float", False, 0.05),
             ],
             returns="DyadicRegressionResult",
-            example='sp.dyadic_regression(df, y="trade", covariates=["dist"], i="i", j="j")',
+            example=(
+                'sp.dyadic_regression(df, y="trade", covariates=["dist"], i="i", '
+                'j="j")'
+            ),
             tags=["network", "dyadic", "robust", "regression", "sna"],
             reference="aronow2015cluster",
             validation_notes=_network_api_evidence,
@@ -29876,9 +34666,15 @@ def _build_registry() -> None:
                 ),
             ],
             returns="CausalResult with pairwise contrasts",
-            example='sp.multi_treatment(df, y="wage", treat="program", covariates=["age","edu"])',
+            example=(
+                'sp.multi_treatment(df, y="wage", treat="program", '
+                'covariates=["age","edu"])'
+            ),
             tags=["multi_treatment", "multi_arm", "aipw", "causal"],
-            reference="Robins et al. (1994); Imbens (2000); Yang et al. (2016)",
+            reference=(
+                "Robins et al. (1994) [@robins1994estimation]; Imbens (2000); Yang et "
+                "al. (2016)"
+            ),
             pre_conditions=[
                 "treat is integer-valued with ≥ 2 distinct levels",
                 "covariates comprise the confounding set",
@@ -30356,7 +35152,9 @@ def _build_registry() -> None:
                 FailureMode(
                     symptom="Assignment was deterministic (e.g. UCB)",
                     exception="statspai.MethodIncompatibility",
-                    remedy="Collect data with a randomized rule and a probability floor.",
+                    remedy=(
+                        "Collect data with a randomized rule and a probability floor."
+                    ),
                     alternative="",
                 ),
             ],
@@ -31301,7 +36099,8 @@ def _build_registry() -> None:
                 "with bootstrap SE (heuristic); (iii) 'dose_response' local-"
                 "linear regression of ΔY=Y_post−Y_pre on baseline dose; (iv) "
                 "'cgs' Callaway-Goodman-Bacon-Sant'Anna (2024) ATT(d|g,t) MVP "
-                "— 2-period design, OR only, bootstrap SE, [formulas unverified] markers "
+                "— 2-period design, OR only, bootstrap SE, [formulas unverified] "
+                "markers "
                 "on paper formulas. Full CGS parity (cohort aggregation, DR/"
                 "IPW, analytical IF variance) is on the roadmap — see "
                 "docs/rfc/continuous_did_cgs.md."
@@ -31739,7 +36538,10 @@ def _build_registry() -> None:
             returns="CausalResult",
             example=('sp.did_2x2(df, y="earnings", treat="treated", time="year")'),
             tags=["did", "2x2", "canonical", "causal"],
-            reference="Card & Krueger (1994); Angrist & Pischke (2009) MHE Ch.5",
+            reference=(
+                "Card & Krueger (1994) [@cardkrueger1994minimum]; Angrist & Pischke "
+                "(2009) MHE Ch.5 [@angrist2009mostly]"
+            ),
             pre_conditions=[
                 "data has exactly two time periods (pre, post)",
                 "treat is 0/1 constant within unit (unit-level, not time-varying)",
@@ -31834,8 +36636,12 @@ def _build_registry() -> None:
                     "Caetano-Callaway warn about. 'all' fits the doubly "
                     "robust, regression and weighting estimators on one "
                     "sample and lists them in .detail (Stata drdid, all); "
-                    "the result itself is the improved doubly robust fit.",
-                    ["dr", "ipw", "reg", "twfe", "all"],
+                    "the result itself is the improved doubly robust fit. "
+                    "'ipw_cells' (no id=) weights each comparison cell to "
+                    "the post-period treated rows with its own logit, for "
+                    "groups whose composition changes over time (R "
+                    "causalweight::didweight).",
+                    ["dr", "ipw", "reg", "twfe", "ipw_cells", "all"],
                 ),
                 ParamSpec(
                     "normalized",
@@ -31911,6 +36717,15 @@ def _build_registry() -> None:
                     None,
                     "Inert alias of seed: no step draws random numbers. "
                     "A value different from seed= raises.",
+                ),
+                ParamSpec(
+                    "cluster",
+                    "str",
+                    False,
+                    None,
+                    "Cluster column: the influence function is summed within clusters, "
+                    "no small-sample factor (Stata drdid, cluster()). With id= every "
+                    "unit must stay in one cluster.",
                 ),
             ],
             returns="CausalResult",
@@ -32434,6 +37249,16 @@ def _build_registry() -> None:
                     False,
                     None,
                     "Restrict the pre-trend tests to this (first, last) window.",
+                ),
+                ParamSpec(
+                    "parity",
+                    "str",
+                    False,
+                    None,
+                    "'stata' runs the iterations and stopping rule of Stata's fect "
+                    "command instead of the R package's. They differ at loose "
+                    "tolerances and agree at a tight tol.",
+                    ["stata"],
                 ),
             ],
             returns="CausalResult",
@@ -33938,8 +38763,11 @@ def _build_registry() -> None:
                 'window=(-3, 3), crit_dist="t")'
             ),
             tags=["did", "event_study", "twfe", "ols", "lead_lag"],
-            reference="Standard event-study; Roth (2022) on pre-test bias; "
-            "Sun & Abraham (2021) on dynamic contamination.",
+            reference=(
+                "Standard event-study; Roth (2022) on pre-test bias "
+                "[@roth2022pretest]; Sun & Abraham (2021) on dynamic contamination "
+                "[@sun2021estimating]."
+            ),
             pre_conditions=[
                 "panel with unit × time × outcome",
                 "treat_time column gives first-treatment period (or 0/NaN)",
@@ -35160,11 +39988,12 @@ def _build_registry() -> None:
             name="overlap_weighted_did",
             category="causal",
             description=(
-                "Overlap-weighted 2×2 DiD. Weights observations by "
-                "e(X)(1-e(X)), where e(X) is the estimated propensity score, "
-                "placing highest weight on units with the most overlap between "
-                "treated and control covariate distributions. Useful when "
-                "overlap is poor at the tails."
+                "Overlap-weighted 2×2 DiD. Weights treated observations by "
+                "1-e(X) and controls by e(X), where e(X) is the estimated "
+                "propensity score, so both groups are tilted to the population "
+                "with density proportional to e(X)(1-e(X)): the units with the "
+                "most overlap between treated and control covariate "
+                "distributions. Useful when overlap is poor at the tails."
             ),
             params=[
                 ParamSpec("data", "DataFrame", True),
@@ -35173,14 +40002,21 @@ def _build_registry() -> None:
                     "treat", "str", True, description="Binary treatment indicator"
                 ),
                 ParamSpec("time", "str", True),
-                ParamSpec("covariates", "list", True, description="Covariates X"),
+                ParamSpec(
+                    "covariates",
+                    "list",
+                    False,
+                    None,
+                    "Covariates X; without them the plain 2x2 DiD",
+                ),
                 ParamSpec(
                     "ps_model",
                     "str",
                     False,
                     "logit",
-                    "Propensity score model",
-                    ["logit", "rf", "gbm", "dl"],
+                    "Propensity score model: 'logit' is the maximum-likelihood "
+                    "logit; a scikit-learn classifier is accepted too",
+                    ["logit", "gbm", "dl"],
                 ),
                 ParamSpec("alpha", "float", False, 0.05),
                 ParamSpec(
@@ -35188,8 +40024,22 @@ def _build_registry() -> None:
                     "str",
                     False,
                     None,
-                    "Unit identifier; on a panel the bootstrap resamples units",
+                    "Unit identifier; on a panel the standard error then takes "
+                    "units, not rows, as independent",
                 ),
+                ParamSpec(
+                    "se_method",
+                    "str",
+                    False,
+                    "auto",
+                    "'sandwich' accounts for the estimated logit score (R "
+                    "PSweight's SE); 'bootstrap' refits the score in every "
+                    "draw; 'auto' is the sandwich for ps_model='logit', the "
+                    "bootstrap otherwise",
+                    ["auto", "sandwich", "bootstrap"],
+                ),
+                ParamSpec("n_boot", "int", False, 200, "Bootstrap draws (>= 20)"),
+                ParamSpec("seed", "int", False, 0, "Bootstrap seed"),
             ],
             returns="CausalResult",
             example=(
@@ -35197,16 +40047,19 @@ def _build_registry() -> None:
                 'covariates=["age","edu"])'
             ),
             tags=["did", "overlap", "propensity", "weighted", "causal"],
-            reference="Li, Morgan & Zaslavsky (2018) JASA on overlap weights; "
-            "applied to DiD by several authors [formulas unverified — specific "
-            "citation to be confirmed].",
+            reference=(
+                "Li, Morgan & Zaslavsky (2018) on overlap weights "
+                "[@li2018balancing]; Kim & Lee (2025), Economics Letters 250, on "
+                "overlap weights in DiD [@kim2025overlap]."
+            ),
             pre_conditions=[
                 "2 periods, binary treat",
                 "covariates with variation",
             ],
             assumptions=[
                 "Overlap weights target the sub-population with positive overlap",
-                "Correct PS model OR outcome model for DR variant",
+                "Parallel trends given the covariates, and a correct propensity "
+                "score model (there is no outcome-model term)",
             ],
             alternatives=["drdid", "did_2x2"],
             typical_n_min=200,
@@ -35239,6 +40092,13 @@ def _build_registry() -> None:
                 ParamSpec("lags", "int", False, 4),
                 ParamSpec("cluster", "str", False, None),
                 ParamSpec("alpha", "float", False, 0.05),
+                ParamSpec(
+                    "n_boot",
+                    "int",
+                    False,
+                    200,
+                    "Cluster-bootstrap replications for the standard errors",
+                ),
             ],
             returns="CausalResult with cohort-specific event-study paths",
             example=(
@@ -35261,10 +40121,15 @@ def _build_registry() -> None:
             name="design_robust_event_study",
             category="causal",
             description=(
-                "Design-robust event study with explicit negative-weight "
-                "diagnostics per cohort × relative-time cell. Reports which "
-                "event-study coefficients receive negative weights in TWFE "
-                "and flags the affected horizons."
+                "Two-way fixed-effects event study with clustered standard errors: "
+                "unit and period effects plus one dummy per relative time. Despite "
+                "the name it is not robust to effects that differ across cohorts. "
+                "model_info['weights'] holds the weights each coefficient puts on "
+                "every cohort's effect at every relative time (Sun-Abraham "
+                "auxiliary regressions, Stata eventstudyweights); the diagnostics "
+                "count the coefficients with a negative own-period weight and "
+                "measure the weight on other relative times. Use sp.sun_abraham "
+                "for a robust event study."
             ),
             params=[
                 ParamSpec("data", "DataFrame", True),
@@ -35277,7 +40142,7 @@ def _build_registry() -> None:
                 ParamSpec("cluster", "str", False, None),
                 ParamSpec("alpha", "float", False, 0.05),
             ],
-            returns="CausalResult with weight diagnostics in model_info",
+            returns="CausalResult; coefficients in model_info['event_study']",
             example=(
                 'sp.design_robust_event_study(df, y="y", treat="d", '
                 'time="t", id="i")'
@@ -35285,14 +40150,11 @@ def _build_registry() -> None:
             tags=[
                 "did",
                 "event_study",
-                "design_robust",
-                "negative_weights",
-                "diagnostic",
+                "twfe",
             ],
-            reference="de Chaisemartin & D'Haultfœuille (2020) negative-weight "
-            "diagnostic [@dechaisemartin2020two]; design-robust "
-            "specifications [formulas unverified — specific citation to be "
-            "confirmed].",
+            reference="Sun & Abraham (2021) on this regression [@sun2021estimating]. "
+            "Related work, not implemented: Wright (2026), arXiv:2601.18801 "
+            "[@design_robust_es2026].",
             alternatives=[
                 "sun_abraham",
                 "bacon_decomposition",
@@ -35554,6 +40416,19 @@ def _build_registry() -> None:
                         "later horizons rest on fewer cohorts."
                     ),
                     enum=["simple", "switchers"],
+                ),
+                ParamSpec(
+                    "parity",
+                    "str",
+                    False,
+                    None,
+                    "Estimation sample of Stata did_multiplegt_dyn on a panel with "
+                    "holes: "
+                    "a group that loses its switch period for lack of "
+                    "controls and is back at its starting treatment afterwards is "
+                    "dropped. "
+                    "Default None keeps it as a control until it switches.",
+                    ["stata"],
                 ),
             ],
             returns=(
@@ -36001,7 +40876,13 @@ def _build_registry() -> None:
                 "Y_{t+h} − Y_{t-1} on the treatment change Δd_{t} with time FE "
                 "and cluster-robust SE, using 'not-yet-treated' or 'never-treated' "
                 "units as controls. Event-study β_h paths are returned in "
-                "``model_info['event_study']``."
+                "``model_info['event_study']``. For a treatment that switches "
+                "off and on again (units leave and may return), "
+                "nonabsorbing=L assumes effects stable after L periods and "
+                "takes back as controls the units whose status has been "
+                "stable that long, and first_treatment=True estimates the "
+                "effect of a first entry against not-yet-treated units; both "
+                "reproduce Stata lpdid's nonabsorbing() option."
             ),
             params=[
                 ParamSpec("data", "DataFrame", True),
@@ -36028,15 +40909,127 @@ def _build_registry() -> None:
                     "clean_controls",
                     "str",
                     False,
-                    "not_yet_treated",
-                    "Control selection",
-                    ["not_yet_treated", "never_treated"],
+                    None,
+                    "Control selection. Default 'not_yet_treated', or "
+                    "'stabilized' when nonabsorbing= is given (any observation "
+                    "whose treatment status did not change in the last L "
+                    "periods nor up to t+h, treated or not)",
+                    ["not_yet_treated", "never_treated", "stabilized"],
                 ),
                 ParamSpec("time_fe", "bool", False, True),
                 ParamSpec(
                     "cluster", "str", False, None, "Cluster variable (defaults to unit)"
                 ),
                 ParamSpec("alpha", "float", False, 0.05),
+                ParamSpec(
+                    "nonabsorbing",
+                    "int",
+                    False,
+                    None,
+                    "For a treatment that can be reversed: number of periods L "
+                    "after which the effect of a treatment event is assumed "
+                    "stable (Stata lpdid nonabsorbing(L)). Entries whose unit "
+                    "was stable for L periods and stays treated through t+h "
+                    "are the treated arm; exits are not events",
+                ),
+                ParamSpec(
+                    "first_treatment",
+                    "bool",
+                    False,
+                    False,
+                    "Keep only each unit's first entry into treatment (lpdid "
+                    "firsttreat). With not-yet- or never-treated controls no "
+                    "stabilization assumption is needed",
+                ),
+                ParamSpec(
+                    "one_off",
+                    "bool",
+                    False,
+                    False,
+                    "Treatment is a shock confined to one period (lpdid "
+                    "oneoff): every 1 is an event and the return to 0 is not "
+                    "an exit. Needs nonabsorbing=L or first_treatment=True",
+                ),
+                ParamSpec(
+                    "reweight",
+                    "bool",
+                    False,
+                    False,
+                    "Equally weighted ATT (lpdid rw) instead of the "
+                    "variance-weighted average of the plain regression; with "
+                    "controls, regression adjustment",
+                ),
+                ParamSpec(
+                    "fixed_sample",
+                    "bool",
+                    False,
+                    False,
+                    "Same observations at every horizon h >= 0 (lpdid nocomp), "
+                    "so composition does not move the path",
+                ),
+                ParamSpec(
+                    "pre_mean",
+                    "int|str",
+                    False,
+                    None,
+                    "Baseline: mean outcome of the last pre_mean periods, or "
+                    "'max' for all earlier ones, instead of Y_{t-1} (lpdid pmd)",
+                ),
+                ParamSpec(
+                    "n_boot",
+                    "int",
+                    False,
+                    None,
+                    "Wild cluster bootstrap draws for p-values and intervals "
+                    "(lpdid bootstrap()); use with few clusters",
+                ),
+                ParamSpec("seed", "int", False, None, "Seed of the bootstrap"),
+                ParamSpec(
+                    "y_lags",
+                    "int",
+                    False,
+                    None,
+                    "Control for the outcome in this many periods before t "
+                    "(lpdid ylags)",
+                ),
+                ParamSpec(
+                    "dy_lags",
+                    "int",
+                    False,
+                    None,
+                    "Control for this many outcome changes before t (lpdid dylags)",
+                ),
+                ParamSpec(
+                    "absorb",
+                    "str|list",
+                    False,
+                    None,
+                    "Categorical columns whose effects are added to the period "
+                    "effects (lpdid absorb)",
+                ),
+                ParamSpec(
+                    "weights",
+                    "str",
+                    False,
+                    None,
+                    "Column of sampling weights, read at t (lpdid weights)",
+                ),
+                ParamSpec(
+                    "pooled_post",
+                    "tuple",
+                    False,
+                    None,
+                    "Event-time window of the pooled post estimate, e.g. (1, 4); "
+                    "default (0, h_max)",
+                ),
+                ParamSpec(
+                    "pooled_pre",
+                    "tuple",
+                    False,
+                    None,
+                    "Event-time window of the pooled pre estimate, e.g. (-4, -3); "
+                    "default (h_min, -2)",
+                ),
             ],
             returns="CausalResult with event-study in model_info['event_study']",
             example=(
@@ -36092,12 +41085,30 @@ def _build_registry() -> None:
                     ),
                     alternative="honest_did",
                 ),
+                FailureMode(
+                    symptom=(
+                        "UserWarning: treatment switches back off in some "
+                        "units and the absorbing-treatment sample rule is "
+                        "being applied"
+                    ),
+                    exception="UserWarning",
+                    remedy=(
+                        "Pass nonabsorbing=L (effects assumed stable after L "
+                        "periods) or first_treatment=True (first entry against "
+                        "not-yet-treated units); re-fit with a larger L to "
+                        "check the estimates stop moving."
+                    ),
+                    alternative="did_multiplegt_dyn",
+                ),
             ],
             alternatives=[
                 "callaway_santanna",
                 "sun_abraham",
                 "did_imputation",
                 "gardner_did",
+                "did_multiplegt_dyn",
+                "fect",
+                "panel_match",
             ],
             typical_n_min=100,
         )
@@ -36253,9 +41264,10 @@ def _build_registry() -> None:
                 "markup",
             ],
             reference=(
-                "Olley & Pakes (1996, Econometrica); Levinsohn & Petrin "
-                "(2003, RES); Ackerberg, Caves & Frazer (2015, Econometrica); "
-                "Wooldridge (2009, EL)."
+                "Olley & Pakes (1996, Econometrica) [@olley1996dynamics]; Levinsohn & "
+                "Petrin (2003, RES) [@levinsohn2003estimating]; Ackerberg, Caves & "
+                "Frazer (2015, Econometrica) [@ackerberg2015identification]; "
+                "Wooldridge (2009, EL) [@wooldridge2009estimating]."
             ),
             pre_conditions=[
                 "Long panel with at least 2 consecutive years per firm (lag operator).",
@@ -36361,7 +41373,10 @@ def _build_registry() -> None:
                 ParamSpec("drop_zero_proxy", "bool", False, True),
             ],
             returns="ProductionResult",
-            example='sp.olley_pakes(df, output="y", free="l", state="k", proxy="i", panel_id="id", time="year")',
+            example=(
+                'sp.olley_pakes(df, output="y", free="l", state="k", proxy="i", '
+                'panel_id="id", time="year")'
+            ),
             tags=["production", "tfp", "olley-pakes", "structural", "panel"],
             reference="Olley & Pakes (1996, Econometrica) [@olley1996dynamics]",
             alternatives=[
@@ -36406,7 +41421,10 @@ def _build_registry() -> None:
                 ParamSpec("seed", "int", False, None),
             ],
             returns="ProductionResult",
-            example='sp.levinsohn_petrin(df, output="y", free="l", state="k", proxy="m", panel_id="id", time="year")',
+            example=(
+                'sp.levinsohn_petrin(df, output="y", free="l", state="k", proxy="m", '
+                'panel_id="id", time="year")'
+            ),
             tags=["production", "tfp", "levinsohn-petrin", "structural", "panel"],
             reference=(
                 "Levinsohn & Petrin (2003, Rev. Econ. Stud.) "
@@ -36456,7 +41474,10 @@ def _build_registry() -> None:
                 ParamSpec("seed", "int", False, None),
             ],
             returns="ProductionResult",
-            example='sp.acf(df, output="y", free="l", state="k", proxy="m", panel_id="id", time="year", boot_reps=200, seed=0)',
+            example=(
+                'sp.acf(df, output="y", free="l", state="k", proxy="m", '
+                'panel_id="id", time="year", boot_reps=200, seed=0)'
+            ),
             tags=[
                 "production",
                 "tfp",
@@ -36546,7 +41567,10 @@ def _build_registry() -> None:
                 ),
             ],
             returns="ProductionResult",
-            example='sp.wooldridge_prod(df, output="y", free="l", state="k", proxy="m", panel_id="id", time="year")',
+            example=(
+                'sp.wooldridge_prod(df, output="y", free="l", state="k", proxy="m", '
+                'panel_id="id", time="year")'
+            ),
             tags=["production", "tfp", "wooldridge", "gmm", "structural", "panel"],
             reference=(
                 "Wooldridge (2009, Economics Letters) [@wooldridge2009estimating]"
@@ -36881,7 +41905,10 @@ def _build_registry() -> None:
                 ),
             ],
             returns="pd.Series of firm-time markups",
-            example='mu = sp.markup(res, revenue="log_rev", input_cost="log_mat", flexible_input="m")',
+            example=(
+                'mu = sp.markup(res, revenue="log_rev", input_cost="log_mat", '
+                'flexible_input="m")'
+            ),
             tags=["markup", "deloecker-warzynski", "production", "structural"],
             reference="De Loecker & Warzynski (2012, AER) [@deloecker2012markups]",
             alternatives=["prod_fn"],
@@ -37034,6 +42061,15 @@ def _build_registry() -> None:
                     "outcome_model; influence-function SE (sandwich refused)",
                 ),
                 _MISSING_PARAM,
+                ParamSpec(
+                    "ps_covariates",
+                    "list",
+                    False,
+                    None,
+                    "Propensity-model covariates when they differ from the "
+                    "outcome models' (Stata teffects aipw (y x) (d z)); None "
+                    "uses covariates",
+                ),
             ],
             returns="CausalResult",
             example='sp.aipw(df, y="wage", treat="trained", covariates=["age", "edu"])',
@@ -38440,7 +43476,8 @@ def _build_registry() -> None:
                         "'fitted' evaluates the curves on the basis they were "
                         "fitted on; 'reference' re-anchors to the dose grid to "
                         "reproduce contdid 0.1.1's reported curves, which are "
-                        "a rescaled version of the fitted response"
+                        "a rescaled version of the fitted response (contdid "
+                        "0.1.3 reports the fitted basis)"
                     ),
                     enum=["fitted", "reference"],
                 ),
@@ -38473,7 +43510,7 @@ def _build_registry() -> None:
             reference=(
                 "Callaway, Goodman-Bacon & Sant'Anna (2024) NBER WP 32117 "
                 "[@callaway2024difference]; pinned against the authors' "
-                "contdid 0.1.1 on two-period designs (Track A module 80)."
+                "contdid 0.1.3 on two-period designs (Track A module 80)."
             ),
             pre_conditions=[
                 "panel with a continuous dose and some zero-dose units",
@@ -39255,7 +44292,10 @@ def _build_registry() -> None:
                 ),
             ],
             returns="dict with beta_oster, breakdown_delta, identified_set",
-            example='sp.oster_bounds(df, y="wage", treat="college", controls=["age", "edu"], delta=1.0)',
+            example=(
+                'sp.oster_bounds(df, y="wage", treat="college", controls=["age", '
+                '"edu"], delta=1.0)'
+            ),
             tags=["sensitivity", "oster", "selection", "diagnostic"],
             reference="Oster (2019) JBES [@oster2019unobservable]",
             pre_conditions=[
@@ -39336,7 +44376,10 @@ def _build_registry() -> None:
                     "frame no longer exists (results hold it weakly).",
                 ),
             ],
-            returns="Result of the same type; model_info['vcov_refit'] records the request.",
+            returns=(
+                "Result of the same type; model_info['vcov_refit'] records the "
+                "request."
+            ),
             example='sp.vcov(sp.regress("y ~ x", data=df), "cluster state")',
             tags=["vce", "standard errors", "cluster", "robust", "postestimation"],
             pre_conditions=[
@@ -39434,7 +44477,9 @@ def _build_registry() -> None:
                 ParamSpec("alpha", "float", False, 0.05),
             ],
             returns="dict with statistic / pvalue / ci_lower / ci_upper",
-            example='sp.wild_cluster_bootstrap(df, y="y", x=["d", "x1"], cluster="state")',
+            example=(
+                'sp.wild_cluster_bootstrap(df, y="y", x=["d", "x1"], cluster="state")'
+            ),
             tags=["inference", "cluster", "wild-bootstrap", "few-clusters", "cgm"],
             reference="Cameron, Gelbach & Miller (2008) RES [@cameron2008bootstrap]",
             pre_conditions=[
@@ -39729,7 +44774,10 @@ def _build_registry() -> None:
                 ParamSpec("alpha", "float", False, 0.05),
             ],
             returns="CausalResult",
-            example='sp.rd_flex(df, y="y", x="score", c=0, W=["age","baseline"], learner="boost")',
+            example=(
+                'sp.rd_flex(df, y="y", x="score", c=0, W=["age","baseline"], '
+                'learner="boost")'
+            ),
             tags=["rd", "flexible", "ml", "covariate", "noack-olma-rothe"],
             reference=(
                 "Noack, Olma & Rothe (2025) arXiv:2107.07942 [@noack2025flexible]"
@@ -39776,7 +44824,10 @@ def _build_registry() -> None:
                 ParamSpec("alpha", "float", False, 0.05),
             ],
             returns="CausalResult with bias-aware CI",
-            example='sp.rd_bias_aware_fuzzy(df, y="earnings", x="age", fuzzy="retired", c=65)',
+            example=(
+                'sp.rd_bias_aware_fuzzy(df, y="earnings", x="age", fuzzy="retired", '
+                "c=65)"
+            ),
             tags=["rd", "fuzzy", "bias-aware", "weak-iv", "noack-rothe"],
             reference=(
                 "Noack & Rothe (2024) Econometrica 92(3):687-711 "
@@ -41316,8 +46367,9 @@ def _build_registry() -> None:
             returns="EconometricResults",
             example='sp.eivreg("y ~ x + z", df, reliability={"x": 0.8})',
             tags=[
-                "measurement_error",
-                "errors_in_variables",
+                "measurement error",
+                "errors in variables",
+                "regression",
                 "reliability",
                 "attenuation",
                 "stata",
@@ -41444,8 +46496,8 @@ def _build_registry() -> None:
             returns="EconometricResults",
             example='sp.simex("y ~ w + z", df, error_sd={"w": 0.5})',
             tags=[
-                "measurement_error",
-                "errors_in_variables",
+                "measurement error",
+                "errors in variables",
                 "simulation",
                 "glm",
                 "attenuation",
@@ -41929,7 +46981,30 @@ def _build_registry() -> None:
         )
     )
 
+    _register_family_modules()
     _BASE_REGISTRY_BUILT = True
+
+
+def _register_family_modules() -> None:
+    """Register the curated specs of :mod:`statspai._specs`.
+
+    New families keep their specs there, one module each, instead of adding
+    to this file. A name that already has a spec is refused: the later
+    registration would silently replace the earlier one.
+    """
+    from ._specs import iter_spec_modules
+
+    for module in iter_spec_modules():
+        for spec in getattr(module, "SPECS", ()):
+            if spec.name in _REGISTRY:
+                raise ValueError(
+                    f"{module.__name__} registers {spec.name!r}, which already "
+                    "has a spec; edit that one instead"
+                )
+            register(spec)
+        for name, tests in getattr(module, "EVIDENCE", {}).items():
+            known = _VALIDATED_TEST_SEED_FUNCTIONS.setdefault(name, [])
+            known.extend(test for test in tests if test not in known)
 
 
 # ====================================================================== #
@@ -42288,7 +47363,10 @@ _VALIDATED_TEST_SEED_FUNCTIONS: Dict[str, List[str]] = {
     "rwd_rct_concordance": ["tests/test_evidence_synthesis.py"],
     "synthesise_evidence": ["tests/test_evidence_synthesis.py"],
     "causal_policy_forest": ["tests/test_ope_extensions.py"],
-    "sharp_ope_unobserved": ["tests/test_ope_extensions.py"],
+    "sharp_ope_unobserved": [
+        "tests/test_ope_extensions.py",
+        "tests/reference_parity/test_msm_policy_bounds_parity.py",
+    ],
     # Causal RL / sequential decision frontiers.
     "causal_bandit": ["tests/test_causal_rl_core.py"],
     "causal_dqn": ["tests/test_causal_rl.py"],
@@ -42525,9 +47603,15 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
         ],
         "failure_modes": [
             {
-                "symptom": "identify() selects an estimator inconsistent with the study design",
+                "symptom": (
+                    "identify() selects an estimator inconsistent with the study "
+                    "design"
+                ),
                 "exception": "AssumptionWarning",
-                "remedy": "Override design or estimator explicitly and rerun the diagnostic plan.",
+                "remedy": (
+                    "Override design or estimator explicitly and rerun the diagnostic "
+                    "plan."
+                ),
                 "alternative": "sp.recommend",
             },
         ],
@@ -42545,9 +47629,15 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
         ],
         "failure_modes": [
             {
-                "symptom": "Missing citations, assumptions, or validation notes in generated text",
+                "symptom": (
+                    "Missing citations, assumptions, or validation notes in generated "
+                    "text"
+                ),
                 "exception": "AssumptionWarning",
-                "remedy": "Call sp.audit() or attach citations before rendering the paper section.",
+                "remedy": (
+                    "Call sp.audit() or attach citations before rendering the paper "
+                    "section."
+                ),
                 "alternative": "sp.audit",
             },
         ],
@@ -42567,7 +47657,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Ambiguous estimand or missing exclusion rule",
                 "exception": "ValueError",
-                "remedy": "Fill the missing design fields before exporting the preregistration.",
+                "remedy": (
+                    "Fill the missing design fields before exporting the "
+                    "preregistration."
+                ),
                 "alternative": "sp.causal_question",
             },
         ],
@@ -42588,7 +47681,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "No valid adjustment set or cycle detected",
                 "exception": "IdentificationError",
-                "remedy": "Inspect graph structure, remove cycles, or use sensitivity analysis for unobserved common causes.",
+                "remedy": (
+                    "Inspect graph structure, remove cycles, or use sensitivity "
+                    "analysis for unobserved common causes."
+                ),
                 "alternative": "sp.identify",
             },
         ],
@@ -42610,7 +47706,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Unstable graph proposals across repeated runs",
                 "exception": "AssumptionWarning",
-                "remedy": "Increase critique rounds, fix the random seed/model release, and compare with constraint-based discovery.",
+                "remedy": (
+                    "Increase critique rounds, fix the random seed/model release, and "
+                    "compare with constraint-based discovery."
+                ),
                 "alternative": "sp.causal_discovery",
             },
         ],
@@ -42629,9 +47728,14 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
         ],
         "failure_modes": [
             {
-                "symptom": "Returned graph violates required or forbidden edge constraints",
+                "symptom": (
+                    "Returned graph violates required or forbidden edge constraints"
+                ),
                 "exception": "ValueError",
-                "remedy": "Tighten constraints and validate the returned graph before estimation.",
+                "remedy": (
+                    "Tighten constraints and validate the returned graph before "
+                    "estimation."
+                ),
                 "alternative": "sp.llm_dag_validate",
             },
         ],
@@ -42650,7 +47754,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Graph fails acyclicity, variable, or edge-policy checks",
                 "exception": "ValueError",
-                "remedy": "Revise the graph or feed failures back into the constrained DAG generator.",
+                "remedy": (
+                    "Revise the graph or feed failures back into the constrained DAG "
+                    "generator."
+                ),
                 "alternative": "sp.llm_dag_constrained",
             },
         ],
@@ -42668,9 +47775,14 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
         ],
         "failure_modes": [
             {
-                "symptom": "A group has zero positives, zero negatives, or no predictions",
+                "symptom": (
+                    "A group has zero positives, zero negatives, or no predictions"
+                ),
                 "exception": "ValueError",
-                "remedy": "Aggregate sparse groups or report the metric as undefined for that group.",
+                "remedy": (
+                    "Aggregate sparse groups or report the metric as undefined for "
+                    "that group."
+                ),
                 "alternative": "sp.demographic_parity",
             },
         ],
@@ -42693,9 +47805,15 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
         ],
         "failure_modes": [
             {
-                "symptom": "No structural path model or unresolved descendants of protected attribute",
+                "symptom": (
+                    "No structural path model or unresolved descendants of protected "
+                    "attribute"
+                ),
                 "exception": "IdentificationError",
-                "remedy": "Specify the structural graph and decide which descendants are admissible.",
+                "remedy": (
+                    "Specify the structural graph and decide which descendants are "
+                    "admissible."
+                ),
                 "alternative": "sp.fairness_audit",
             },
         ],
@@ -42715,9 +47833,14 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
         ],
         "failure_modes": [
             {
-                "symptom": "Poor pre-period fit or unstable posterior predictive interval",
+                "symptom": (
+                    "Poor pre-period fit or unstable posterior predictive interval"
+                ),
                 "exception": "AssumptionWarning",
-                "remedy": "Add controls, lengthen the pre-period, or use synthetic control as a robustness check.",
+                "remedy": (
+                    "Add controls, lengthen the pre-period, or use synthetic control "
+                    "as a robustness check."
+                ),
                 "alternative": "sp.synth",
             },
         ],
@@ -42740,7 +47863,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Large pre-treatment imbalance after optimization",
                 "exception": "AssumptionWarning",
-                "remedy": "Revise donor pool, add predictors, or report the design as weakly supported.",
+                "remedy": (
+                    "Revise donor pool, add predictors, or report the design as "
+                    "weakly supported."
+                ),
                 "alternative": "sp.synth",
             },
         ],
@@ -42759,7 +47885,9 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
         ],
         "failure_modes": [
             {
-                "symptom": "Missing protocol field or inconsistent time-zero definition",
+                "symptom": (
+                    "Missing protocol field or inconsistent time-zero definition"
+                ),
                 "exception": "ValueError",
                 "remedy": "Fill every TARGET protocol field before emulation.",
                 "alternative": "sp.target_trial_checklist",
@@ -42779,7 +47907,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Checklist contains many TODO fields",
                 "exception": "AssumptionWarning",
-                "remedy": "Complete protocol, assignment, censoring, and analysis-plan fields before reporting.",
+                "remedy": (
+                    "Complete protocol, assignment, censoring, and analysis-plan "
+                    "fields before reporting."
+                ),
                 "alternative": "sp.target_trial_protocol",
             },
         ],
@@ -42799,7 +47930,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Extreme or non-finite inverse-probability weights",
                 "exception": "NumericalInstability",
-                "remedy": "Inspect positivity, truncate weights, or simplify the censoring model.",
+                "remedy": (
+                    "Inspect positivity, truncate weights, or simplify the censoring "
+                    "model."
+                ),
                 "alternative": "sp.ipcw",
             },
         ],
@@ -42819,7 +47953,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Sparse treatment histories or exploding weights",
                 "exception": "AssumptionWarning",
-                "remedy": "Coarsen histories, truncate weights, or switch to a simpler MSM/g-formula specification.",
+                "remedy": (
+                    "Coarsen histories, truncate weights, or switch to a simpler "
+                    "MSM/g-formula specification."
+                ),
                 "alternative": "sp.msm",
             },
         ],
@@ -42839,7 +47976,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Singleton PSU or missing survey weights",
                 "exception": "ValueError",
-                "remedy": "Collapse sparse strata, provide weights, or report unweighted analysis explicitly.",
+                "remedy": (
+                    "Collapse sparse strata, provide weights, or report unweighted "
+                    "analysis explicitly."
+                ),
                 "alternative": "sp.svymean",
             },
         ],
@@ -42858,9 +47998,14 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
         ],
         "failure_modes": [
             {
-                "symptom": "Near-deterministic treatment propensity or unstable policy value",
+                "symptom": (
+                    "Near-deterministic treatment propensity or unstable policy value"
+                ),
                 "exception": "AssumptionWarning",
-                "remedy": "Audit overlap, trim unsupported regions, or report policy results as exploratory.",
+                "remedy": (
+                    "Audit overlap, trim unsupported regions, or report policy "
+                    "results as exploratory."
+                ),
                 "alternative": "sp.causal_forest",
             },
         ],
@@ -42880,7 +48025,9 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Candidate policy selects actions absent from logs",
                 "exception": "AssumptionWarning",
-                "remedy": "Restrict action space or use conservative off-policy evaluation.",
+                "remedy": (
+                    "Restrict action space or use conservative off-policy evaluation."
+                ),
                 "alternative": "sp.ipw",
             },
         ],
@@ -42899,7 +48046,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Sparse transitions or non-ergodic state-action graph",
                 "exception": "AssumptionWarning",
-                "remedy": "Aggregate states, shorten horizon, or use off-policy bounds instead of point policy value.",
+                "remedy": (
+                    "Aggregate states, shorten horizon, or use off-policy bounds "
+                    "instead of point policy value."
+                ),
                 "alternative": "sp.sharp_ope_unobserved",
             },
         ],
@@ -42938,7 +48088,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Selection node opens an unblocked path to the outcome",
                 "exception": "IdentificationError",
-                "remedy": "Find additional adjustment variables or report non-transportability.",
+                "remedy": (
+                    "Find additional adjustment variables or report "
+                    "non-transportability."
+                ),
                 "alternative": "sp.transport_weights_fn",
             },
         ],
@@ -42958,7 +48111,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "MLE fails to converge or sigma is near zero",
                 "exception": "NumericalInstability",
-                "remedy": "Rescale covariates, simplify the model, or compare with censored quantile alternatives.",
+                "remedy": (
+                    "Rescale covariates, simplify the model, or compare with censored "
+                    "quantile alternatives."
+                ),
                 "alternative": "sp.qreg",
             },
         ],
@@ -42979,7 +48135,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Instrument proliferation or AR(2) test rejects",
                 "exception": "AssumptionWarning",
-                "remedy": "Collapse instruments, reduce lag depth, or compare with fixed-effects estimates.",
+                "remedy": (
+                    "Collapse instruments, reduce lag depth, or compare with "
+                    "fixed-effects estimates."
+                ),
                 "alternative": "sp.panel",
             },
         ],
@@ -42990,7 +48149,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
     #  Panel dispatcher + HDFE family
     # ------------------------------------------------------------------ #
     "panel": {
-        "example": "sp.panel(data=df, formula='y ~ x1 + x2', entity='firm', time='year', method='fe')",
+        "example": (
+            "sp.panel(data=df, formula='y ~ x1 + x2', entity='firm', time='year', "
+            "method='fe')"
+        ),
         "reference": "wooldridge2010econometric",
         "pre_conditions": [
             "Data is a long-format panel keyed by (entity, time) with at least 2 time "
@@ -43012,19 +48174,29 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Hausman test rejects RE",
                 "exception": "AssumptionWarning",
-                "remedy": "Switch to fixed effects (method='fe') or correlated random effects (method='mundlak').",
+                "remedy": (
+                    "Switch to fixed effects (method='fe') or correlated random "
+                    "effects (method='mundlak')."
+                ),
                 "alternative": "sp.panel",
             },
             {
-                "symptom": "Few clusters (< 30) inflate Type I error with cluster-robust SEs",
+                "symptom": (
+                    "Few clusters (< 30) inflate Type I error with cluster-robust SEs"
+                ),
                 "exception": "AssumptionWarning",
-                "remedy": "Use wild-cluster bootstrap or CR2/CR3 small-sample corrections.",
+                "remedy": (
+                    "Use wild-cluster bootstrap or CR2/CR3 small-sample corrections."
+                ),
                 "alternative": "sp.wild_cluster_bootstrap",
             },
             {
                 "symptom": "High-dimensional fixed effects make the design singular",
                 "exception": "NumericalInstability",
-                "remedy": "Switch to method='hdfe' / feols for absorption, or drop singletons.",
+                "remedy": (
+                    "Switch to method='hdfe' / feols for absorption, or drop "
+                    "singletons."
+                ),
                 "alternative": "sp.feols",
             },
         ],
@@ -43032,7 +48204,9 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
         "typical_n_min": 100,
     },
     "feols": {
-        "example": "sp.feols('y ~ x1 + x2 | firm + year', data=df, vcov={'CRV1': 'firm'})",
+        "example": (
+            "sp.feols('y ~ x1 + x2 | firm + year', data=df, vcov={'CRV1': 'firm'})"
+        ),
         "reference": "correia2017linear",
         "pre_conditions": [
             "Data is a long-format DataFrame; FE columns are categorical or "
@@ -43045,19 +48219,28 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
         "assumptions": [
             "Strict exogeneity conditional on the absorbed fixed effects.",
             "No perfect collinearity after FE absorption (within-transformation rank).",
-            "Cluster structure for `vcov={'CRV1': '...'}` matches the relevant dependence.",
+            (
+                "Cluster structure for `vcov={'CRV1': '...'}` matches the relevant "
+                "dependence."
+            ),
         ],
         "failure_modes": [
             {
                 "symptom": "Singleton groups dropped warning",
                 "exception": "AssumptionWarning",
-                "remedy": "Aggregate small categories or accept the drop; verify estimand is unchanged.",
+                "remedy": (
+                    "Aggregate small categories or accept the drop; verify estimand "
+                    "is unchanged."
+                ),
                 "alternative": "sp.panel",
             },
             {
                 "symptom": "Slow convergence on > 3 high-cardinality FEs",
                 "exception": "NumericalInstability",
-                "remedy": "Reduce FE dimension, switch to Rust HDFE backend, or simplify the model.",
+                "remedy": (
+                    "Reduce FE dimension, switch to Rust HDFE backend, or simplify "
+                    "the model."
+                ),
                 "alternative": "sp.fast.feols",
             },
         ],
@@ -43080,13 +48263,19 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Convergence failure or extreme exponentiated predictions",
                 "exception": "NumericalInstability",
-                "remedy": "Drop large-magnitude regressors, rescale, or switch to OLS on log(1+y) (with caveats).",
+                "remedy": (
+                    "Drop large-magnitude regressors, rescale, or switch to OLS on "
+                    "log(1+y) (with caveats)."
+                ),
                 "alternative": "sp.regress",
             },
             {
                 "symptom": "Separation: some FE level perfectly predicts zero outcomes",
                 "exception": "AssumptionWarning",
-                "remedy": "Drop perfectly-predicted groups and rerun; document the restriction.",
+                "remedy": (
+                    "Drop perfectly-predicted groups and rerun; document the "
+                    "restriction."
+                ),
                 "alternative": "",
             },
         ],
@@ -43097,7 +48286,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
     #  Decomposition dispatcher + key methods
     # ------------------------------------------------------------------ #
     "decompose": {
-        "example": "sp.decompose('oaxaca', data=df, y='log_wage', group='female', x=['education', 'experience'])",
+        "example": (
+            "sp.decompose('oaxaca', data=df, y='log_wage', group='female', "
+            "x=['education', 'experience'])"
+        ),
         "reference": "fortin2011decomposition",
         "pre_conditions": [
             "Data contains a binary or categorical group indicator with both groups "
@@ -43118,13 +48310,19 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Trimming warning at common-support boundaries",
                 "exception": "AssumptionWarning",
-                "remedy": "Inspect propensity-score support; restrict the analysis sample or use bounds.",
+                "remedy": (
+                    "Inspect propensity-score support; restrict the analysis sample "
+                    "or use bounds."
+                ),
                 "alternative": "sp.dfl_decompose",
             },
             {
                 "symptom": "RIF coefficients explode at distribution tails",
                 "exception": "NumericalInstability",
-                "remedy": "Use higher-bandwidth kernel density, restrict quantile range, or switch to FFL.",
+                "remedy": (
+                    "Use higher-bandwidth kernel density, restrict quantile range, or "
+                    "switch to FFL."
+                ),
                 "alternative": "sp.ffl_decompose",
             },
         ],
@@ -43137,7 +48335,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
         "typical_n_min": 200,
     },
     "dfl_decompose": {
-        "example": "sp.dfl_decompose(data=df, y='log_wage', group='female', x=['education', 'experience'])",
+        "example": (
+            "sp.dfl_decompose(data=df, y='log_wage', group='female', x=['education', "
+            "'experience'])"
+        ),
         "reference": "dinardo1996labor",
         "pre_conditions": [
             "Binary group indicator with sufficient overlap on covariates.",
@@ -43154,7 +48355,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Extreme propensity-score weights inflate variance",
                 "exception": "NumericalInstability",
-                "remedy": "Trim or stabilize weights, or restrict to the common-support region.",
+                "remedy": (
+                    "Trim or stabilize weights, or restrict to the common-support "
+                    "region."
+                ),
                 "alternative": "sp.ffl_decompose",
             },
         ],
@@ -43162,7 +48366,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
         "typical_n_min": 500,
     },
     "ffl_decompose": {
-        "example": "sp.ffl_decompose(data=df, y='log_wage', group='female', x=['education'], stat='variance')",
+        "example": (
+            "sp.ffl_decompose(data=df, y='log_wage', group='female', x=['education'], "
+            "stat='variance')"
+        ),
         "reference": "firpo2009unconditional",
         "pre_conditions": [
             "Outcome is continuous (e.g. log earnings) with adequate distributional "
@@ -43181,7 +48388,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "RIF instability at extreme quantiles",
                 "exception": "NumericalInstability",
-                "remedy": "Avoid quantiles below ~0.05 or above ~0.95; widen the kernel bandwidth.",
+                "remedy": (
+                    "Avoid quantiles below ~0.05 or above ~0.95; widen the kernel "
+                    "bandwidth."
+                ),
                 "alternative": "sp.dfl_decompose",
             },
         ],
@@ -43189,7 +48399,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
         "typical_n_min": 500,
     },
     "oaxaca": {
-        "example": "sp.oaxaca(data=df, y='log_wage', group='female', x=['education', 'experience'])",
+        "example": (
+            "sp.oaxaca(data=df, y='log_wage', group='female', x=['education', "
+            "'experience'])"
+        ),
         "reference": "oaxaca1973male",
         "pre_conditions": [
             "Binary group indicator with both groups represented.",
@@ -43203,9 +48416,14 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
         ],
         "failure_modes": [
             {
-                "symptom": "Detailed decomposition signs flip when reference group changes",
+                "symptom": (
+                    "Detailed decomposition signs flip when reference group changes"
+                ),
                 "exception": "AssumptionWarning",
-                "remedy": "Report aggregated decomposition only, or use pooled reference (Neumark / Cotton).",
+                "remedy": (
+                    "Report aggregated decomposition only, or use pooled reference "
+                    "(Neumark / Cotton)."
+                ),
                 "alternative": "sp.ffl_decompose",
             },
         ],
@@ -43236,7 +48454,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Log-likelihood fails to maximize / eigenvalue extreme",
                 "exception": "NumericalInstability",
-                "remedy": "Check W normalization and isolated units; bound rho away from boundary.",
+                "remedy": (
+                    "Check W normalization and isolated units; bound rho away from "
+                    "boundary."
+                ),
                 "alternative": "sp.sar_gmm",
             },
             {
@@ -43268,7 +48489,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Common-factor test rejects",
                 "exception": "AssumptionWarning",
-                "remedy": "Switch to SDM (Spatial Durbin Model) which nests SEM under a parameter restriction.",
+                "remedy": (
+                    "Switch to SDM (Spatial Durbin Model) which nests SEM under a "
+                    "parameter restriction."
+                ),
                 "alternative": "sp.sdm",
             },
         ],
@@ -43293,7 +48517,9 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Indirect / total impacts have wide bias-corrected CIs",
                 "exception": "NumericalInstability",
-                "remedy": "Increase MCMC / bootstrap draws for impact CIs, or simplify W.",
+                "remedy": (
+                    "Increase MCMC / bootstrap draws for impact CIs, or simplify W."
+                ),
                 "alternative": "sp.impacts",
             },
         ],
@@ -43304,7 +48530,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
     #  Mendelian randomization core (variants inherit via _INHERITANCE_SEEDS)
     # ------------------------------------------------------------------ #
     "mr_ivw": {
-        "example": "sp.mr_ivw(beta_exposure=beta_x, beta_outcome=beta_y, se_exposure=se_x, se_outcome=se_y)",
+        "example": (
+            "sp.mr_ivw(beta_exposure=beta_x, beta_outcome=beta_y, se_exposure=se_x, "
+            "se_outcome=se_y)"
+        ),
         "reference": "burgess2013mendelian",
         "pre_conditions": [
             "Two-sample MR summary data: beta_exposure, beta_outcome, SE_exposure, "
@@ -43326,13 +48555,19 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Cochran's Q rejects homogeneity (pleiotropy)",
                 "exception": "AssumptionWarning",
-                "remedy": "Use MR-Egger to allow directional pleiotropy, or weighted median / MR-PRESSO.",
+                "remedy": (
+                    "Use MR-Egger to allow directional pleiotropy, or weighted median "
+                    "/ MR-PRESSO."
+                ),
                 "alternative": "sp.mr_egger",
             },
             {
                 "symptom": "Weak-instrument bias (F-stat < 10)",
                 "exception": "AssumptionWarning",
-                "remedy": "Drop weak SNPs, use MR-RAPS for measurement error, or report bounds.",
+                "remedy": (
+                    "Drop weak SNPs, use MR-RAPS for measurement error, or report "
+                    "bounds."
+                ),
                 "alternative": "sp.mr_raps",
             },
         ],
@@ -43340,7 +48575,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
         "typical_n_min": 10,
     },
     "mr_egger": {
-        "example": "sp.mr_egger(beta_exposure=beta_x, beta_outcome=beta_y, se_exposure=se_x, se_outcome=se_y)",
+        "example": (
+            "sp.mr_egger(beta_exposure=beta_x, beta_outcome=beta_y, se_exposure=se_x, "
+            "se_outcome=se_y)"
+        ),
         "reference": "bowden2015mendelian",
         "pre_conditions": [
             "Two-sample summary data with > ~15 instruments for the intercept test to "
@@ -43357,7 +48595,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Egger intercept non-zero (directional pleiotropy)",
                 "exception": "AssumptionWarning",
-                "remedy": "Trust Egger slope estimate; sensitivity-check with weighted median or MR-PRESSO outlier removal.",
+                "remedy": (
+                    "Trust Egger slope estimate; sensitivity-check with weighted "
+                    "median or MR-PRESSO outlier removal."
+                ),
                 "alternative": "sp.mr_presso",
             },
         ],
@@ -43365,7 +48606,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
         "typical_n_min": 15,
     },
     "mr_presso": {
-        "example": "sp.mr_presso(beta_exposure=beta_x, beta_outcome=beta_y, se_exposure=se_x, se_outcome=se_y)",
+        "example": (
+            "sp.mr_presso(beta_exposure=beta_x, beta_outcome=beta_y, "
+            "se_exposure=se_x, se_outcome=se_y)"
+        ),
         "reference": "verbanck2018detection",
         "pre_conditions": [
             "Two-sample summary statistics with at least ~10 SNP instruments.",
@@ -43380,7 +48624,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "All SNPs flagged as outliers",
                 "exception": "AssumptionWarning",
-                "remedy": "Relax outlier threshold or use mode-based estimator (mr_mode) instead.",
+                "remedy": (
+                    "Relax outlier threshold or use mode-based estimator (mr_mode) "
+                    "instead."
+                ),
                 "alternative": "sp.mr_mode",
             },
         ],
@@ -43388,7 +48635,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
         "typical_n_min": 10,
     },
     "mr_raps": {
-        "example": "sp.mr_raps(beta_exposure=beta_x, beta_outcome=beta_y, se_exposure=se_x, se_outcome=se_y)",
+        "example": (
+            "sp.mr_raps(beta_exposure=beta_x, beta_outcome=beta_y, se_exposure=se_x, "
+            "se_outcome=se_y)"
+        ),
         # NOTE: Zhao et al. (2020) RAPS reference is not in paper.bib yet.
         # Adding `reference` here would fail the §10 zero-hallucination
         # check.  Leave empty until the bib entry is added.
@@ -43407,7 +48657,10 @@ _AGENT_CARD_SEED_METADATA: Dict[str, Dict[str, Any]] = {
             {
                 "symptom": "Robust-loss tuning parameter does not stabilize",
                 "exception": "NumericalInstability",
-                "remedy": "Use Huber loss with fixed scale, or fall back to IVW with delta-method SEs.",
+                "remedy": (
+                    "Use Huber loss with fixed scale, or fall back to IVW with "
+                    "delta-method SEs."
+                ),
                 "alternative": "sp.mr_ivw",
             },
         ],
@@ -43708,7 +48961,8 @@ def _parse_docstring_params(doc: str) -> Dict[str, Dict[str, Any]]:
     current_desc: List[str] = []
 
     header_re = re.compile(
-        r"^\s*([*]{0,2}[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[*]{0,2}[A-Za-z_][A-Za-z0-9_]*)*)\s*:\s*(.+?)\s*$"
+        r"^\s*([*]{0,2}[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[*]{0,"
+        r"2}[A-Za-z_][A-Za-z0-9_]*)*)\s*:\s*(.+?)\s*$"
     )
     google_re = re.compile(
         r"^\s*([*]{0,2}[A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\):\s*(.*)$"
@@ -43721,7 +48975,8 @@ def _parse_docstring_params(doc: str) -> Dict[str, Dict[str, Any]]:
     # indented description line; only accepted when the next non-blank line
     # is indented (i.e. a real description follows).
     barename_re = re.compile(
-        r"^([*]{0,2}[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[*]{0,2}[A-Za-z_][A-Za-z0-9_]*)*)\s*$"
+        r"^([*]{0,2}[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[*]{0,"
+        r"2}[A-Za-z_][A-Za-z0-9_]*)*)\s*$"
     )
 
     _ident = r"[*]{0,2}[A-Za-z_][A-Za-z0-9_]*"
@@ -45969,6 +51224,8 @@ def _ensure_full_registry() -> None:
 
     import statspai as _sp  # safe: called post-import from user code
 
+    # One rebind pass for all lazy exports instead of one per name below.
+    _sp._resolve_lazy_attrs()
     exported = getattr(_sp, "__all__", None) or dir(_sp)
     for name in exported:
         if name in _REGISTRY or name in _NON_FUNCTION_PUBLIC_EXPORTS:

@@ -45,7 +45,12 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
-from ._spec_counter import multiplicity_violation, record_specifications
+from ._spec_counter import (
+    first_search_warning,
+    is_resample,
+    multiplicity_violation,
+    record_specifications,
+)
 
 __all__ = [
     "check_design",
@@ -416,6 +421,50 @@ def _nested_time_pairs(codes: _CodeCache, fe: List[str]) -> List[Tuple[str, str]
     return out
 
 
+#: Binary regressors beyond which the search for an explicit interaction
+#: column (did = treat * post) is skipped: a design with this many 0/1
+#: columns is a set of dummies, not a hand-built DiD.
+_MAX_INTERACTION_SEARCH = 400
+
+
+def _drop_interaction_factors(
+    treatments: List[str], arrays: Mapping[str, np.ndarray]
+) -> List[str]:
+    """Remove ``a`` and ``b`` when another 0/1 regressor equals ``a * b``.
+
+    For 0/1 columns ``c == a * b`` exactly when ``c`` is contained in both
+    (``c'a == c'b == c'c``) and has as many ones as their overlap
+    (``a'b == c'c``), so one Gram matrix answers every triple. Comparing
+    the arrays triple by triple took m^3 passes over the data: 19 s for
+    100 dummies on 20,000 rows, minutes for the 180 quarter-by-year
+    dummies of Angrist and Krueger.
+    """
+    m = len(treatments)
+    if m < 3 or m > _MAX_INTERACTION_SEARCH:
+        return treatments
+    B = np.column_stack([np.asarray(arrays[c], dtype=np.float64) for c in treatments])
+    G = B.T @ B  # exact: integer counts in float64
+    pos = {c: i for i, c in enumerate(treatments)}
+    kept = list(treatments)
+    for c in treatments:
+        i = pos[c]
+        n_c = G[i, i]
+        others = [pos[t] for t in kept if t != c]
+        inside = [j for j in others if G[i, j] == n_c]  # c is contained in j
+        hit: Optional[Tuple[int, int]] = None
+        for a in inside:
+            for b in inside:
+                if a != b and G[a, b] == n_c:
+                    hit = (a, b)
+                    break
+            if hit:
+                break
+        if hit:
+            gone = {treatments[hit[0]], treatments[hit[1]]}
+            kept = [t for t in kept if t not in gone]
+    return kept
+
+
 def _staggered(
     codes: _CodeCache,
     d: np.ndarray,
@@ -632,6 +681,8 @@ def check_design(
         are written for would otherwise count one "specification" per
         group).
     """
+    from ._silence import is_silenced
+
     user, stacklevel = _call_site()
     if not user or not isinstance(data, pd.DataFrame) or not isinstance(formula, str):
         return []
@@ -651,7 +702,7 @@ def check_design(
         _warn(found, entry, stacklevel + 1)
         return found
     n_used = _n_used(result)
-    key = "|".join(
+    model = "|".join(
         str(x)
         for x in (
             entry,
@@ -660,10 +711,19 @@ def check_design(
             vcov if not isinstance(vcov, Mapping) else sorted(vcov.items()),
             cluster,
             weights if isinstance(weights, str) else (weights is not None),
-            n_used,
         )
     )
-    record = record_specifications(data, spec["outcome"], [key])
+    # a bootstrap resample (repeated row labels) drops a different number of
+    # incomplete rows each time; it is the same specification, so its N is
+    # not part of the key
+    key = f"{model}|{'resample' if is_resample(data) else n_used}"
+    record = record_specifications(
+        data,
+        spec["outcome"],
+        [key],
+        model=model,
+        columns=[spec["outcome"], *spec["regressors"]],
+    )
     _put(result, "multiplicity", record)
     extra = multiplicity_violation(record)
     if extra is not None:
@@ -672,6 +732,12 @@ def check_design(
         stored = _get_list(result)
         stored.extend(found)
         _put(result, DESIGN_VIOLATIONS_KEY, stored)
+    if extra is not None and extra["severity"] == "warning":
+        # once per model and dataset: a rolling-window loop is one model
+        silenced = is_silenced("specification_search")
+        if not silenced and not first_search_warning(data, spec["outcome"], model):
+            _warn([v for v in found if v is not extra], entry, stacklevel + 1)
+            return found
     _warn(found, entry, stacklevel + 1)  # + the frame of _warn itself
     return found
 
@@ -727,11 +793,7 @@ def _run(
         c for c in spec["regressors"] if c not in spec["mains"] and _binary(arrays[c])
     ]
     # an explicit DiD column (did = treat * post) makes its factors controls
-    for c in list(treatments):
-        for a, b in permutations([t for t in treatments if t != c], 2):
-            if np.array_equal(arrays[c], arrays[a] * arrays[b]):
-                treatments = [t for t in treatments if t not in (a, b)]
-                break
+    treatments = _drop_interaction_factors(treatments, arrays)
     treatments = treatments[:_MAX_TREATMENTS]
     codes = _CodeCache(frame)
     out: List[Dict[str, Any]] = []
@@ -749,6 +811,12 @@ def _run(
             t_col = next((f for f in fe if str(f).lower() in _TIME_NAMES), None)
         if cluster_cols is None:
             continue
+        if _is_period_effect(codes, d, t_col, frame.columns):
+            # a year dummy (d82) is a function of time alone, so it is
+            # constant within every group x period cell and any column
+            # looked like its assignment level ('educ', 'fare'); a period
+            # effect is a common shock, not a group-level treatment
+            continue
         candidates = list(fe) + [c for c in cluster_cols if c not in fe]
         skip = set(spec["regressors"]) | {y} | spec["mains"] | set(candidates)
         candidates += [
@@ -760,6 +828,32 @@ def _run(
         if level is not None:
             out.append(_cluster_violation(name, level, cluster_cols, vcov, tool, entry))
     return out
+
+
+def _is_period_effect(
+    codes: "_CodeCache", d: np.ndarray, time: Optional[str], columns: Any
+) -> bool:
+    """Whether a 0/1 regressor is constant within each period.
+
+    The period is the declared or absorbed time column, or any column with
+    a time-like name (``year``, ``t``, ...) when none is declared.
+    """
+    times = [time] if time is not None else []
+    times += [
+        c
+        for c in columns
+        if isinstance(c, str) and c.lower() in _TIME_NAMES and c not in times
+    ]
+    for t in times:
+        try:
+            tcode, n_t = codes.get(t)
+        except (TypeError, KeyError, ValueError):
+            continue
+        if tcode.min() < 0 or n_t < 2 or n_t * 2 > len(d):
+            continue
+        if _within(tcode, n_t, d)[0]:
+            return True
+    return False
 
 
 def _staggered_violation(

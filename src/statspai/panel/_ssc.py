@@ -34,6 +34,15 @@ fixest (``ssc(adj=TRUE, fixef.K="nested", cluster.adj=TRUE, t.df="min")``):
 * Cluster: ``G/(G-1) * (N-1)/(N-K)`` with every fixed-effect dimension
   nested in the cluster counted as one level:
   ``K = K_full - sum(levels_d - 1)`` over nested dimensions; t(G - 1).
+
+None (``ssc="none"``, R ``plm``'s ``vcovHC`` default):
+
+* No finite-sample factor on the robust and cluster sandwiches: cluster is
+  CR0 (``vcovHC(method="arellano", type="HC0")``), ``robust`` without a
+  cluster is HC0 on the transformed design (``method="white1"``).
+  Unadjusted is ``e'e / (N - K_full)`` as everywhere. Reference
+  distribution t(N - K_full), the residual degrees of freedom ``lmtest::
+  coeftest`` uses after ``plm``; never z.
 """
 
 from __future__ import annotations
@@ -45,8 +54,9 @@ import numpy as np
 import pandas as pd
 
 from ..exceptions import MethodIncompatibility
+from ._fd_periods import FD_CLOCK_COLUMN
 
-SSC_CHOICES = ("stata", "fixest")
+SSC_CHOICES = ("stata", "fixest", "none")
 
 _STATA_COMMAND = {
     "fe": "xtreg, fe",
@@ -74,13 +84,20 @@ def resolve_ssc(ssc: Optional[str], method: str) -> Optional[str]:
         return None
     if key not in SSC_CHOICES:
         raise MethodIncompatibility(
-            f"ssc={ssc!r} is not supported; use 'stata' or 'fixest'.",
-            diagnostics={"ssc": ssc},
-            recovery_hint="Pass ssc='stata' (xtreg / regress) or "
-            "ssc='fixest' (R fixest defaults); omit it for linearmodels.",
+            f"ssc={ssc!r} is not supported; use 'stata', 'fixest', "
+            "'linearmodels' or 'none'.",
+            diagnostics={"ssc": ssc, "choices": [*SSC_CHOICES, "linearmodels"]},
+            recovery_hint=(
+                "ssc='stata': xtreg / regress, G/(G-1)*(N-1)/(N-K) for "
+                "clusters; 'fixest': R fixest's default ssc(); "
+                "'linearmodels': linearmodels' own scaling; 'none': no "
+                "small-sample factor (CR0 / HC0, R plm's vcovHC default). "
+                "Omitting ssc= uses 'stata' where it differs from "
+                "linearmodels and linearmodels' scaling elsewhere."
+            ),
         )
     supported = (
-        set(_STATA_COMMAND) if key == "stata" else {"fe", "twoway", "pooled", "fd"}
+        {"fe", "twoway", "pooled", "fd"} if key == "fixest" else set(_STATA_COMMAND)
     )
     if method not in supported:
         raise MethodIncompatibility(
@@ -138,7 +155,7 @@ class SSCInference:
     vce: str  # 'unadjusted' | 'robust' | 'cluster'
     n_clusters: Optional[int]
     reference: str
-    convention: str = "stata"  # 'stata' | 'fixest'
+    convention: str = "stata"  # 'stata' | 'fixest' | 'none'
 
 
 def _cluster_groups(
@@ -189,6 +206,8 @@ def _ols(Xw: np.ndarray, yw: np.ndarray) -> np.ndarray:
 def _check_params(
     b: np.ndarray, reference: pd.Series, names: List[str], method: str
 ) -> None:
+    if b.size == 0:  # intercept-only fixed effects: nothing to compare
+        return
     ref = reference.reindex(names).to_numpy(dtype=float)
     scale = max(1.0, float(np.max(np.abs(ref))))
     gap = float(np.max(np.abs(b - ref)))
@@ -200,6 +219,25 @@ def _check_params(
             f"the coefficients only to {gap:.2e}; the covariance would not "
             "describe the reported estimates."
         )
+
+
+def _dk_lag(dk_lags: Optional[int], n_periods: int) -> int:
+    """Bartlett truncation lag: the one asked for, or the plug-in
+    ``floor(4 (T/100)^(2/9))`` that xtscc and linearmodels both default to."""
+    if dk_lags is None:
+        return int(np.floor(4.0 * (n_periods / 100.0) ** (2.0 / 9.0)))
+    if isinstance(dk_lags, bool) or int(dk_lags) != dk_lags or dk_lags < 0:
+        raise MethodIncompatibility(
+            f"dk_lags must be a non-negative integer; got {dk_lags!r}.",
+            recovery_hint="Pass e.g. dk_lags=4 (xtscc's lag(4)).",
+        )
+    if dk_lags >= n_periods:
+        raise MethodIncompatibility(
+            f"dk_lags={dk_lags} needs more than {n_periods} periods.",
+            diagnostics={"dk_lags": int(dk_lags), "n_periods": n_periods},
+            recovery_hint="Use a lag below the number of periods.",
+        )
+    return int(dk_lags)
 
 
 def panel_ssc_inference(
@@ -215,21 +253,31 @@ def panel_ssc_inference(
     cluster: Any,
     weights: Optional[str],
     lm_result: Any,
+    dk_lags: Optional[int] = None,
 ) -> SSCInference:
     """Covariance of ``lm_result.params`` under ``ssc`` (see module doc)."""
-    if robust in ("kernel", "driscoll-kraay"):
+    driscoll_kraay = robust in ("kernel", "driscoll-kraay")
+    if driscoll_kraay and (
+        ssc != "stata" or method not in ("pooled", "fe") or weights is not None
+    ):
         raise MethodIncompatibility(
-            "ssc= applies to unadjusted, robust and one-way cluster SEs; "
-            f"robust={robust!r} has no Stata / fixest counterpart here.",
-            diagnostics={"robust": robust, "ssc": ssc},
-            recovery_hint="Drop ssc= for Driscoll-Kraay SEs.",
+            "ssc= with Driscoll-Kraay standard errors is Stata's xtscc: "
+            "ssc='stata', method='pooled' or 'fe', no weights "
+            f"(got ssc={ssc!r}, method={method!r}"
+            + (", weights" if weights is not None else "")
+            + ").",
+            diagnostics={"robust": robust, "ssc": ssc, "method": method},
+            recovery_hint="Drop ssc= for linearmodels' Driscoll-Kraay scaling.",
         )
-    cols = [dep_var, *exog, entity, time]
+    # the time (or entity) column may also be a regressor: list it once
+    cols = list(dict.fromkeys([dep_var, *exog, entity, time]))
     extra = [
         c
         for c in (weights, cluster)
         if isinstance(c, str) and c in data.columns and c not in cols
     ]
+    if method == "fd" and FD_CLOCK_COLUMN in data.columns:
+        extra.append(FD_CLOCK_COLUMN)
     frame = data[cols + extra].dropna().sort_values([entity, time], kind="stable")
     frame = frame.reset_index(drop=True)
     params = lm_result.params
@@ -246,9 +294,14 @@ def panel_ssc_inference(
     # (``g.10``, first level dropped); rebuild the same columns, not a cast
     from linearmodels.panel.data import convert_columns
 
-    Xf = pd.concat([convert_columns(frame[c], drop_first=True) for c in exog], axis=1)
-    exog = [str(c) for c in Xf.columns]
-    X = Xf.to_numpy(dtype=float)
+    if exog:
+        Xf = pd.concat(
+            [convert_columns(frame[c], drop_first=True) for c in exog], axis=1
+        )
+        exog = [str(c) for c in Xf.columns]
+        X = Xf.to_numpy(dtype=float)
+    else:  # intercept-only model
+        X = np.empty((len(frame), 0))
     unit = pd.factorize(frame[entity])[0]
     period = pd.factorize(frame[time])[0]
     n_unit = int(unit.max()) + 1
@@ -275,10 +328,15 @@ def panel_ssc_inference(
         yt = ab.demean(y)
         k_full = X.shape[1] + n_unit + (n_period - 1 if method == "twoway" else 0)
     elif method == "fd":
-        levels = np.sort(frame[time].unique())
-        pos = np.searchsorted(levels, frame[time].to_numpy())
+        # the same pairs as the fit: one step apart on its clock
+        # (_fd_periods), not adjacent among the periods left in the sample
+        if FD_CLOCK_COLUMN in frame.columns:
+            pos = frame[FD_CLOCK_COLUMN].to_numpy(dtype=float)
+        else:
+            levels = np.sort(frame[time].unique())
+            pos = np.searchsorted(levels, frame[time].to_numpy()).astype(float)
         same = np.r_[False, unit[1:] == unit[:-1]]
-        consecutive = np.r_[False, pos[1:] == pos[:-1] + 1]
+        consecutive = np.r_[False, np.abs(pos[1:] - pos[:-1] - 1.0) <= 1e-9]
         keep = same & consecutive
         Xt = (X[1:] - X[:-1])[keep[1:]]
         yt = (y[1:] - y[:-1])[keep[1:]]
@@ -287,13 +345,19 @@ def panel_ssc_inference(
         unit = unit[keep]
         k_full = X.shape[1]
     elif method in ("re", "mundlak", "chamberlain"):
-        theta = lm_result.theta.iloc[:, 0]
-        th = theta.reindex(frame[entity]).to_numpy(dtype=float)
         Xc = np.column_stack([np.ones(len(frame)), X]) if has_const else X
-        means_X = pd.DataFrame(Xc).groupby(unit).transform("mean").to_numpy()
-        means_y = pd.Series(y).groupby(unit).transform("mean").to_numpy()
-        Xt = Xc - th[:, None] * means_X
-        yt = y - th * means_y
+        re_transform = getattr(lm_result, "re_transform", None)
+        if re_transform is not None:
+            # plm's random_method / effect: the fit's own quasi-demeaning
+            Xt = re_transform(Xc, unit, period)
+            yt = re_transform(y, unit, period)
+        else:
+            theta = lm_result.theta.iloc[:, 0]
+            th = theta.reindex(frame[entity]).to_numpy(dtype=float)
+            means_X = pd.DataFrame(Xc).groupby(unit).transform("mean").to_numpy()
+            means_y = pd.Series(y).groupby(unit).transform("mean").to_numpy()
+            Xt = Xc - th[:, None] * means_X
+            yt = y - th * means_y
         k_full = Xc.shape[1]
     elif method == "be":
         Xc = np.column_stack([np.ones(len(frame)), X])
@@ -326,6 +390,40 @@ def panel_ssc_inference(
     e = yw - Xw @ b
     bread = np.linalg.inv(Xw.T @ Xw)
 
+    if driscoll_kraay:
+        # xtscc (Hoechle): the scores are summed within period, the
+        # Newey-West sum over periods uses Bartlett weights 1 - j/(m + 1),
+        # and the factor is T/(T-1) * (N-1)/(N-K) with K the slopes plus
+        # the constant (the absorbed unit effects are not counted);
+        # inference is t(T - 1).
+        levels = np.sort(frame[time].unique())
+        pos = np.searchsorted(levels, frame[time].to_numpy())
+        n_t = len(levels)
+        if n_t < 2:
+            raise MethodIncompatibility(
+                "Driscoll-Kraay standard errors need at least two periods.",
+                diagnostics={"n_periods": n_t},
+                recovery_hint="Use a panel with several periods.",
+            )
+        m = _dk_lag(dk_lags, n_t)
+        h = np.zeros((n_t, Xw.shape[1]))
+        np.add.at(h, pos, Xw * e[:, None])
+        meat = h.T @ h
+        for j in range(1, m + 1):
+            gamma = h[j:].T @ h[:-j]
+            meat += (1.0 - j / (m + 1.0)) * (gamma + gamma.T)
+        k_dk = Xw.shape[1] + (1 if method == "fe" else 0)
+        factor = (n_t / (n_t - 1.0)) * ((n - 1.0) / (n - k_dk))
+        V = factor * (bread @ meat @ bread)
+        return SSCInference(
+            vcov=pd.DataFrame(V, index=order, columns=order).loc[names, names],
+            df_inference=float(n_t - 1),
+            vce="driscoll-kraay",
+            n_clusters=None,
+            reference=f"Stata xtscc{', fe' if method == 'fe' else ''}, lag({m})",
+            convention=ssc,
+        )
+
     groups = _cluster_groups(cluster, entity, time, frame)
     if method == "be" and (groups is not None or robust != "nonrobust"):
         raise MethodIncompatibility(
@@ -334,6 +432,17 @@ def panel_ssc_inference(
             recovery_hint="Drop robust= / cluster= for method='be'.",
         )
     z_dist = ssc == "stata" and method in ("re", "mundlak", "chamberlain")
+    if ssc == "none" and robust == "robust" and groups is None:
+        S = Xw * e[:, None]
+        V = bread @ (S.T @ S) @ bread
+        return SSCInference(
+            vcov=pd.DataFrame(V, index=order, columns=order).loc[names, names],
+            df_inference=float(n - k_full),
+            vce="robust",
+            n_clusters=None,
+            reference=_reference(ssc, method, "robust"),
+            convention=ssc,
+        )
     if groups is None and robust == "robust":
         if ssc == "stata" and method in (
             "fe",
@@ -383,11 +492,15 @@ def panel_ssc_inference(
     S = Xw * e[:, None]
     sg = np.zeros((G, S.shape[1]))
     np.add.at(sg, groups, S)
-    factor = (G / (G - 1)) * ((n - 1) / (n - k_c))
+    factor = 1.0 if ssc == "none" else (G / (G - 1)) * ((n - 1) / (n - k_c))
     V = factor * (bread @ (sg.T @ sg) @ bread)
+    if ssc == "none":
+        df_cluster: Optional[float] = float(n - k_full)
+    else:
+        df_cluster = None if z_dist else float(G - 1)
     return SSCInference(
         vcov=pd.DataFrame(V, index=order, columns=order).loc[names, names],
-        df_inference=None if z_dist else float(G - 1),
+        df_inference=df_cluster,
         vce="cluster",
         n_clusters=G,
         reference=_reference(ssc, method, "cluster"),
@@ -396,6 +509,13 @@ def panel_ssc_inference(
 
 
 def _reference(ssc: str, method: str, vce: str) -> str:
+    if ssc == "none":
+        v = {
+            "unadjusted": "vcov()",
+            "robust": "vcovHC(method='white1', type='HC0')",
+            "cluster": "vcovHC(method='arellano', type='HC0')",
+        }[vce]
+        return f"R plm {v}, no small-sample factor, t(N - K)"
     if ssc == "fixest":
         v = {"unadjusted": "iid", "robust": "hetero", "cluster": "cluster"}[vce]
         return f"R fixest::feols(vcov='{v}') default ssc()"

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "StatsPAI"
-version = "1.46.7"
-description = "Open-source, agent-native Python toolkit for econometrics and causal inference, validation-tiered against Stata and R"
+version = "1.61.0"
+description = "Open-source, agent-native Python toolkit for econometrics and causal inference: an AI agent runs the analysis, you can check what it did; validation-tiered against Stata and R"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
@@ -37,6 +37,8 @@ keywords = [
     "stata", "R", "machine-learning",
     "tmle", "dragonnet", "causal-discovery", "policy-learning",
     "conformal-inference", "bayesian-causal-forest",
+    "staggered-did", "callaway-santanna", "event-study", "fixed-effects",
+    "synthetic-did", "rdrobust", "csdid", "reghdfe", "mcp", "ai-agents",
 ]
 requires-python = ">=3.10"
 dependencies = [
@@ -273,6 +275,9 @@ python_functions = ["test_*"]
 addopts = "-m 'not slow'"
 markers = [
     "slow: Monte Carlo coverage suite and other long-running tests. Run with `pytest -m slow tests/coverage_monte_carlo/`. Excluded from default `pytest` run.",
+    "heavy: one of the tests listed in tests/_heavy_tests.py, which the full CI run executes once, on Linux, instead of on every platform. Part of a plain `pytest` run.",
+    "heavy1: first half of the heavy tests, one CI job.",
+    "heavy2: second half of the heavy tests, one CI job.",
     "external_parity_runtime: run R/Stata parity scripts against local external software; excluded from default pytest because tests are marked slow.",
 ]
 

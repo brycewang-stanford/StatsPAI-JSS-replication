@@ -44,6 +44,19 @@ def _columns(
     return names
 
 
+# relative size below which a standard deviation is rounding noise: a
+# variable constant within (or across) panels gives |sd| ~ T * eps * |x|
+_SD_ZERO_RTOL = 1e-12
+
+
+def _snap_sd(sd: float, scale: float) -> float:
+    """Return 0 for a standard deviation that is rounding noise relative to
+    ``scale`` (the largest absolute value it is computed from)."""
+    if np.isfinite(sd) and sd <= _SD_ZERO_RTOL * scale:
+        return 0.0
+    return sd
+
+
 def _group_mean(values: np.ndarray, codes: np.ndarray, n: int) -> np.ndarray:
     total = np.zeros((n,) + values.shape[1:])
     np.add.at(total, codes, values)
@@ -84,7 +97,10 @@ def xtsum(
     statistics describe ``x_it - xbar_i + xbar``, the deviation from the
     panel mean with the grand mean added back so that it is on the scale of
     ``x``; its standard deviation uses the divisor ``N - 1``. This is Stata's
-    ``xtsum``.
+    ``xtsum``. A between or within standard deviation below ``1e-12``
+    times the largest absolute value it is computed from is rounding noise
+    (a variable identical in every panel, or constant within each panel)
+    and is reported as exactly 0, as Stata does.
 
     A variable with almost no within variation (a small within ``sd``) is
     barely identified in a fixed-effects regression, whatever its overall
@@ -109,14 +125,19 @@ def xtsum(
     require_numeric_columns(data, names, function="sp.xtsum", argument="variables")
     rows: Dict[Any, Dict[str, float]] = {}
     for name in names:
-        frame = data[[id, name]].dropna()
-        x = frame[name].to_numpy(dtype=float)
+        # the panel id itself may be listed (Stata's xtsum allows it: its
+        # within sd is 0), so the two columns are taken separately
+        frame = pd.DataFrame(
+            {"_id": data[id].to_numpy(), "_x": data[name].to_numpy()},
+            index=data.index,
+        ).dropna()
+        x = frame["_x"].to_numpy(dtype=float)
         if x.size == 0:
             raise DataInsufficient(
                 f"sp.xtsum: {name!r} has no observed value.",
                 recovery_hint="Drop the variable.",
             )
-        codes, _ = pd.factorize(frame[id], sort=True)
+        codes, _ = pd.factorize(frame["_id"], sort=True)
         n = int(codes.max()) + 1
         means = _group_mean(x, codes, n)
         within = x - means[codes] + x.mean()
@@ -129,7 +150,11 @@ def xtsum(
         }
         rows[(name, "between")] = {
             "mean": np.nan,
-            "sd": float(means.std(ddof=1)) if n > 1 else np.nan,
+            "sd": (
+                _snap_sd(float(means.std(ddof=1)), float(np.abs(means).max()))
+                if n > 1
+                else np.nan
+            ),
             "min": float(means.min()),
             "max": float(means.max()),
             "obs": float(n),
@@ -137,7 +162,10 @@ def xtsum(
         rows[(name, "within")] = {
             "mean": np.nan,
             "sd": (
-                float(np.sqrt(((within - x.mean()) ** 2).sum() / (x.size - 1)))
+                _snap_sd(
+                    float(np.sqrt(((within - x.mean()) ** 2).sum() / (x.size - 1))),
+                    float(np.abs(x).max()),
+                )
                 if x.size > 1
                 else np.nan
             ),
@@ -383,7 +411,12 @@ def _swamy_arora(
     # constant within panel is swept out of the within regression and
     # costs it nothing (Stata's xtreg, re and R's plm do the same).
     Zb = np.column_stack([np.ones(n), Xb])
-    rank_w, rank_b = _scaled_rank(Xw, X), _scaled_rank(Zb, Zb)
+    # Both ranks measure each column against the raw regressor: a column
+    # whose panel means are rounding noise (a deviation from the panel
+    # mean, x - xbar_i) is absent from the between regression and must not
+    # count in its degrees of freedom, as in Stata's xtreg, re.
+    rank_w = _scaled_rank(Xw, X)
+    rank_b = _scaled_rank(Zb, np.column_stack([np.ones(N), X]))
     if N - n - rank_w <= 0 or n - rank_b <= 0:
         raise DataInsufficient(
             "Too few panels or periods for the variance components.",

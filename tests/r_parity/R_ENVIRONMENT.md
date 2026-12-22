@@ -51,8 +51,8 @@ different questions and should not be read as one claim.
 | Level | What runs | When | Environment |
 |---|---|---|---|
 | Automatic | The R reference of 17 Track A modules, diffed against the committed `_R.json` at 1e-9 (`.github/workflows/r-parity.yml`) | A push or pull request that touches `tests/r_parity/**` or the workflow; every Monday; on demand | Current CRAN binaries (`any::`), not `renv.lock` |
-| Local, full R | All 91 R modules (`python tests/r_parity/verify_reproduce.py`) | Before a release and whenever a golden value is refreshed; recorded in [`results/REPRODUCIBILITY_REPORT.md`](results/REPRODUCIBILITY_REPORT.md) | The pinned library of this file and `renv.lock` |
-| Local, Stata | All 87 Stata modules (`python tests/stata_parity/verify_reproduce_stata.py`) | Same; recorded in `tests/stata_parity/results/REPRODUCIBILITY_REPORT_STATA.md` | A licensed Stata 18 MP with the ado versions listed below |
+| Local, full R | All 92 R modules (`python tests/r_parity/verify_reproduce.py`) | Before a release and whenever a golden value is refreshed; recorded in [`results/REPRODUCIBILITY_REPORT.md`](results/REPRODUCIBILITY_REPORT.md) | The pinned library of this file and `renv.lock` |
+| Local, Stata | All 88 Stata modules (`python tests/stata_parity/verify_reproduce_stata.py`) | Same; recorded in `tests/stata_parity/results/REPRODUCIBILITY_REPORT_STATA.md` | A licensed Stata 18 MP with the ado versions listed below |
 
 The 17 modules re-derived automatically are the ones whose reference
 packages install in seconds:
@@ -68,13 +68,14 @@ Three boundaries follow from how the job is built.
   `statspai`. A change under `src/` cannot move it and does not trigger
   it. Whether StatsPAI still matches the golden values is checked by the
   Python suites (`tests/reference_parity/`, `tests/r_parity/compare.py`,
-  and the gates in `.github/workflows/parity-guards.yml`).
+  and the gates in `.github/workflows/parity-guards.yml`, nightly and on
+  pull requests).
 - **It is a drift probe, not a locked reproduction.** The job installs
   whatever CRAN serves that day. A failure means either an edited script
   or fixture, or an upstream release that moved a number; the weekly run
   exists to surface the second kind without waiting for a push. The
   locked environment is reproduced locally.
-- **The other 74 R modules and every Stata module are frozen
+- **The other 75 R modules and every Stata module are frozen
   artefacts.** Their reference packages are slow to install (`grf`,
   `did`, `gsynth`, `augsynth`, `DoubleML` with `mlr3`, ...) or need a
   licence. Each `_R.json` carries the versions it was produced under, the
@@ -146,7 +147,7 @@ closure, 354 packages) is [`renv.lock`](renv.lock), which
 | `pscl` | 1.5.9 | 63/64 (`zeroinfl` ZIP/ZINB) |
 | `quantreg` | 6.1 | 40 (quantile regression) |
 | `rddensity` | 2.6 | 09 (CJM density) |
-| `rdrobust` | 4.0.0 | 06 (RD bias-corrected), 88 (bandwidth selectors) |
+| `rdrobust` | 4.1.3 | 06 (RD bias-corrected), 88 (bandwidth selectors), 89 (via rdmulti); Python side passes `rdrobust_version="4.1.1"` |
 | `sampleSelection` | 1.2.14 | 43 (Heckman) |
 | `sandwich` | 3.1.1 | 01/14 (HC1, cluster vcov), 51 (Newey–West), 54/55/56 (HC2/HC3, multiway) |
 | `sensemakr` | 0.1.6 | 22 (sensemakr) |
@@ -158,13 +159,13 @@ closure, 354 packages) is [`renv.lock`](renv.lock), which
 | `tmle` | 2.1.1 | 72 (targeted MLE) |
 | `truncreg` | 0.2.5 | 62 (truncated regression) |
 | `vars` | 1.6.1 | 33 (VAR) |
-| `qte` | 2.0.0 | 74 (changes-in-changes) |
+| `qte` | 2.1.0 | 74 (changes-in-changes; `cic()`, which replaced `CiC()`) |
 | `did2s` | 1.2.1 | 73 (Gardner two-stage) |
 | `pretrends` | 0.1.0 | 76 (pre-trend power) |
 | `triplediff` | 0.2.4 | 77 (DDD) |
 | `DIDmultiplegtDYN` | 2.3.4 | 78 (dCDH dynamic; needs `polars` 1.13.0.9000 from r-universe) |
 | `didFF` | 0.1.0 | 79 (functional-form test) |
-| `contdid` | 0.1.1 | 80 (continuous DiD) |
+| `contdid` | 0.1.3 | 80 (continuous DiD; CRAN since 0.1.3) |
 | `DIDmultiplegt` | **0.1.4** (private library) | 81 (dCDH 2020 DID_M) |
 | `staggered` | 1.2.2 | 82 (efficient staggered DiD) |
 | `fect` | 2.4.1 | 86 (panel counterfactuals) |
@@ -230,7 +231,7 @@ artefacts and the inline provenance let a reviewer audit the numbers
 without one. User-contributed `ado` commands (`csdid`, `reghdfe`,
 `rdrobust`, `rddensity`, `sdid`, `did_imputation`, `jwdid`,
 `bacondecomp`, `eventstudyinteract`, `honestdid`, `frontier`,
-`sensemakr`) are installed from SSC / the authors' repositories; their
+`sensemakr`, `oaxaca`, `psmatch2`) are installed from SSC / the authors' repositories; their
 install lines are recorded in `../stata_parity/_common.do`.
 
 ---

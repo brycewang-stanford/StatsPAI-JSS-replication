@@ -220,8 +220,12 @@ def _match_coef_names(
     exact = set(names)
     out: set = set()
     unmatched: List[str] = []
+    from ..core._term_names import INTERCEPT, INTERCEPT_SPELLINGS
+
     for pat in patterns or []:
         pat = str(pat)
+        if pat in INTERCEPT_SPELLINGS and pat not in exact and INTERCEPT in exact:
+            pat = INTERCEPT  # the table reports every constant as Intercept
         if pat in exact:
             out.add(pat)
             continue
@@ -679,7 +683,16 @@ class RegtableResult:
         self.panel_labels = panel_labels
         self.model_labels = model_labels
         self.dep_var_labels = dep_var_labels
-        self.coef_labels = coef_labels or {}
+        from ..core._term_names import INTERCEPT, INTERCEPT_SPELLINGS
+
+        # the table reports every constant as Intercept: a label or an order
+        # entry written for ``_cons`` / ``const`` / ``(Intercept)`` follows it
+        self.coef_labels = {
+            (INTERCEPT if k in INTERCEPT_SPELLINGS else k): v
+            for k, v in (coef_labels or {}).items()
+        }
+        if order:
+            order = [INTERCEPT if v in INTERCEPT_SPELLINGS else v for v in order]
         self.keep = keep
         self.drop = set(drop) if drop else set()
         self.order = order
@@ -1307,8 +1320,16 @@ class RegtableResult:
         # leave the cell empty instead of printing "()".
         return f"({se_txt})" if se_txt else ""
 
+    def _exp_columns(self) -> List[bool]:
+        """Columns shown as ``exp(b)``: exponentiated here, or by the fit
+        (``rrr=True``, ``irr=True``)."""
+        return [
+            f or m.ratio is not None
+            for f, m in zip(self.eform_flags, self._all_models_flat())
+        ]
+
     def _has_any_eform(self) -> bool:
-        return any(self.eform_flags)
+        return any(self._exp_columns())
 
     def _has_apply_coef_no_deriv(self) -> bool:
         """True when apply_coef is set without a matching derivative.
@@ -1865,13 +1886,14 @@ class RegtableResult:
 
     def _eform_note(self) -> str:
         """Footer note explaining the eform transformation."""
-        if all(self.eform_flags):
+        shown = self._exp_columns()
+        if all(shown):
             return (
                 "Coefficients reported as exp(b); standard errors via "
                 "delta method (exp(b)·SE). Stars from p-values of the "
                 "untransformed estimates."
             )
-        cols = [i + 1 for i, f in enumerate(self.eform_flags) if f]
+        cols = [i + 1 for i, f in enumerate(shown) if f]
         col_str = ", ".join(f"({c})" for c in cols)
         return (
             f"Columns {col_str} report exp(b) (delta-method SE); "
@@ -2823,6 +2845,8 @@ class RegtableResult:
                     # "z" for the normal, None when the fit did not say.
                     "reference_df": _reference_df_json(m, term),
                 }
+                if m.ratio is not None and bool(m.ratio.get(term, False)):
+                    coefs[str(term)]["ratio"] = True
             models.append(
                 {
                     "label": str(label),
@@ -3022,6 +3046,11 @@ class RegtableResult:
                     else None
                 ),
                 ci_df=_reference_df_from_json(coefs, terms),
+                ratio=(
+                    pd.Series({t: bool(coefs[t].get("ratio")) for t in terms})
+                    if any(coefs[t].get("ratio") for t in terms)
+                    else None
+                ),
             )
 
         models = [_build_model(m) for m in payload.get("models", [])]
@@ -3140,6 +3169,16 @@ class RegtableResult:
             cell.alignment = center
         header_bot_row = row_idx
         row_idx += 1
+        # Dependent-variable row under the model labels, as in the text,
+        # LaTeX and HTML renderings (it used to be dropped here).
+        if self.dep_var_labels:
+            ws.cell(row=row_idx, column=1, value="").font = header_font
+            for j, dv in enumerate(self.dep_var_labels, 2):
+                cell = ws.cell(row=row_idx, column=j, value=str(dv))
+                cell.font = Font(italic=True, name=TIMES, size=HEADER_PT)
+                cell.alignment = center
+            header_bot_row = row_idx
+            row_idx += 1
 
         # Body rows
         body_top_row = row_idx
@@ -3218,14 +3257,18 @@ class RegtableResult:
         # When column_spanners are set we add an extra header row above
         # the model-label row and merge cells across each column block.
         spanner_extra = 1 if self.column_spanners else 0
-        n_rows = len(df) + 1 + spanner_extra
+        dep_extra = 1 if self.dep_var_labels else 0
+        n_rows = len(df) + 1 + spanner_extra + dep_extra
         n_cols = len(df.columns) + 1
         table = doc.add_table(rows=n_rows, cols=n_cols)
         table.autofit = True
 
         spanner_row_idx = 0 if self.column_spanners else None
         header_row_idx = 1 if self.column_spanners else 0
-        body_start_idx = header_row_idx + 1
+        # Dependent-variable row under the model labels, as in the text,
+        # LaTeX and HTML renderings (it used to be dropped here).
+        dep_row_idx = header_row_idx + 1 if self.dep_var_labels else None
+        body_start_idx = header_row_idx + 1 + dep_extra
 
         # Spanner row (above the model-label row) when set
         if self.column_spanners:
@@ -3244,24 +3287,25 @@ class RegtableResult:
         header_row.cells[0].text = ""
         for j, col in enumerate(df.columns, 1):
             header_row.cells[j].text = str(col)
+        if dep_row_idx is not None:
+            dep_row = table.rows[dep_row_idx]
+            dep_row.cells[0].text = ""
+            for j, dv in enumerate(self.dep_var_labels or [], 1):
+                dep_row.cells[j].text = str(dv)
         # Populate body
         for i, (idx, row_data) in enumerate(df.iterrows(), body_start_idx):
             table.rows[i].cells[0].text = str(idx)
             for j, val in enumerate(row_data, 1):
                 table.rows[i].cells[j].text = str(val)
 
-        header_rows = (
-            (spanner_row_idx, header_row_idx)
-            if spanner_row_idx is not None
-            else (header_row_idx,)
+        header_rows = tuple(
+            i for i in (spanner_row_idx, header_row_idx, dep_row_idx) if i is not None
         )
         style_word_table_typography(table, header_rows=header_rows)
         apply_word_booktab_rules(
             table,
-            header_top_idx=(
-                spanner_row_idx if spanner_row_idx is not None else header_row_idx
-            ),
-            header_bot_idx=header_row_idx,
+            header_top_idx=header_rows[0],
+            header_bot_idx=header_rows[-1],
         )
 
         add_word_notes_paragraph(doc, "\n".join(self._footer_note_lines()))
@@ -3277,17 +3321,32 @@ class RegtableResult:
     # Save (auto-detect from extension)
     # ═══════════════════════════════════════════════════════════════════════
 
-    def save(self, filename: str) -> None:
-        """Auto-detect format from file extension and save."""
+    def save(self, filename: str, *, booktabs: bool = False) -> None:
+        """Auto-detect format from file extension and save.
+
+        Parameters
+        ----------
+        filename : str
+            Output path; the extension picks the renderer.
+        booktabs : bool, default False
+            For ``.tex`` only: draw ``booktabs`` rules instead of
+            ``\\hline``, as ``to_latex(booktabs=True)`` does. The document
+            then needs ``\\usepackage{booktabs}``.
+        """
         path = Path(filename)
         ext = path.suffix.lower()
+        if booktabs and ext != ".tex":
+            raise MethodIncompatibility(
+                f"booktabs=True applies to .tex files, not {ext!r}.",
+                recovery_hint="Save to a .tex path, or drop booktabs=True.",
+            )
 
         if ext in (".xlsx", ".xls"):
             self.to_excel(filename)
         elif ext == ".docx":
             self.to_word(filename)
         elif ext == ".tex":
-            path.write_text(self.to_latex(), encoding="utf-8")
+            path.write_text(self.to_latex(booktabs=booktabs), encoding="utf-8")
         elif ext in (".html", ".htm"):
             path.write_text(self.to_html(), encoding="utf-8")
         elif ext == ".md":
@@ -3347,6 +3406,7 @@ _MODEL_TERM_SERIES = (
     "conf_int_lower",
     "conf_int_upper",
     "ci_df",
+    "ratio",
 )
 
 
@@ -3683,6 +3743,8 @@ def regtable(
         list (length matches ``n_models``) to mix transformed and
         untransformed columns (e.g. logit + OLS in the same table). A
         footer note transparently flags which columns are exponentiated.
+        A fit that already reports ratios (``sp.mlogit(rrr=True)``,
+        ``sp.poisson(irr=True)``) is shown as it is, not exponentiated again.
     column_spanners : list of (label, span), optional
         Multi-row header above the model labels — each tuple groups
         ``span`` consecutive columns under ``label``. Spans must
@@ -4029,6 +4091,10 @@ def regtable(
                 },
             )
         eform_flags = [bool(f) for f in eform_seq]
+    # A fit that already reports ratios (rrr=True, irr=True) is not
+    # exponentiated a second time.
+    in_order = [m for panel in panels for m in panel.models]
+    eform_flags = [f and m.ratio is None for f, m in zip(eform_flags, in_order)]
 
     # eform and apply_coef are mutually exclusive — both transform the
     # point estimate, and silently combining them would hide whichever

@@ -51,13 +51,17 @@ and finished with Newton steps on the numerical gradient and Hessian;
 the fixed-effect covariance is the corresponding block of the inverse
 numerical Hessian of the approximated marginal log-likelihood over all
 parameters (β, covariance parameters, dispersion) -- Stata's ``vce(oim)``.
+With a single random intercept the gradient is analytic (it follows the
+adaptive nodes through the conditional modes and curvatures, see
+:mod:`._glmm_grad`) and the Hessian is differenced from it with steps
+scaled to each regressor.
 """
 
 from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple, cast
 
 import numpy as np
 import pandas as pd
@@ -66,6 +70,7 @@ from scipy.optimize import minimize
 
 from .._frame_input import accepts_frames
 from .._result_serialize import ResultProtocolMixin
+from ..core._call_record import records_call
 from ..exceptions import DataInsufficient, MethodIncompatibility
 from . import _glmm_ri as _ri
 from ._core import (
@@ -76,6 +81,9 @@ from ._core import (
     _prepare_frame,
     _unpack_G,
 )
+from ._formula import formula_interface, require_column_call
+from ._glmm_robust import check_vce, refuse_crossed_robust
+from ._term_synonyms import with_synonyms
 
 
 def _require_string(value: Any, name: str) -> str:
@@ -720,6 +728,34 @@ class MEGLMResult(ResultProtocolMixin):
     # Ordinal-logit specific — None for non-ordinal models.
     thresholds: Optional[pd.Series] = field(default=None, repr=False)
     thresholds_se: Optional[pd.Series] = field(default=None, repr=False)
+    #: ``threshold_covariates=``: shift of every cutpoint (rows) per unit of
+    #: every covariate (columns)
+    threshold_effects: Optional[pd.DataFrame] = field(default=None, repr=False)
+    threshold_effects_se: Optional[pd.DataFrame] = field(default=None, repr=False)
+    #: ``scale_covariates=``: coefficients of the log scale of the latent error
+    scale_effects: Optional[pd.Series] = field(default=None, repr=False)
+    scale_effects_se: Optional[pd.Series] = field(default=None, repr=False)
+    #: Nested fits (``group=[outer, ..., inner]``): groups per level,
+    #: outermost first.  Empty for a single grouping level.
+    _nested_groups: Dict[str, int] = field(default_factory=dict, repr=False)
+    #: Columns whose missing values dropped a row from the estimation sample.
+    _sample_columns: List[str] = field(default_factory=list, repr=False)
+    #: ``'oim'``, ``'robust'`` or ``'cluster'`` (see ``meglm(vce=)``)
+    _vce: str = field(default="oim", repr=False)
+    _cluster: Optional[str] = field(default=None, repr=False)
+    _n_clusters: Optional[int] = field(default=None, repr=False)
+    _crossed: bool = field(default=False, repr=False)
+    #: random-effect terms and their joint precision (``_ranef_system``)
+    _system: Any = field(default=None, repr=False)
+    #: after a formula call: the formula and its columns / factor levels
+    model_info: Dict[str, Any] = field(default_factory=dict, repr=False)
+    data_info: Dict[str, Any] = field(default_factory=dict, repr=False)
+    #: ordinal models: the outcome categories in order
+    _outcome_levels: List[Any] = field(default_factory=list, repr=False)
+
+    def __post_init__(self) -> None:
+        self.fixed_effects = with_synonyms(self.fixed_effects)
+        self._se_fixed = with_synonyms(self._se_fixed)
 
     # ------------------------------------------------------------------
     # Convenience
@@ -734,13 +770,36 @@ class MEGLMResult(ResultProtocolMixin):
         return self._se_fixed
 
     @property
+    def std_errors(self) -> pd.Series:
+        """Fixed-effect standard errors (the name the rest of StatsPAI uses)."""
+        return self._se_fixed
+
+    def vcov(self) -> pd.DataFrame:
+        """Covariance matrix of the fixed effects, labelled.
+
+        The matrix behind :attr:`std_errors` (Stata ``e(V)`` restricted to
+        the fixed-effect equation), so ``sp.lincom`` / ``sp.test`` /
+        ``sp.nlcom`` work after ``sp.meglm`` / ``sp.melogit``.
+        """
+        names = list(self.fixed_effects.index)
+        V = self._cov_fixed
+        if V is None or np.shape(V) != (len(names), len(names)):
+            raise MethodIncompatibility(
+                "this GLMM fit stores no covariance matrix of its fixed effects.",
+                recovery_hint="Refit with the current StatsPAI version.",
+            )
+        return with_synonyms(
+            pd.DataFrame(np.asarray(V, dtype=float), index=names, columns=names)
+        )
+
+    @property
     def tvalues(self) -> pd.Series:
-        return self.fixed_effects / self._se_fixed
+        return with_synonyms(self.fixed_effects / self._se_fixed)
 
     @property
     def pvalues(self) -> pd.Series:
         z = self.tvalues.abs()
-        return 2.0 * stats.norm.sf(z)
+        return with_synonyms(pd.Series(2.0 * stats.norm.sf(z), index=z.index))
 
     @property
     def n_fixed(self) -> int:
@@ -756,8 +815,10 @@ class MEGLMResult(ResultProtocolMixin):
 
     @property
     def n_params(self) -> int:
+        more = (self.threshold_effects, self.scale_effects)
         return (
             self.n_fixed
+            + sum(0 if t is None else int(t.size) for t in more)
             + self._n_cov_params
             + self.n_thresholds
             + self.n_dispersion_params
@@ -784,7 +845,16 @@ class MEGLMResult(ResultProtocolMixin):
         z = stats.norm.ppf(1 - alpha / 2)
         lo = self.fixed_effects - z * self._se_fixed
         hi = self.fixed_effects + z * self._se_fixed
-        return pd.DataFrame({"lower": lo, "upper": hi})
+        return with_synonyms(pd.DataFrame({"lower": lo, "upper": hi}))
+
+    @property
+    def conf_int_lower(self) -> pd.Series:
+        """Lower limits of :meth:`conf_int` (read by :meth:`tidy`)."""
+        return self.conf_int()["lower"]
+
+    @property
+    def conf_int_upper(self) -> pd.Series:
+        return self.conf_int()["upper"]
 
     def odds_ratios(self) -> pd.DataFrame:
         """Exponentiated fixed effects with Wald CIs (binomial / ordinal)."""
@@ -793,6 +863,14 @@ class MEGLMResult(ResultProtocolMixin):
                 "odds_ratios() is meaningful for binomial and ordinal " "GLMMs only.",
                 recovery_hint=("Use odds_ratios() only after melogit/meologit fits."),
                 diagnostics={"family": self.family},
+            )
+        if self.link not in ("logit",):
+            raise MethodIncompatibility(
+                f"odds_ratios(): exp(b) is an odds ratio for the logit link "
+                f"only; this fit uses link={self.link!r} (after cloglog exp(b) "
+                "is a hazard ratio: np.exp(res.fixed_effects)).",
+                recovery_hint="Exponentiate the coefficients yourself if needed.",
+                diagnostics={"link": self.link},
             )
         ci = self.conf_int()
         return pd.DataFrame(
@@ -838,10 +916,19 @@ class MEGLMResult(ResultProtocolMixin):
         lines.append(f"  Method:          {self._method}")
         lines.append(f"  Cov(random):     {self._cov_type}")
         lines.append(f"  No. obs:         {self.n_obs}")
-        lines.append(f"  No. groups:      {self.n_groups}")
+        if self._nested_groups:
+            for lev, cnt in self._nested_groups.items():
+                lines.append(f"  No. groups ({lev}): {cnt}")
+        else:
+            lines.append(f"  No. groups:      {self.n_groups}")
         lines.append(f"  Log-likelihood:  {self.log_likelihood:.4f}")
         lines.append(f"  AIC / BIC:       {self.aic:.3f}  /  {self.bic:.3f}")
         lines.append(f"  Converged:       {self._converged}")
+        if self._vce != "oim":
+            lines.append(
+                f"  Std. err.:       robust, {self._n_clusters} clusters in "
+                f"{self._cluster}"
+            )
         if self._dispersion is not None:
             disp_label = {
                 "gamma": "phi",
@@ -874,6 +961,20 @@ class MEGLMResult(ResultProtocolMixin):
             lines.append("Thresholds (cutpoints):")
             for name, val in self.thresholds.items():
                 lines.append(f"{name:>18s} {val:10.4f}")
+        if self.threshold_effects is not None and self.threshold_effects_se is not None:
+            lines.append("Threshold effects:")
+            eff = self.threshold_effects.stack()
+            se_e = self.threshold_effects_se.stack()
+            for (cut, col), val in eff.items():
+                lines.append(
+                    f"{cut:>18s} {col:>12s} {val:10.4f} {se_e[cut, col]:10.4f}"
+                )
+        if self.scale_effects is not None and self.scale_effects_se is not None:
+            lines.append("Scale effects (log sd of the latent error):")
+            for name, val in self.scale_effects.items():
+                lines.append(
+                    f"{name:>18s} {val:10.4f} {self.scale_effects_se[name]:10.4f}"
+                )
         lines.append("-" * w)
         lines.append("Variance components:")
         vc_se = self.variance_components_se or {}
@@ -1005,9 +1106,9 @@ class MEGLMResult(ResultProtocolMixin):
         Diagnostic plot for the GLMM fit.
 
         Only ``kind='caterpillar'`` is currently supported: a forest plot
-        of the BLUPs for one random effect (default: the intercept).
-        Posterior SEs are not returned by ``meglm`` at present, so the
-        error bars are omitted.
+        of the conditional modes of one random effect (default: the
+        intercept) with 95% intervals from their conditional standard
+        errors (:meth:`ranef`).
         """
         import matplotlib.pyplot as plt  # local import to keep plotting optional
 
@@ -1032,10 +1133,12 @@ class MEGLMResult(ResultProtocolMixin):
                     "available": list(self.random_effects.columns),
                 },
             )
-        u = self.random_effects[name].copy().sort_values()
+        order = np.argsort(self.random_effects[name].to_numpy(), kind="stable")
+        u = self.random_effects[name].iloc[order]
         fig, ax = plt.subplots(**{"figsize": (6, 0.2 * len(u) + 1), **kwargs})
         y_pos = np.arange(len(u))
-        ax.plot(u.values, y_pos, "o", ms=3)
+        half = 1.96 * self.ranef(conditional_se=True)[1][name].iloc[order].to_numpy()
+        ax.errorbar(u.values, y_pos, xerr=half, fmt="o", ms=3, lw=1)
         ax.axvline(0, color="black", linewidth=0.8, linestyle="--")
         ax.set_yticks(y_pos)
         ax.set_yticklabels([str(i) for i in u.index], fontsize=7)
@@ -1044,30 +1147,95 @@ class MEGLMResult(ResultProtocolMixin):
         fig.tight_layout()
         return fig, ax
 
+    def _random_system(self) -> Any:
+        return self._system
+
+    def ranef(
+        self, conditional_se: bool = False, se_type: str = "conditional"
+    ) -> "pd.DataFrame | Tuple[pd.DataFrame, pd.DataFrame]":
+        """
+        Conditional modes of the random effects.
+
+        Parameters
+        ----------
+        conditional_se : bool, default False
+            If ``True``, return a second DataFrame with their standard
+            errors.
+        se_type : {"conditional", "joint"}, default "conditional"
+            ``"conditional"``: root of the inverse curvature of the
+            conditional density of u given y at the estimates (lme4
+            ``ranef(condVar = TRUE)``).  ``"joint"`` adds the estimation
+            error of the fixed effects.
+
+        Examples
+        --------
+        >>> import statspai as sp
+        >>> df = sp.dgp_panel(n_units=20, n_periods=8, seed=0)
+        >>> df["pos"] = (df[df.columns[2]] > df[df.columns[2]].median()) * 1.0
+        >>> res = sp.melogit(df, "pos", [df.columns[-1]], df.columns[0])
+        >>> modes, se = res.ranef(conditional_se=True)
+        >>> bool((se["_cons"] > 0).all())
+        True
+        """
+        if se_type not in ("joint", "conditional"):
+            raise MethodIncompatibility(
+                f"ranef(): se_type must be 'joint' or 'conditional', got {se_type!r}.",
+                recovery_hint="'conditional' is lme4's condVar.",
+            )
+        if not conditional_se:
+            return self.random_effects.copy()
+        sd = self._system.ranef_se(self.random_effects, se_type == "joint")
+        return self.random_effects.copy(), sd
+
     @accepts_frames
     def predict(
         self,
         data: Optional[pd.DataFrame] = None,
         include_random: bool = True,
         type: str = "response",
-    ) -> pd.Series:
+        se: bool = False,
+        se_type: str = "joint",
+    ) -> "pd.Series | pd.DataFrame":
         """
         Predict response or linear predictor.
 
-        ``type='response'`` returns μ = g⁻¹(η); ``type='linear'`` returns
-        η itself.  ``include_random=True`` adds Z û for groups seen at
-        fit time.
+        Parameters
+        ----------
+        data : DataFrame
+            Rows to predict.
+        include_random : bool, default True
+            Add ``Z u`` at the conditional modes of u (lme4 ``re.form =
+            NULL``); a group that was not in the estimation sample gets
+            u = 0.  ``False``: ``X b`` only (``re.form = NA``).
+        type : {"response", "linear"}, default "response"
+            The mean ``g^{-1}(eta)`` or ``eta``.  After an ordinal model
+            ``"response"`` is a DataFrame of category probabilities.
+        se : bool, default False
+            Return a DataFrame with ``fit`` and ``se`` (delta method on the
+            response scale).
+        se_type : {"joint", "fixed"}, default "joint"
+            With random effects: ``"joint"`` counts the uncertainty of u
+            as well as that of b (lme4 ``predict(se.fit = TRUE)``);
+            ``"fixed"`` takes u as known (R ``marginaleffects``).
+
+        Returns
+        -------
+        Series or DataFrame
+
+        Examples
+        --------
+        >>> import statspai as sp
+        >>> df = sp.dgp_panel(n_units=20, n_periods=8, seed=0)
+        >>> df["pos"] = (df[df.columns[2]] > df[df.columns[2]].median()) * 1.0
+        >>> res = sp.melogit(df, "pos", [df.columns[-1]], df.columns[0])
+        >>> list(res.predict(df.head(3), se=True).columns)
+        ['fit', 'se']
         """
         if data is None:
             raise MethodIncompatibility(
                 "predict() requires a dataframe for GLMMs.",
                 recovery_hint="Pass the training data or new prediction data.",
                 diagnostics={"data": None},
-            )
-        if not isinstance(data, pd.DataFrame):
-            raise MethodIncompatibility(
-                "predict() requires a pandas DataFrame for GLMMs.",
-                diagnostics={"data_type": data.__class__.__name__},
             )
         valid_types = {"response", "linear"}
         if not isinstance(type, str) or type not in valid_types:
@@ -1076,89 +1244,56 @@ class MEGLMResult(ResultProtocolMixin):
                 recovery_hint="Use type='response' or type='linear'.",
                 diagnostics={"type": repr(type), "valid": sorted(valid_types)},
             )
-        required = list(self._x_fixed)
-        if include_random:
-            required.extend(self._x_random or [])
-            required.append(self._group_col)
-        if self._offset_name:
-            required.append(self._offset_name)
-        missing = [c for c in dict.fromkeys(required) if c not in data.columns]
-        if missing:
-            raise MethodIncompatibility(
-                f"predict(): missing column(s) {missing}",
-                recovery_hint=(
-                    "Pass fixed-effect columns for marginal prediction; add "
-                    "random-effect, group, and offset columns when the fitted "
-                    "model uses them."
-                ),
-                diagnostics={
-                    "missing_columns": missing,
-                    "include_random": bool(include_random),
-                    "offset": self._offset_name,
-                },
-            )
-        try:
-            X = np.column_stack(
-                [np.ones(len(data))]
-                + [data[c].to_numpy(dtype=float) for c in self._x_fixed]
-            )
-        except (TypeError, ValueError) as exc:
-            raise MethodIncompatibility(
-                "GLMM prediction fixed-effect columns must be numeric.",
-                diagnostics={"columns": list(self._x_fixed), "error": str(exc)},
-            ) from exc
-        if not np.isfinite(X).all():
-            raise MethodIncompatibility(
-                "GLMM prediction fixed-effect columns must be finite.",
-                diagnostics={"columns": list(self._x_fixed)},
-            )
-        eta = X @ self.fixed_effects.values
-        if include_random:
-            try:
-                Z = np.column_stack(
-                    [np.ones(len(data))]
-                    + [data[c].to_numpy(dtype=float) for c in self._x_random]
-                )
-            except (TypeError, ValueError) as exc:
-                raise MethodIncompatibility(
-                    "GLMM prediction random-effect columns must be numeric.",
-                    diagnostics={"columns": list(self._x_random), "error": str(exc)},
-                ) from exc
-            if not np.isfinite(Z).all():
-                raise MethodIncompatibility(
-                    "GLMM prediction random-effect columns must be finite.",
-                    diagnostics={"columns": list(self._x_random)},
-                )
-            keys = list(data[self._group_col].values)
-            u_mat = np.zeros_like(Z)
-            for i, k in enumerate(keys):
-                u = self.blups.get(k)
-                if u is not None:
-                    u_mat[i, :] = u
-            eta = eta + np.einsum("ij,ij->i", Z, u_mat)
-        if self._offset_name:
-            try:
-                offset_values = data[self._offset_name].to_numpy(dtype=float)
-            except (TypeError, ValueError) as exc:
-                raise MethodIncompatibility(
-                    "GLMM prediction offset column must be numeric.",
-                    diagnostics={"column": self._offset_name, "error": str(exc)},
-                ) from exc
-            if not np.isfinite(offset_values).all():
-                raise MethodIncompatibility(
-                    "GLMM prediction offset column must be finite.",
-                    diagnostics={"column": self._offset_name},
-                )
-            eta = eta + offset_values
-        if type == "linear":
-            return pd.Series(eta, index=data.index, name="eta")
-        fam = _resolve_family(self.family)
-        return pd.Series(fam.inv_link(eta), index=data.index, name="mu")
+        from ._predict import glmm_predict
+
+        return glmm_predict(self, data, include_random, type, se, se_type)
+
+    def _mean_and_slope(self, eta: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """Inverse link ``mu(eta)`` and its derivative."""
+        fam: Any = _resolve_family(self.family)
+        if self.link != fam.link:
+            from ._glmm_links import binomial_link_family
+
+            fam = binomial_link_family(self.link)
+            mean = fam.mean
+        else:
+            mean = fam.inv_link
+        h = 1e-3
+        slope = (
+            8.0 * (mean(eta + h) - mean(eta - h))
+            - (mean(eta + 2 * h) - mean(eta - 2 * h))
+        ) / (12.0 * h)
+        return np.asarray(mean(eta)), np.asarray(slope)
 
 
 # ---------------------------------------------------------------------------
 # Inner mode-finder (Newton on u_j given β, G, dispersion)
 # ---------------------------------------------------------------------------
+
+
+# Undamped Newton reaches the mode in a handful of steps when it converges at
+# all. After this many, or once a step had to be capped, every step is checked
+# against the objective.
+_DAMP_AFTER = 10
+
+
+def _halve_until_descent(
+    objective: Callable[[np.ndarray], float], u: np.ndarray, step: np.ndarray
+) -> np.ndarray:
+    """Halve a Newton step until it does not raise the negative log integrand.
+
+    Far from the mode Newton can jump between two points for ever (a logit
+    likelihood is close to linear there). The integrand is log-concave for
+    the logit and log links, so some fraction of the step lowers the
+    objective.
+    """
+    here = objective(u)
+    slack = 1e-12 * (1.0 + abs(here))
+    for _ in range(40):
+        if objective(u + step) <= here + slack:
+            break
+        step = 0.5 * step
+    return step
 
 
 def _find_mode(
@@ -1202,9 +1337,15 @@ def _find_mode(
             return weight_fn(block.y, mu, weights, dispersion)
         return family.irls_weight(mu, weights, dispersion)
 
+    def _objective(v: np.ndarray) -> float:
+        mu_v = family.inv_link(block.X @ beta + block.Z @ v + offset)
+        ll = family.log_lik(block.y, mu_v, weights, dispersion)
+        return float(0.5 * v @ Ginv @ v - ll)
+
     u = u0.copy()
     converged = False
-    for _ in range(max_inner):
+    damp = False
+    for it in range(max_inner):
         eta = block.X @ beta + block.Z @ u + offset
         mu = family.inv_link(eta)
         W = _curv(mu)
@@ -1224,6 +1365,11 @@ def _find_mode(
         u_norm = float(np.linalg.norm(u)) + 1e-12
         if step_norm > 5.0 * max(u_norm, 1.0):
             step = step * (5.0 * max(u_norm, 1.0) / step_norm)
+            damp = True
+            step_norm = float(np.linalg.norm(step))
+        damp = damp or it >= _DAMP_AFTER
+        if damp and not converged:
+            step = _halve_until_descent(_objective, u, step)
             step_norm = float(np.linalg.norm(step))
 
         u = u + step
@@ -1352,9 +1498,10 @@ def _glmm_nll(
 
     use_aghq = nAGQ > 1
     if use_aghq and q_random != 1:
-        # Defensive — should be rejected at the public-API boundary.
+        # Several random effects go through the vectorised kernel in
+        # :mod:`._glmm_multi` (see ``meglm``).
         raise MethodIncompatibility(
-            "AGHQ supports only q=1 random-intercept models.",
+            "_glmm_nll(): the per-block AGHQ path takes one random effect.",
             diagnostics={"nAGQ": nAGQ, "q_random": q_random},
         )
     sigma2 = float(G[0, 0]) if use_aghq else None
@@ -1634,21 +1781,28 @@ def _irls_init(
 # ---------------------------------------------------------------------------
 
 
+@records_call("meglm")
+@formula_interface
 def meglm(
     data: pd.DataFrame,
     y: str,
-    x_fixed: Sequence[str],
-    group: str,
+    x_fixed: Optional[Sequence[str]] = None,
+    group: "str | Sequence[str] | None" = None,
     family: str = "gaussian",
-    x_random: Optional[Sequence[str]] = None,
-    cov_type: str = "unstructured",
+    x_random: "Sequence[str] | Dict[str, Sequence[str]] | None" = None,
+    cov_type: "str | Dict[str, str]" = "unstructured",
     trials: Optional[str] = None,
     offset: Optional[str] = None,
     nAGQ: int = 1,
     maxiter: int = 300,
     tol: float = 1e-8,
     alpha: float = 0.05,
-    curvature: str = "observed",
+    curvature: Literal["observed", "expected"] = "observed",
+    link: Optional[Literal["logit", "probit", "cloglog", "log", "identity"]] = None,
+    vce: Literal["oim", "robust", "cluster"] = "oim",
+    cluster: Optional[str] = None,
+    crossed: bool = False,
+    noconstant: "bool | Sequence[str]" = False,
 ) -> MEGLMResult:
     """
     Fit a generalised linear mixed model.
@@ -1659,19 +1813,29 @@ def meglm(
         Long-format dataframe.
     y
         Outcome column.  For binomial models this is the number of
-        successes; pair it with ``trials=`` to model proportions.
+        successes; pair it with ``trials=`` to model proportions.  Or an
+        lme4 formula that replaces ``x_fixed``, ``group``, ``x_random``,
+        ``cov_type``, ``crossed`` and ``noconstant``:
+        ``sp.melogit(df, "y ~ x + C(f) + (1 + x | g)")``; the random part
+        is described in :func:`mixed`.
     x_fixed
         Fixed-effect regressors (intercept added automatically).
     group
-        Grouping variable for random effects.
+        Grouping variable for random effects, or a list of nested levels,
+        outermost first (``['cluster', 'mom']`` is Stata ``|| cluster: ||
+        mom:`` and lme4 ``(1 | cluster/mom)``).  A random intercept enters
+        at every level; ``nAGQ`` applies to every level.  With
+        ``crossed=True`` the columns are separate crossed factors.
     family
         ``'gaussian'``, ``'binomial'``, ``'poisson'``, ``'gamma'``, or
         ``'nbinomial'`` (alias ``'negbin'``).
     x_random
-        Random-slope variables; defaults to random intercept only.
+        Random-slope variables; defaults to random intercept only.  With
+        several levels a list enters at the last one; a dict names the
+        level, e.g. ``{"cluster": ["x"]}``.
     cov_type
         Random-effect covariance: ``'unstructured'`` (default),
-        ``'diagonal'``, ``'identity'``.
+        ``'diagonal'``, ``'identity'``; with several levels also a dict.
     trials
         Column of trial counts for binomial responses.  Defaults to 1
         (Bernoulli).
@@ -1681,8 +1845,14 @@ def meglm(
     nAGQ
         Number of adaptive Gauss-Hermite quadrature points per scalar
         random effect.  ``1`` (default) ≡ Laplace approximation.  Use
-        ``nAGQ=7`` to match Stata ``meglm intpoints(7)``; values
-        ``> 1`` require a single scalar random effect (no random slopes).
+        ``nAGQ=7`` to match Stata ``meglm intpoints(7)``.  With random
+        slopes the rule is the ``nAGQ ** q`` tensor product rotated by the
+        Cholesky factor of the inverse curvature at the mode (Stata
+        ``intmethod(mcaghermite)``).  With nested levels the rule is
+        applied level by level on the joint mode and curvature
+        [@pinheiro2006efficient], ``nAGQ ** (total number of random
+        effects per row)`` nodes per row.  Crossed factors take
+        ``nAGQ=1`` only.
     maxiter, tol, alpha
         Optimisation controls / CI width.  ``maxiter`` / ``tol`` drive the
         L-BFGS-B stage; for AGHQ (``nAGQ > 1``) the default budget is
@@ -1704,6 +1874,29 @@ def meglm(
         binomial-logit, Poisson-log) and differ for gamma-log and
         NB-2-log, where they are two different approximations of the same
         integral.
+    link
+        Link function.  ``None`` (default) is the family's usual link
+        (logit, log, identity).  For ``family='binomial'`` also
+        ``'probit'`` (Stata ``meprobit``) and ``'cloglog'`` (Stata
+        ``mecloglog``).
+    vce
+        ``'oim'`` (default): inverse observed information.  ``'robust'``:
+        sandwich clustered on the highest grouping level, Stata
+        ``vce(robust)``.  ``'cluster'``: clustered on ``cluster``, Stata
+        ``vce(cluster clustvar)``.  The sandwich covers all parameters, so
+        ``variance_components_se`` is robust too, and has Stata's
+        ``C / (C - 1)`` factor.
+    cluster
+        Cluster column (passing it selects ``vce='cluster'``); the
+        highest-level groups must be nested within its values.
+    crossed
+        ``True``: each column of ``group`` is a crossed factor with its own
+        random effects (Stata ``|| _all: R.a || b:``, lme4 ``(1|a) +
+        (1|b)``), fitted by the joint Laplace approximation (Stata
+        ``intmethod(laplace)``).
+    noconstant
+        Drop the random intercept: ``True`` at the last level of ``group``
+        (Stata ``|| g: x, noconstant``), or a list of level names.
 
     Returns
     -------
@@ -1719,9 +1912,35 @@ def meglm(
     adaptive nodes are not implemented; they agree with mode-curvature
     nodes only up to the quadrature error at ``k`` points.
 
+    With a single random intercept the likelihood is maximised on its
+    analytic gradient and the observed information is the exact second
+    derivative of the adaptive-quadrature likelihood, nodes included.
+    Stata's ``mcaghermite`` instead differentiates with the adaptive nodes
+    held fixed and stops its Newton iterations where they settle; at
+    ``intpoints(7)`` the two differ by the quadrature error (on the MLMUS
+    child-mortality ``mecloglog`` 3e-5 in the variance and 7e-5 in its
+    standard error, 2e-5 in the fixed-effect standard errors), and the
+    difference vanishes as ``nAGQ`` grows.
+
+    With several random effects the ``k ** q`` rule factors the curvature
+    with the slopes first and the intercept last, as Stata does (the rule
+    is not rotation invariant); at Stata's estimates it reproduces Stata's
+    log-likelihood to rounding.  The estimates are the maximiser of that
+    likelihood.  Stata holds the adaptive nodes fixed within each Newton
+    step, which converges to a nearby point; the two differ by the
+    quadrature error (on MLMUS ``schiz`` with a random slope, 0.004 in the
+    log-likelihood at ``k=5`` and 2e-8 at ``k=12``).
+
+    With several grouping levels or crossed factors the standard errors of
+    the Laplace fit are the inverse Hessian of the Laplace log-likelihood,
+    as in R ``glmmTMB``.  Stata's ``intmethod(laplace)`` finds the same
+    estimates but reports other standard errors, smaller by 7 to 9% for the
+    coefficients of the crossed logit on the MLMUS ``salamander`` data.
+
     References
     ----------
     breslow1993
+    pinheiro2006efficient
 
     Examples
     --------
@@ -1743,12 +1962,39 @@ def meglm(
     >>> bool(res.fixed_effects["x"] > 0)  # recovers the positive slope
     True
     """
+    require_column_call("meglm", x_fixed, group)
+    group = cast("str | Sequence[str]", group)
     data = _require_dataframe(data, "data")
     y = _require_string(y, "y")
     fam = _resolve_family(family)
     fam_key = fam.name
-    cov_type = _require_string(cov_type, "cov_type")
-    if cov_type not in ("unstructured", "diagonal", "identity"):
+    if link is not None:
+        wanted = _require_string(link, "link")
+        if wanted != fam.link:
+            if fam_key != "binomial" or wanted not in ("probit", "cloglog"):
+                raise MethodIncompatibility(
+                    f"meglm(): link={wanted!r} is not available for "
+                    f"family={fam_key!r}; binomial takes 'logit', 'probit' or "
+                    f"'cloglog', the other families their default link only.",
+                    recovery_hint="Drop link= or use family='binomial'.",
+                    diagnostics={"family": fam_key, "link": wanted},
+                )
+            from ._glmm_links import binomial_link_family
+
+            fam = binomial_link_family(wanted)
+    vce_kind, cluster = check_vce(vce, cluster, "meglm")
+    per_level_spec = (
+        isinstance(cov_type, dict)
+        or isinstance(x_random, dict)
+        or noconstant is not False
+    )
+    if not isinstance(cov_type, dict):
+        cov_type = _require_string(cov_type, "cov_type")
+    if not isinstance(cov_type, dict) and cov_type not in (
+        "unstructured",
+        "diagonal",
+        "identity",
+    ):
         raise MethodIncompatibility(
             f"unknown cov_type {cov_type!r}",
             recovery_hint=("Use cov_type='unstructured', 'diagonal', or 'identity'."),
@@ -1757,17 +2003,24 @@ def meglm(
                 "valid": ["unstructured", "diagonal", "identity"],
             },
         )
+    nested_levels: List[str] = []
     if isinstance(group, (list, tuple)):
-        if len(group) != 1:
+        if len(group) == 0 or not all(isinstance(g, str) for g in group):
             raise MethodIncompatibility(
-                "meglm() currently supports a single grouping variable; "
-                "collapse nested levels into one key first.",
-                recovery_hint=(
-                    "Create a single grouped key column before calling " "meglm()."
-                ),
-                diagnostics={"group": list(group)},
+                "meglm(): group must be a column name or a list of column names.",
+                diagnostics={"group": repr(group)},
             )
+        if len(group) > 1 or per_level_spec:
+            nested_levels = list(group)
         group = group[0]
+    elif per_level_spec and isinstance(group, str):
+        nested_levels = [group]
+    if crossed and len(nested_levels) < 2:
+        raise MethodIncompatibility(
+            "meglm(): crossed=True needs two or more group columns.",
+            recovery_hint="Pass group=['a', 'b'].",
+            diagnostics={"group": repr(group)},
+        )
     if not isinstance(group, str):
         raise MethodIncompatibility(
             "`group` must be a column name string.",
@@ -1778,31 +2031,67 @@ def meglm(
     maxiter = _require_int_at_least(maxiter, "maxiter", 1)
     tol = _require_positive_float(tol, "tol")
     alpha = _require_open_unit_float(alpha, "alpha")
-    curvature = _require_string(curvature, "curvature")
-    if curvature not in ("observed", "expected"):
+    weights_kind = _require_string(curvature, "curvature")
+    if weights_kind not in ("observed", "expected"):
         raise MethodIncompatibility(
-            f"curvature must be 'observed' or 'expected'; got {curvature!r}.",
+            f"curvature must be 'observed' or 'expected'; got {weights_kind!r}.",
             recovery_hint=(
                 "Use curvature='observed' (Laplace proper; Stata, glmmTMB) "
                 "or 'expected' (Fisher weights; lme4)."
             ),
             diagnostics={"curvature": curvature},
         )
-    observed = curvature == "observed"
+    observed = weights_kind == "observed"
+    if not observed and fam.link in ("probit", "cloglog"):
+        # Fisher scoring on the conditional modes diverges in the tails of
+        # these links (the Fisher weight vanishes faster than the score).
+        raise MethodIncompatibility(
+            f"meglm(): curvature='expected' is not available with "
+            f"link={fam.link!r}; use the default curvature='observed' (the "
+            "Laplace approximation Stata meprobit / mecloglog compute).",
+            recovery_hint="Drop curvature= for probit / cloglog links.",
+            diagnostics={"link": fam.link},
+        )
 
     x_fixed = _coerce_column_list(x_fixed, "x_fixed")
     from ..core.utils import refuse_label_columns
 
     refuse_label_columns(data, x_fixed, function="meglm")
-    x_random_cols = _coerce_optional_column_list(x_random, "x_random")
-    if nAGQ > 1 and len(x_random_cols) > 0:
+    x_random_spec: Any = x_random
+    if isinstance(x_random, dict):
+        x_random_spec = {
+            k: _coerce_column_list(v, "x_random") for k, v in x_random.items()
+        }
+        x_random_cols = list(
+            dict.fromkeys(c for v in x_random_spec.values() for c in v)
+        )
+    else:
+        x_random_cols = _coerce_optional_column_list(x_random, "x_random")
+    if not nested_levels and nAGQ > 1 and nAGQ ** (1 + len(x_random_cols)) > 20000:
         raise MethodIncompatibility(
-            "AGHQ (nAGQ > 1) currently supports only random-intercept models "
-            "(empty x_random).  Use nAGQ=1 (Laplace) for random-slope models.",
-            recovery_hint="Use nAGQ=1 or remove x_random slopes.",
+            f"meglm(): nAGQ={nAGQ} with {1 + len(x_random_cols)} random effects "
+            f"needs {nAGQ ** (1 + len(x_random_cols))} quadrature nodes per "
+            "group (limit 20000).",
+            recovery_hint="Use fewer points (e.g. nAGQ=5) or nAGQ=1 (Laplace).",
             diagnostics={"nAGQ": nAGQ, "x_random": x_random_cols},
         )
 
+    if nested_levels and not observed:
+        raise MethodIncompatibility(
+            "meglm(): curvature='expected' is available with one grouping "
+            "level only.",
+            recovery_hint="Drop curvature= with several grouping levels.",
+            diagnostics={"group": nested_levels, "curvature": curvature},
+        )
+    refuse_crossed_robust(crossed, vce_kind, "meglm")
+    if crossed and nAGQ != 1:
+        raise MethodIncompatibility(
+            "meglm(): crossed factors are fitted by the Laplace approximation "
+            f"only (nAGQ=1), got nAGQ={nAGQ}; quadrature would need nAGQ to the "
+            "power of the number of levels of a factor.",
+            recovery_hint="Pass nAGQ=1 with crossed=True.",
+            diagnostics={"group": nested_levels, "nAGQ": nAGQ},
+        )
     extra_cols = []
     if trials:
         trials = _require_string(trials, "trials")
@@ -1821,7 +2110,14 @@ def meglm(
         offset = _require_string(offset, "offset")
         extra_cols.append(offset)
 
-    required_cols = [y] + x_fixed + [group] + x_random_cols + extra_cols
+    required_cols = (
+        [y]
+        + x_fixed
+        + (nested_levels or [group])
+        + x_random_cols
+        + extra_cols
+        + ([cluster] if cluster else [])
+    )
     missing = [c for c in dict.fromkeys(required_cols) if c not in data.columns]
     if missing:
         raise MethodIncompatibility(
@@ -1832,8 +2128,40 @@ def meglm(
             ),
             diagnostics={"missing_columns": missing},
         )
+    if nested_levels:
+        from ._glmm_nested import meglm_multilevel
+
+        nested_fit: MEGLMResult = meglm_multilevel(
+            data,
+            y,
+            x_fixed,
+            nested_levels,
+            fam,
+            fam_key,
+            x_random_spec if isinstance(x_random_spec, dict) else x_random_cols,
+            cov_type,
+            trials,
+            offset,
+            maxiter,
+            tol,
+            alpha,
+            nAGQ=nAGQ,
+            crossed=crossed,
+            vce=vce_kind,
+            cluster=cluster,
+            noconstant=noconstant,
+        )
+        nested_fit._sample_columns = list(dict.fromkeys(required_cols))
+        return nested_fit
+    cov_kind = str(cov_type)
     try:
-        df = _prepare_frame(data, y, x_fixed + extra_cols, [group], x_random_cols)
+        df = _prepare_frame(
+            data,
+            y,
+            x_fixed + extra_cols,
+            [group] + ([cluster] if cluster and cluster != group else []),
+            x_random_cols,
+        )
     except (KeyError, TypeError) as exc:
         raise MethodIncompatibility(
             str(exc),
@@ -1874,7 +2202,7 @@ def meglm(
 
     p_fixed = 1 + len(x_fixed)
     q_random = 1 + len(x_random_cols)
-    n_cov_pars = _n_cov_params(q_random, cov_type)
+    n_cov_pars = _n_cov_params(q_random, cov_kind)
     n_disp = fam.n_disp_params
 
     # GLM warm-start for β (no random effects, plain IRLS).
@@ -1885,7 +2213,7 @@ def meglm(
     _check_outcome(fam_key, y, y_all, w_all, trials)
     beta0 = _irls_init(X_all, y_all, w_all, off_all, fam)
 
-    theta_cov0 = _initial_theta(q_random, cov_type, s2_init=0.3)
+    theta_cov0 = _initial_theta(q_random, cov_kind, s2_init=0.3)
     theta_disp0 = fam.initial_dispersion()
     if fam_key == "gaussian":
         # Seed log σ² at the pooled residual variance of the warm start.
@@ -1908,6 +2236,8 @@ def meglm(
         if tol == 1e-8:
             opt_tol = 1e-12
 
+    fun_grad: Optional[Any] = None
+    n_rest = n_cov_pars + n_disp
     if q_random == 1:
         # Vectorised random-intercept kernel (same numbers, no group loop).
         gidx = np.repeat(np.arange(len(blocks)), [b.n for b in blocks])
@@ -1920,7 +2250,7 @@ def meglm(
             gidx,
             len(blocks),
             p_fixed,
-            cov_type,
+            cov_kind,
             fam,
             u_arr,
             nAGQ,
@@ -1932,6 +2262,60 @@ def meglm(
         def _objective(th: np.ndarray) -> float:
             return _glmm_nll_ri(th, *ri_args)
 
+        from . import _glmm_grad as _gg
+
+        def _fun_grad(th: np.ndarray) -> Tuple[float, np.ndarray]:
+            return _gg.ri_nll_and_grad(th, *ri_args)
+
+        fun_grad = _fun_grad
+
+    elif nAGQ > 1:
+        # Several random effects: vectorised K**q adaptive quadrature.
+        from ._glmm_multi import multi_aghq_loglik
+
+        u_arr = None
+        Z_all = np.vstack([b.Z for b in blocks])
+        gidx_m = np.repeat(np.arange(len(blocks)), [b.n for b in blocks])
+        u_multi = np.zeros((len(blocks), q_random))
+        m_nodes, m_weights = _gh_nodes(nAGQ)
+        m_log_weights = np.log(m_weights)
+
+        def _objective(th: np.ndarray) -> float:
+            beta_t = th[:p_fixed]
+            G_t = _unpack_G(th[p_fixed : p_fixed + n_cov_pars], q_random, cov_kind)
+            disp_t = (
+                fam.parse_dispersion(th[p_fixed + n_cov_pars :]) if n_disp else None
+            )
+
+            def curv_score(eta: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+                mu = fam.inv_link(eta)
+                W = (
+                    fam.obs_weight(y_all, mu, w_all, disp_t)
+                    if observed
+                    else fam.irls_weight(mu, w_all, disp_t)
+                )
+                return W, fam.score_eta(y_all, mu, w_all, disp_t)
+
+            def loglik_vec(eta: np.ndarray) -> np.ndarray:
+                mu = fam.inv_link(eta)
+                return np.asarray(
+                    fam.log_lik_vec(y_all[:, None], mu, w_all[:, None], disp_t)
+                )
+
+            ll = multi_aghq_loglik(
+                X_all @ beta_t + off_all,
+                Z_all,
+                gidx_m,
+                len(blocks),
+                G_t,
+                curv_score,
+                loglik_vec,
+                u_multi,
+                m_nodes,
+                m_log_weights,
+            )
+            return -ll if np.isfinite(ll) else 1e12
+
     else:
         u_arr = None
         nll_args_blocks = (
@@ -1940,7 +2324,7 @@ def meglm(
             offsets_list,
             p_fixed,
             q_random,
-            cov_type,
+            cov_kind,
             fam,
             u_cache,
             nAGQ,
@@ -1952,15 +2336,62 @@ def meglm(
         def _objective(th: np.ndarray) -> float:
             return _glmm_nll(th, *nll_args_blocks)
 
-    res = minimize(
-        _objective,
-        theta0,
-        method="L-BFGS-B",
-        options={"maxiter": opt_maxiter, "ftol": opt_tol, "gtol": opt_tol},
-    )
-    outer_converged = bool(res.success)
+    if fun_grad is not None:
+        # Random intercept: exact analytic gradient (see _glmm_grad), and
+        # second derivatives differenced from it with steps that move the
+        # linear predictor equally in every direction.  The plain
+        # likelihood stencil below needed O(k^2) likelihoods per Hessian
+        # and, with fixed steps, lost positive definiteness on regressors
+        # of large scale (age squared).
+        # L-BFGS-B runs on coefficients rescaled by the regressor scale
+        # (a unit step moves eta equally in every direction).
+        scale = 1e-4 / _gg.parameter_steps(X_all, n_rest, 1e-4)
+        _fg = fun_grad
 
-    theta_hat, polish_ok = _newton_polish(_objective, res.x)
+        def _scaled(z: np.ndarray) -> Tuple[float, np.ndarray]:
+            f_z, g_z = _fg(z / scale)
+            return f_z, g_z / scale
+
+        res = minimize(
+            _scaled,
+            theta0 * scale,
+            jac=True,
+            method="L-BFGS-B",
+            options={"maxiter": opt_maxiter, "ftol": opt_tol, "gtol": opt_tol},
+        )
+        res.x = res.x / scale
+        theta_hat, polish_ok = _gg.newton_polish(
+            fun_grad, res.x, _gg.parameter_steps(X_all, n_rest, 1e-4)
+        )
+    else:
+        res = minimize(
+            _objective,
+            theta0,
+            method="L-BFGS-B",
+            options={"maxiter": opt_maxiter, "ftol": opt_tol, "gtol": opt_tol},
+        )
+        theta_hat, polish_ok = _newton_polish(_objective, res.x)
+        if not polish_ok and opt_tol > 1e-12:
+            # The Hessian is not positive definite there (two random effects
+            # with a correlation near 1, a component near zero), so no Newton
+            # step finished the quasi-Newton optimum, which stops where the
+            # relative change is below ``tol``: 2.6e-4 of log likelihood
+            # short on a flat random-slope logit. Go on with a tight
+            # tolerance instead.
+            again = minimize(
+                _objective,
+                res.x,
+                method="L-BFGS-B",
+                options={
+                    "maxiter": max(opt_maxiter, 5000),
+                    "ftol": 1e-12,
+                    "gtol": 1e-12,
+                },
+            )
+            if np.isfinite(again.fun) and again.fun <= res.fun:
+                res = again
+                theta_hat, polish_ok = _newton_polish(_objective, res.x)
+    outer_converged = bool(res.success)
     fun_hat = float(_objective(theta_hat))
     if u_arr is not None:
         u_cache = [np.array([v]) for v in u_arr]
@@ -1972,7 +2403,7 @@ def meglm(
     beta_hat = theta_hat[:p_fixed]
     cov_hat = theta_hat[p_fixed : p_fixed + n_cov_pars]
     disp_hat_packed = theta_hat[p_fixed + n_cov_pars :]
-    G_hat = _unpack_G(cov_hat, q_random, cov_type)
+    G_hat = _unpack_G(cov_hat, q_random, cov_kind)
     Ginv = np.linalg.inv(G_hat)
     dispersion = fam.parse_dispersion(disp_hat_packed) if n_disp else None
 
@@ -1984,7 +2415,14 @@ def meglm(
     # the uncertainty in the variance components that the conditional
     # Schur-complement formula below leaves out (which understated the
     # fixed-effect SEs by up to ~2% on the parity fixtures).
-    cov_full = _numerical_oim_cov(_objective, theta_hat)
+    if fun_grad is not None:
+        cov_full = _gg.oim_cov_from_gradient(
+            lambda th: fun_grad(th)[1],
+            theta_hat,
+            _gg.parameter_steps(X_all, n_rest, 1e-3),
+        )
+    else:
+        cov_full = _numerical_oim_cov(_objective, theta_hat)
     if u_arr is not None:
         u_cache = [np.array([v]) for v in u_arr]
 
@@ -2035,6 +2473,39 @@ def meglm(
             RuntimeWarning,
             stacklevel=2,
         )
+    cluster_name: Optional[str] = None
+    n_clusters: Optional[int] = None
+    if vce_kind != "oim":
+        cluster_name = cluster if vce_kind == "cluster" else group
+        if vce_method != "oim" or cov_full is None:
+            raise MethodIncompatibility(
+                f"meglm(): vce={vce_kind!r} needs a positive definite observed "
+                "information, which this fit does not have (a variance "
+                "component at zero or a correlation at one?).",
+                recovery_hint="Use vce='oim', or drop the degenerate random effect.",
+                diagnostics={"vce": vce_kind},
+            )
+        from ._glmm_single import robust_single_level
+
+        cov_full, n_clusters = robust_single_level(
+            df,
+            group=group,
+            cluster=str(cluster_name),
+            X=df[["__intercept__"] + x_fixed].to_numpy(dtype=float),
+            y=df[y].to_numpy(dtype=float),
+            w=df[trials].to_numpy(dtype=float) if trials else np.ones(len(df)),
+            off=df[offset].to_numpy(dtype=float) if offset else np.zeros(len(df)),
+            slopes=x_random_cols,
+            cov_type=cov_kind,
+            fam=fam,
+            observed=observed,
+            n_points=nAGQ,
+            theta=theta_hat,
+            cov_full=cov_full,
+            loglik=-fun_hat,
+        )
+        cov_beta = cov_full[:p_fixed, :p_fixed]
+        vce_method = vce
     se_beta = np.sqrt(np.maximum(np.diag(cov_beta), 0.0))
 
     if inner_failures > 0:
@@ -2052,7 +2523,7 @@ def meglm(
     vc: Dict[str, float] = {}
     for i, name in enumerate(random_names):
         vc[f"var({name})"] = float(G_hat[i, i])
-    if cov_type == "unstructured" and q_random >= 2:
+    if cov_kind == "unstructured" and q_random >= 2:
         for i in range(q_random):
             for j in range(i):
                 denom = np.sqrt(G_hat[i, i] * G_hat[j, j])
@@ -2078,13 +2549,33 @@ def meglm(
             theta_hat[p_fixed:],
             cov_full[p_fixed:, p_fixed:],
             q_random,
-            cov_type,
+            cov_kind,
             _dispersion_tail,
         )
         if vc_se_arr is not None:
             vc_se = dict(zip(vc, (float(v) for v in vc_se_arr)))
 
     method = "laplace" if nAGQ == 1 else f"AGHQ(nAGQ={nAGQ})"
+
+    from ._ranef_system import RanefTerm, build_system
+
+    term = RanefTerm(
+        level=group,
+        key_cols=[group],
+        names=list(random_names),
+        labels=list(keys),
+        G=G_hat,
+        b=random_effects_df.to_numpy(dtype=float),
+    )
+    X_df = df[["__intercept__"] + x_fixed].to_numpy(dtype=float)
+    y_df = df[y].to_numpy(dtype=float)
+    w_df = df[trials].to_numpy(dtype=float) if trials else np.ones(len(df))
+    eta_df = X_df @ beta_hat + np.einsum("nq,nq->n", term.z(df), term.b[term.codes(df)])
+    if offset:
+        eta_df = eta_df + df[offset].to_numpy(dtype=float)
+    system = build_system(
+        df, [term], X_df, fam.obs_weight(y_df, fam.inv_link(eta_df), w_df, dispersion)
+    )
 
     return MEGLMResult(
         fixed_effects=pd.Series(beta_hat, index=fixed_names),
@@ -2113,11 +2604,16 @@ def meglm(
         _y_name=y,
         _converged=outer_converged and inner_failures == 0,
         _method=method,
-        _cov_type=cov_type,
+        _cov_type=cov_kind,
         _alpha=alpha,
         _n_cov_params=n_cov_pars,
         _offset_name=offset,
         _dispersion=dispersion,
+        _sample_columns=list(dict.fromkeys(required_cols)),
+        _vce=vce_kind,
+        _cluster=cluster_name,
+        _n_clusters=n_clusters,
+        _system=system,
     )
 
 
@@ -2126,11 +2622,13 @@ def meglm(
 # ---------------------------------------------------------------------------
 
 
+@records_call("melogit")
+@formula_interface
 def melogit(
     data: pd.DataFrame,
     y: str,
-    x_fixed: Sequence[str],
-    group: str,
+    x_fixed: Optional[Sequence[str]] = None,
+    group: "str | Sequence[str] | None" = None,
     x_random: Optional[Sequence[str]] = None,
     trials: Optional[str] = None,
     nAGQ: int = 1,
@@ -2169,17 +2667,28 @@ def melogit(
     )
 
 
+@records_call("mepoisson")
+@formula_interface
 def mepoisson(
     data: pd.DataFrame,
     y: str,
-    x_fixed: Sequence[str],
-    group: str,
+    x_fixed: Optional[Sequence[str]] = None,
+    group: "str | Sequence[str] | None" = None,
     x_random: Optional[Sequence[str]] = None,
     offset: Optional[str] = None,
     nAGQ: int = 1,
     **kw: Any,
 ) -> MEGLMResult:
     """Random-effects Poisson regression (Stata ``mepoisson``).
+
+    Notes
+    -----
+    ``nAGQ=1`` (default) is the Laplace approximation, what R
+    ``lme4::glmer`` does for random slopes; ``nAGQ=k`` is mode-curvature
+    adaptive quadrature, also with random slopes (Stata
+    ``intmethod(mcaghermite) intpoints(k)``). Independent random effects
+    (Stata's default ``covariance(independent)``) are
+    ``cov_type="diagonal"``.
 
     Examples
     --------
@@ -2211,11 +2720,13 @@ def mepoisson(
     )
 
 
+@records_call("menbreg")
+@formula_interface
 def menbreg(
     data: pd.DataFrame,
     y: str,
-    x_fixed: Sequence[str],
-    group: str,
+    x_fixed: Optional[Sequence[str]] = None,
+    group: "str | Sequence[str] | None" = None,
     x_random: Optional[Sequence[str]] = None,
     offset: Optional[str] = None,
     nAGQ: int = 1,
@@ -2253,11 +2764,13 @@ def menbreg(
     )
 
 
+@records_call("megamma")
+@formula_interface
 def megamma(
     data: pd.DataFrame,
     y: str,
-    x_fixed: Sequence[str],
-    group: str,
+    x_fixed: Optional[Sequence[str]] = None,
+    group: "str | Sequence[str] | None" = None,
     x_random: Optional[Sequence[str]] = None,
     offset: Optional[str] = None,
     nAGQ: int = 1,

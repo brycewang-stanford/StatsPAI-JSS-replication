@@ -6,7 +6,7 @@ Suggested review routes: 5
 Expected card identity: confirmed
 Expected route identity: confirmed
 JSS upload blockers: 0
-Final tagged-cut pending items: 2
+Final tagged-cut pending items: 4
 Archive evidence paths: 40/40 resolved
 
 ## Suggested Review Routes
@@ -41,24 +41,24 @@ Archive evidence paths: 40/40 resolved
 
 ### validation_scope
 - `claim_files_checked`: `37`
-- `certified_validated_symbols`: `1030`
-- `api_stable_symbols`: `658`
+- `certified_validated_symbols`: `1387`
+- `api_stable_symbols`: `887`
 - `unbacked_handwritten_stable`: `0`
-- `unbacked_auto_stable`: `596`
+- `unbacked_auto_stable`: `820`
 
 ### headline_reproduction
 - `tier1_complete`: `True`
 - `tier1_no_r_stata`: `True`
 - `tier1_live_external_call_count`: `0`
-- `r_reproduced_modules`: `91`
-- `stata_reproduced_modules`: `87`
+- `r_reproduced_modules`: `92`
+- `stata_reproduced_modules`: `88`
 
 ### cross_language_limits
 - `methodological_gap_count`: `1`
 - `classified_gap_count`: `1`
 - `uncategorized_gap_count`: `0`
-- `stata_modules`: `87`
-- `r_joined_stata_modules`: `87`
+- `stata_modules`: `88`
+- `r_joined_stata_modules`: `88`
 - `stata_rerun_protocol_status`: `PASS`
 - `stata_rerun_protocol_checklist_items`: `8`
 - `stata_rerun_requires_license`: `True`
@@ -94,14 +94,14 @@ Archive evidence paths: 40/40 resolved
 
 ### archive_boundary
 - `jss_upload_blockers`: `0`
-- `archive_file_count`: `5322`
-- `archive_size_mib`: `47.36`
+- `archive_file_count`: `6821`
+- `archive_size_mib`: `45.91`
 - `data_provenance_status`: `PASS`
-- `data_provenance_scoped_data_files`: `1616`
-- `data_provenance_csv_files`: `758`
+- `data_provenance_scoped_data_files`: `1416`
+- `data_provenance_csv_files`: `522`
 - `data_provenance_packaged_public_datasets`: `10`
 - `data_provenance_public_original_extracts`: `7`
-- `data_provenance_r_stata_fixture_csv`: `96`
+- `data_provenance_r_stata_fixture_csv`: `97`
 - `data_provenance_forbidden_raw_members`: `0`
 - `data_provenance_high_risk_path_hits`: `0`
 - `data_provenance_unknown_categories`: `0`
@@ -117,31 +117,31 @@ Archive evidence paths: 40/40 resolved
 
 ### software_installability
 - `formal_checks`: `23`
-- `page_count`: `53`
-- `pdf_text_chars`: `159853`
+- `page_count`: `52`
+- `pdf_text_chars`: `153387`
 - `pdf_boundary_snippets`: `12`
 - `missing_pdf_boundary_snippets`: `[]`
 - `pdf_stale_prose_hits`: `[]`
 - `pdf_render_status`: `PASS`
 - `pdf_rendered_pages`: `4`
-- `pdf_render_sampled_pages`: `[1, 2, 27, 53]`
-- `pdf_full_document_rendered_pages`: `53`
+- `pdf_render_sampled_pages`: `[1, 2, 26, 52]`
+- `pdf_full_document_rendered_pages`: `52`
 - `pdf_full_document_failures`: `0`
 - `pdf_render_min_width`: `910`
 - `pdf_render_min_height`: `1287`
-- `pdf_render_min_ink_ratio`: `0.055413`
-- `pdf_render_max_dark_ratio`: `0.022441`
+- `pdf_render_min_ink_ratio`: `0.027379`
+- `pdf_render_max_dark_ratio`: `0.020785`
 - `pdf_render_failures`: `0`
 - `manual_visual_spot_check_required`: `True`
 - `manual_visual_spot_check_status`: `PENDING_MANUAL_REVIEW`
 - `machine_render_not_human_review`: `True`
 - `pdf_visual_protocol_status`: `PASS`
-- `pdf_visual_protocol_page_count`: `53`
+- `pdf_visual_protocol_page_count`: `52`
 - `pdf_visual_protocol_checklist_items`: `12`
-- `pdf_visual_protocol_page_inventory_count`: `53`
-- `pdf_visual_protocol_page_inventory_text_pages`: `53`
-- `pdf_visual_protocol_page_inventory_min_text_chars`: `1192`
-- `pdf_visual_protocol_page_inventory_float_markers`: `95`
+- `pdf_visual_protocol_page_inventory_count`: `52`
+- `pdf_visual_protocol_page_inventory_text_pages`: `52`
+- `pdf_visual_protocol_page_inventory_min_text_chars`: `795`
+- `pdf_visual_protocol_page_inventory_float_markers`: `92`
 - `pdf_visual_protocol_manual_status`: `PENDING_MANUAL_REVIEW`
 - `pdf_visual_protocol_claimed_manual_acceptance`: `False`
 - `pdf_visual_protocol_recorded_by_protocol`: `False`
@@ -150,8 +150,8 @@ Archive evidence paths: 40/40 resolved
 - `official_sources_checked`: `2026-08-09`
 
 ### agent_interface_boundary
-- `schema_files`: `1692`
-- `parameter_total`: `14983`
+- `schema_files`: `2278`
+- `parameter_total`: `21389`
 - `trace_tools`: `45`
 - `trace_bibtex_entry_count`: `2`
 - `protocol_arms`: `3`
@@ -161,18 +161,18 @@ Archive evidence paths: 40/40 resolved
 - `protocol_claimed_behavioural_result`: `False`
 
 ### limitations_crosswalk
-- `pdf_pages`: `53`
+- `pdf_pages`: `52`
 - `documented_nonblocking_risk_count`: `6`
 - `documented_nonblocking_risk_ids`: `['final_tagged_release_cut_pending', 'registry_breadth_denominator_disclosed', 'stata_tier3_requires_license', 'methodological_t4_row_disclosed', 'compact_text_may_feel_terse', 'agent_interface_value_boundary']`
 - `pdf_visual_protocol_status`: `PASS`
 - `pdf_visual_protocol_checklist_items`: `12`
-- `pdf_visual_protocol_page_inventory_count`: `53`
-- `pdf_visual_protocol_page_inventory_text_pages`: `53`
+- `pdf_visual_protocol_page_inventory_count`: `52`
+- `pdf_visual_protocol_page_inventory_text_pages`: `52`
 - `pdf_visual_protocol_manual_status`: `PENDING_MANUAL_REVIEW`
-- `symbols_with_limitations`: `30`
-- `certified_validated_symbols`: `1030`
-- `api_stable_symbols`: `658`
-- `unbacked_auto_stable`: `596`
+- `symbols_with_limitations`: `31`
+- `certified_validated_symbols`: `1387`
+- `api_stable_symbols`: `887`
+- `unbacked_auto_stable`: `820`
 
 ### maintenance_sustainability
 - `mit_forkable`: `True`
@@ -181,21 +181,21 @@ Archive evidence paths: 40/40 resolved
 - `license_file`: `True`
 - `artifact_hash_mismatches`: `0`
 - `tier1_complete`: `True`
-- `r_reproduced_modules`: `91`
-- `stata_reproduced_modules`: `87`
+- `r_reproduced_modules`: `92`
+- `stata_reproduced_modules`: `88`
 
 ### final_cut_boundary
-- `final_tagged_cut_pending_items`: `2`
+- `final_tagged_cut_pending_items`: `4`
 - `final_tagged_cut_identity_ok`: `True`
-- `final_tagged_cut_check_ids`: `['clean_combined_worktree', 'paper_paths_finalized']`
-- `final_tagged_cut_breakdown`: `{'generated_status_counts': {'M': 32}, 'hand_edited_status_counts': {'M': 3}, 'package_code_paths': 0, 'package_docs_paths': 0, 'paper_manuscript_paths': 0, 'paper_other_paths': 1, 'paper_replication_paths': 2, 'validation_test_paths': 0}`
+- `final_tagged_cut_check_ids`: `['clean_combined_worktree', 'package_tag_at_head', 'source_paths_finalized', 'paper_paths_finalized']`
+- `final_tagged_cut_breakdown`: `{'generated_status_counts': {'M': 30}, 'hand_edited_status_counts': {'M': 5}, 'package_code_paths': 0, 'package_docs_paths': 1, 'paper_manuscript_paths': 0, 'paper_other_paths': 1, 'paper_replication_paths': 0, 'validation_test_paths': 3}`
 - `final_tagged_cut_runbook_step_count`: `5`
 - `strict_release_command`: `python Paper-JSS/replication/scripts/source_snapshot_manifest.py --strict-release`
 - `documented_nonblocking_risk_identity_ok`: `True`
 - `documented_nonblocking_risk_count`: `6`
 - `documented_nonblocking_risk_ids`: `['final_tagged_release_cut_pending', 'registry_breadth_denominator_disclosed', 'stata_tier3_requires_license', 'methodological_t4_row_disclosed', 'compact_text_may_feel_terse', 'agent_interface_value_boundary']`
-- `source_release_pending_paths`: `0`
-- `paper_release_pending_paths`: `3`
+- `source_release_pending_paths`: `4`
+- `paper_release_pending_paths`: `1`
 - `ready_for_final_publication`: `False`
 
 ## Final Tagged-Cut Runbook
@@ -214,12 +214,12 @@ Strict release guard: `python Paper-JSS/replication/scripts/source_snapshot_mani
 
 | Risk | Evidence | Next action |
 |---|---|---|
-| `final_tagged_release_cut_pending` | 3 final-release pending paths; source snapshot remains explicitly labelled | commit or intentionally exclude all hand-edited source and Paper-JSS paths; move accepted [Unreleased] changes into a dated CHANGELOG release entry; align pyproject.toml, src/statspai/__init__.py, and schema bundle versions; tag the exact package-source commit used by the JSS archive; re-run make submission-ready after the tag so manifests record a clean release snapshot |
-| `registry_breadth_denominator_disclosed` | 1030/1692 registry symbols are certified/validated; missing evidence paths=0 | Keep the validated-core framing and do not promote API-stable breadth without attached evidence notes. |
-| `stata_tier3_requires_license` | 87/87 frozen Stata modules audited without live Stata; licensed rerun protocol packaged | Keep Tier 3 optional and keep the Stata license boundary explicit; use stata_rerun_protocol.md for any licensed reviewer rerun and treat missing Stata as an optional-runtime skip, not a JSS upload blocker. |
+| `final_tagged_release_cut_pending` | 5 final-release pending paths; source snapshot remains explicitly labelled | commit or intentionally exclude all hand-edited source and Paper-JSS paths; move accepted [Unreleased] changes into a dated CHANGELOG release entry; align pyproject.toml, src/statspai/__init__.py, and schema bundle versions; tag the exact package-source commit used by the JSS archive; re-run make submission-ready after the tag so manifests record a clean release snapshot |
+| `registry_breadth_denominator_disclosed` | 1387/2278 registry symbols are certified/validated; missing evidence paths=0 | Keep the validated-core framing and do not promote API-stable breadth without attached evidence notes. |
+| `stata_tier3_requires_license` | 88/88 frozen Stata modules audited without live Stata; licensed rerun protocol packaged | Keep Tier 3 optional and keep the Stata license boundary explicit; use stata_rerun_protocol.md for any licensed reviewer rerun and treat missing Stata as an optional-runtime skip, not a JSS upload blocker. |
 | `methodological_t4_row_disclosed` | 1/1 methodological/T4 rows classified; uncategorized=0 | Keep the T4 row as a disclosure unless a deterministic T2 bridge is added. |
-| `compact_text_may_feel_terse` | active PDF has 53 pages; PDF-visible evidence routing incomplete; packaged PDF visual-check protocol present; page inventory covers 53/53 pages | Keep additional reviewer evidence in replication/results and reviewer_evidence_map rather than expanding main.pdf; perform the final full-document human visual spot-check using pdf_visual_check_protocol.md and the PDF render audit before JSS upload. |
-| `agent_interface_value_boundary` | 1692 schemas, 14983 documented parameters, and 45 trace tools audited without behavioural benchmark claims | Keep the agent section mechanical and contractual unless a behavioural benchmark is actually run and packaged; keep the deferred benchmark protocol labelled as protocol rather than a completed behavioural result. |
+| `compact_text_may_feel_terse` | active PDF has 52 pages; PDF-visible evidence routing incomplete; packaged PDF visual-check protocol present; page inventory covers 52/52 pages | Keep additional reviewer evidence in replication/results and reviewer_evidence_map rather than expanding main.pdf; perform the final full-document human visual spot-check using pdf_visual_check_protocol.md and the PDF render audit before JSS upload. |
+| `agent_interface_value_boundary` | 2278 schemas, 21389 documented parameters, and 45 trace tools audited without behavioural benchmark claims | Keep the agent section mechanical and contractual unless a behavioural benchmark is actually run and packaged; keep the deferred benchmark protocol labelled as protocol rather than a completed behavioural result. |
 
 Failures: none
 

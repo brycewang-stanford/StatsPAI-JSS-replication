@@ -1,5 +1,5 @@
 {
-  "statspai_version": "1.46.7",
+  "statspai_version": "1.61.0",
   "rows": [
     {
       "estimator": "sp.regress",

@@ -41,13 +41,26 @@ from ..exceptions import AssumptionWarning, DataInsufficient, MethodIncompatibil
 from ..panel.unit_root import _adf_unit, mackinnon1994_pvalue
 from ._critvals import DFGLS_MIN_T, dfgls_cv, mackinnon_cv
 from ._forecast_common import require_time_order
-from ._unit_root_pp_kpss import KPSS_CV, kpss_statistic, pp_statistics
+from ._unit_root_extras import (
+    DFGLS_LAG_RULES,
+    dfgls_lag_criteria,
+    dfgls_stata_lag,
+    drift_inference,
+    hobijn_lags,
+    regression_table,
+)
+from ._unit_root_pp_kpss import KPSS_CV, _deterministics, kpss_statistic, pp_statistics
 
 __all__ = ["unitroot", "UnitRootResult"]
 
 _LEVELS = (1, 5, 10)
 _CBAR = {"c": -7.0, "ct": -13.5}
-_TREND_LABEL = {"n": "none", "c": "constant", "ct": "constant and trend"}
+_TREND_LABEL = {
+    "n": "none",
+    "c": "constant",
+    "ct": "constant and trend",
+    "drift": "constant (random walk with drift under H0)",
+}
 
 
 class UnitRootResult(ResultProtocolMixin):
@@ -56,19 +69,24 @@ class UnitRootResult(ResultProtocolMixin):
     Attributes
     ----------
     test : str
-        ``"ADF"``, ``"DF-GLS"``, ``"Phillips-Perron"`` or ``"KPSS"``.
+        ``"ADF"``, ``"DF-GLS"``, ``"Phillips-Perron"``, ``"KPSS"`` or ``"ERS P"``.
     statistic : float
         The t statistic on the lagged level (ADF, DF-GLS), the adjusted
         ``Z(t)`` (Phillips-Perron), or the KPSS statistic.
     pvalue : float or None
-        MacKinnon (1994) approximate p-value for ADF and Phillips-Perron.
-        ``None`` for DF-GLS and KPSS, whose null distributions are only
-        tabulated at a few points.
+        MacKinnon (1994) approximate p-value for ADF and Phillips-Perron;
+        with ``trend="drift"`` the lower-tail ``t(n - k)`` p-value (Stata
+        ``dfuller, drift``). ``None`` for DF-GLS and KPSS, whose null
+        distributions are only tabulated at a few points.
     null : str
         ``"unit root"``, or ``"stationarity"`` for KPSS -- there ``reject``
         is evidence *of* a unit root.
     z_rho : float or None
-        Phillips-Perron only: the adjusted ``n (rho - 1)`` statistic.
+        Phillips-Perron: the adjusted ``n (rho - 1)`` statistic. ADF: the
+        coefficient statistic ``n rho_diff / (1 - zeta_1 - ... - zeta_p)``
+        with ``zeta_j`` the coefficients of the lagged differences
+        (Hayashi's ``rho^mu`` / ``rho^tau``; ``n rho_diff`` without lags).
+        None for DF-GLS and KPSS.
     critical_values : dict
         ``{"1%": ..., "5%": ..., "10%": ...}`` for this sample size (and,
         for DF-GLS, this lag order).
@@ -96,7 +114,36 @@ class UnitRootResult(ResultProtocolMixin):
         ``dy[t]`` (``rho_diff = rho_level - 1``, 0 under a unit root),
         whichever regression the test ran. ``nan`` for KPSS.
     trend : str
-        ``"n"``, ``"c"`` or ``"ct"``.
+        ``"n"``, ``"c"``, ``"ct"`` or ``"drift"``.
+    lag_table : pandas.DataFrame or None
+        With ``common_sample=True``: ``statistic``, ``rho``, ``se`` and
+        ``n_obs`` of every lag order ``0 .. max_lags``, each estimated on
+        the sample of the largest order (the table Stata's ``dfgls``
+        prints, which starts at lag 1). For DF-GLS also ``sic``, ``maic``,
+        ``rmse`` and ``last_lag_pvalue``, Stata's ``dfgls`` columns (the
+        last is ``nan`` at lag 0, which has no lagged difference). Stata
+        searches lags ``1 .. max_lags`` only: its choices are
+        ``lag_table.loc[1:, "sic"].idxmin()``,
+        ``lag_table.loc[1:, "maic"].idxmin()`` and the largest lag with
+        ``last_lag_pvalue < 0.10`` (Ng-Perron sequential t; none if no lag
+        qualifies). ``None`` otherwise.
+    regression : pandas.DataFrame or None
+        The test regression (Stata ``dfuller, regress`` /
+        ``pperron, regress``): ``coef``, ``se``, ``t`` and a two-sided
+        ``pvalue`` from ``t(n - k)`` for the rows ``L.y``, ``LD.y``,
+        ``L2D.y`` ..., ``trend``, ``const``. The dependent variable is
+        ``D.y`` for ADF and DF-GLS (DF-GLS: the GLS-detrended series, no
+        deterministic terms) and ``y`` for Phillips-Perron. ``trend`` counts
+        from 0 at the first observation, as Stata's ``_trend`` does, so the
+        constant matches Stata's ``_cons``. The p-value of ``L.y`` here is
+        the ordinary regression p-value, not the unit-root test's.
+        ``None`` for KPSS.
+
+    Notes
+    -----
+    This is a test result, so it has no ``params``. ``regression`` holds
+    the coefficients of the test regression, and ``tidy()`` gives the test
+    as one row (``term``, ``statistic``, ``p_value``, ...).
 
     Examples
     --------
@@ -136,6 +183,8 @@ class UnitRootResult(ResultProtocolMixin):
         ic_table: Optional[pd.DataFrame] = None,
         null: str = "unit root",
         z_rho: Optional[float] = None,
+        lag_table: Optional[pd.DataFrame] = None,
+        regression: Optional[pd.DataFrame] = None,
     ) -> None:
         self.test = test
         self.method = f"{test} unit-root test"
@@ -159,6 +208,11 @@ class UnitRootResult(ResultProtocolMixin):
         self.ic_table = ic_table
         self.null = null
         self.z_rho = z_rho
+        #: with ``common_sample=True``: statistic, rho, se and n_obs of every
+        #: lag order ``0 .. max_lags`` on the sample of the largest one
+        self.lag_table = lag_table
+        #: coefficient table of the test regression (None for KPSS)
+        self.regression = regression
 
     def summary(self) -> str:
         long_run = self.test in ("Phillips-Perron", "KPSS")
@@ -195,10 +249,22 @@ class UnitRootResult(ResultProtocolMixin):
                 + ")"
             )
         if self.pvalue is not None:
-            lines.append(f"MacKinnon p-value   : {self.pvalue:.4f}")
+            if self.trend == "drift" and self.regression is not None:
+                df = self.regression.attrs.get("df_resid")
+                label = f"p-value, t({df})"
+                lines.append(f"{label:<20}: {self.pvalue:.4f}")
+            else:
+                lines.append(f"MacKinnon p-value   : {self.pvalue:.4f}")
         verdict = "rejected" if self.reject else "not rejected"
         what = "Stationarity" if self.null == "stationarity" else "Unit root"
         lines.append(f"{what} {verdict} at the {100 * self.alpha:g}% level.")
+        if self.regression is not None:
+            dep = self.regression.attrs.get("dependent", "D.y")
+            lines += [
+                "",
+                f"Test regression (dependent variable {dep}):",
+                self.regression.to_string(float_format=lambda v: f"{v:.6g}"),
+            ]
         return "\n".join(lines)
 
     def __repr__(self) -> str:
@@ -339,6 +405,7 @@ def unitroot(
     max_lags: Optional[int] = None,
     time: Optional[str] = None,
     alpha: float = 0.05,
+    common_sample: bool = False,
 ) -> UnitRootResult:
     """Unit-root test for one series: ADF, DF-GLS, Phillips-Perron or KPSS.
 
@@ -353,7 +420,7 @@ def unitroot(
         missing values are trimmed; a gap inside the series is an error.
     y : str, optional
         Column to test when ``data`` is a DataFrame.
-    test : {"adf", "dfgls", "pp", "kpss"}, default "adf"
+    test : {"adf", "dfgls", "pp", "kpss", "ers"}, default "adf"
         ``"dfgls"`` is the Elliott-Rothenberg-Stock test, more powerful when
         the largest root is near one. ``"pp"`` is the Phillips-Perron test:
         the Dickey-Fuller regression without lagged differences, corrected
@@ -361,12 +428,28 @@ def unitroot(
         ``"kpss"`` is the Kwiatkowski-Phillips-Schmidt-Shin test, whose
         **null is stationarity** (around a constant with ``trend="c"``,
         around a linear trend with ``"ct"``): there ``reject=True`` is
-        evidence of a unit root.
-    trend : {"c", "ct", "n"}, default "c"
+        evidence of a unit root. ``"ers"`` is the Elliott-Rothenberg-Stock
+        point-optimal test ``P_T`` (``urca::ur.ers(type="P-test")``):
+        ``[S(a) - a S(1)] / omega^2`` from the GLS step of DF-GLS, with
+        ``omega^2`` the autoregressive spectral density at zero from the
+        ADF regression with a constant and ``lags`` lagged differences;
+        it rejects for **small** values, against the critical values of
+        Elliott, Rothenberg and Stock (1996, Table I) for the nearest
+        sample size (urca's rows). Its ``lags`` is an integer or
+        ``"bic"`` / ``"aic"`` (R's criteria over ``1 .. max_lags``, each
+        order on its own sample, ``max_lags`` 4 by default: urca's rule;
+        the default ``"aic"`` means AIC there); ``pvalue`` is None.
+    trend : {"c", "ct", "n", "drift"}, default "c"
         Deterministic terms under the alternative: a constant, a constant
-        and a linear trend, or nothing (``"n"``, ADF only). Use ``"ct"``
-        for a series that visibly trends.
-    lags : int or {"aic", "bic"}, default "aic"
+        and a linear trend, or nothing (``"n"``: ADF, as Stata's
+        ``dfuller, noconstant``, and Phillips-Perron, as ``pperron,
+        noconstant``; not DF-GLS or KPSS). Use ``"ct"`` for a series that
+        visibly trends. ``"drift"`` (ADF only) is Stata's ``dfuller,
+        drift``: the same regression and statistic as ``"c"``, but the null
+        is a random walk *with* drift, under which the statistic is
+        asymptotically normal, so the p-value and critical values come from
+        ``t(n - k)`` instead of the Dickey-Fuller distribution.
+    lags : int or {"aic", "bic", "auto", "hobijn", "maic", "sic", "seqt"}, default "aic"
         Lagged differences in the test regression. An information criterion
         searches ``0 .. max_lags`` on the common sample those regressions
         share, then the test is run on every observation the chosen order
@@ -376,15 +459,50 @@ def unitroot(
         ``"auto"``) for the rule ``floor(4 (T/100)^(2/9))`` for
         Phillips-Perron (Stata's ``pperron``), ``floor(4 (T/100)^(1/4))``
         for KPSS (the ``l4`` rule of the original paper and of R's
-        ``tseries::kpss.test``).
+        ``tseries::kpss.test``). KPSS also takes ``"hobijn"``, the
+        automatic bandwidth of Hobijn, Franses and Ooms computed from the
+        KPSS residuals (statsmodels ``kpss(nlags="auto")``); see Notes for
+        how Stata's SSC ``kpss, auto`` differs. DF-GLS also takes the three
+        rules Stata's ``dfgls`` reports, each searching ``1 .. max_lags``
+        on the common sample of ``max_lags``: ``"maic"`` (Ng-Perron's
+        modified AIC, ``r(maiclag)``), ``"sic"`` (Stata's SIC,
+        ``r(siclag)``) and ``"seqt"`` (Ng-Perron's sequential t: the
+        largest order whose last lagged difference has p < 0.10,
+        ``r(optlag)``; 0 when no order qualifies, where Stata reports
+        -1). Their criteria are in ``result.ic_table``. ADF takes
+        ``"seqt"`` as the general-to-specific rule of Ng and Perron that
+        Hayashi (section 9.4) recommends: starting from ``max_lags``, drop
+        the last lagged difference while its ``|t| < 1.645``, every order
+        fitted on the common sample of ``max_lags`` (0 when no order
+        qualifies); ``result.ic_table`` holds each order's ``last_lag_t``. With
+        ``common_sample=True`` the statistic is the row of Stata's table
+        for the chosen order; without it, the chosen order is re-run on
+        every observation it allows, as for ``"aic"`` / ``"bic"``.
     max_lags : int, optional
         Upper end of the search. Default: Schwert's (1989) rule
-        ``floor(12 * (T / 100) ** 0.25)``.
+        ``floor(12 * (T / 100) ** 0.25)``, the rule of Stata's ``dfgls``.
+        statsmodels ``adfuller(autolag="AIC")`` rounds up instead,
+        ``ceil(12 * (T / 100) ** 0.25)`` capped at ``T // 2 - 1 - d``
+        with ``d`` the number of deterministic terms (0, 1 or 2); pass
+        that number as ``max_lags`` to reproduce its choice.
     time : str, optional
         Column to sort a DataFrame by first.
     alpha : float, default 0.05
         Level for ``result.reject``. DF-GLS supports 0.01, 0.05 and 0.10;
         KPSS also 0.025.
+    common_sample : bool, default False
+        ADF and DF-GLS only. ``False`` runs the test regression on every
+        observation its lag order allows. ``True`` runs it on the sample
+        the regression with ``max_lags`` lagged differences can use,
+        whatever the lag order: the first ``max_lags - lags`` usable
+        observations are left out (for DF-GLS the series is still
+        detrended on all of it). This is what Stata's ``dfgls y,
+        maxlag(k)`` prints for every lag order ``1 .. k``:
+        ``sp.unitroot(y, test="dfgls", trend="ct", lags=j, max_lags=k,
+        common_sample=True)`` is its row ``j``. With an integer ``lags``
+        it needs ``max_lags`` (at least ``lags``). The statistic of every
+        order ``0 .. max_lags`` on that sample is in ``result.lag_table``.
+        The two choices agree when ``lags == max_lags``.
 
     Returns
     -------
@@ -393,7 +511,8 @@ def unitroot(
     Raises
     ------
     MethodIncompatibility
-        Unknown ``test`` / ``trend`` / lag rule, ``trend="n"`` with DF-GLS,
+        Unknown ``test`` / ``trend`` / lag rule, ``trend="n"`` with DF-GLS
+        or KPSS, ``trend="drift"`` with a test other than ADF,
         a gap or an infinite value in the series, a missing value in
         ``time``, or a DF-GLS level other than 1%, 5%, 10%.
     DataInsufficient
@@ -409,6 +528,15 @@ def unitroot(
     The ADF critical values are MacKinnon's response surface, not the
     interpolated Fuller table Stata prints, so they differ in the second
     decimal; the statistic is identical.
+
+    ``lags="hobijn"`` follows the published rule and statsmodels. Stata's
+    user-written ``kpss, auto`` (C F Baum, SSC, version 1.2.3) adds the
+    autocovariance sums *before* dividing them by ``T`` to the residual
+    variance *after* dividing, and sums the autocovariances only over the
+    rows where all ``floor(T^(2/9))`` lags exist; its lag therefore differs
+    from this one whenever the autocovariances are not negligible (on a
+    150-observation random walk it picks 9 where the rule picks 8). The
+    statistic at a given lag is the same as Stata's ``kpss, maxlag()``.
 
     Examples
     --------
@@ -436,20 +564,27 @@ def unitroot(
     [@mackinnon1994approximate],
     [@schwert1989tests],
     [@phillips1988testing],
-    [@kwiatkowski1992testing]
+    [@kwiatkowski1992testing],
+    [@ng2001lag]
     """
     test_key = str(test).lower().replace("-", "").replace("_", "")
     test_key = {"pperron": "pp", "phillipsperron": "pp"}.get(test_key, test_key)
-    if test_key not in ("adf", "dfgls", "pp", "kpss"):
+    if test_key not in ("adf", "dfgls", "pp", "kpss", "ers"):
         raise MethodIncompatibility(
             f"unitroot: unknown test {test!r}.",
-            recovery_hint="Use test='adf', 'dfgls', 'pp' or 'kpss'.",
+            recovery_hint="Use test='adf', 'dfgls', 'pp', 'kpss' or 'ers'.",
         )
-    if trend not in ("n", "c", "ct"):
+    if trend not in ("n", "c", "ct", "drift"):
         raise MethodIncompatibility(
             f"unitroot: unknown trend {trend!r}.",
-            recovery_hint="Use 'c' (constant), 'ct' (constant and trend) or "
-            "'n' (none).",
+            recovery_hint="Use 'c' (constant), 'ct' (constant and trend), "
+            "'n' (none) or 'drift' (ADF with a t-distribution p-value).",
+        )
+    if trend == "drift" and test_key != "adf":
+        raise MethodIncompatibility(
+            f"unitroot: trend='drift' is the ADF test of Stata's dfuller, "
+            f"drift; it is not defined for test={test!r}.",
+            recovery_hint="Use test='adf' with trend='drift', or trend='c'.",
         )
     if test_key == "dfgls" and trend == "n":
         raise MethodIncompatibility(
@@ -471,29 +606,70 @@ def unitroot(
             recovery_hint="Use alpha=0.01, 0.05 or 0.10.",
         )
 
+    if not isinstance(common_sample, (bool, np.bool_)):
+        raise MethodIncompatibility(
+            f"unitroot: common_sample must be True or False, got {common_sample!r}.",
+            recovery_hint="Pass common_sample=True with max_lags=k.",
+        )
+    if common_sample and test_key in ("pp", "kpss", "ers"):
+        raise MethodIncompatibility(
+            "unitroot: common_sample applies to the tests with lagged "
+            "differences (test='adf' or 'dfgls'); Phillips-Perron and KPSS "
+            "have one regression sample.",
+            recovery_hint="Drop common_sample=True.",
+        )
+
     series = _series(data, y, time)
     T = series.size
     if test_key in ("pp", "kpss"):
         return _long_run_test(test_key, series, trend, lags, alpha, tabulated, level)
+    if test_key == "ers":
+        from ._unit_root_ers import ers_result
+
+        return ers_result(series, trend, lags, max_lags, alpha, tabulated, level)
     if test_key == "dfgls":
         series = _gls_detrend(series, trend)
         reg_trend = "n"
     else:
-        reg_trend = trend
+        # dfuller, drift runs the regression with a constant
+        reg_trend = "c" if trend == "drift" else trend
 
     if isinstance(lags, str):
         criterion = lags.lower()
-        if criterion not in ("aic", "bic"):
+        if (
+            criterion in DFGLS_LAG_RULES
+            and test_key != "dfgls"
+            and (criterion != "seqt")
+        ):
+            raise MethodIncompatibility(
+                f"unitroot: lags={lags!r} is a lag rule of Stata's dfgls "
+                f"(Ng-Perron); it is not defined for test={test!r}.",
+                recovery_hint="Use test='dfgls', or lags='aic' / 'bic'.",
+            )
+        if criterion not in ("aic", "bic") + DFGLS_LAG_RULES:
             raise MethodIncompatibility(
                 f"unitroot: unknown lag rule {lags!r}.",
-                recovery_hint="Pass an integer, 'aic' or 'bic'.",
+                recovery_hint="Pass an integer, 'aic', 'bic' or 'seqt' "
+                "(DF-GLS also 'maic' or 'sic').",
             )
         if max_lags is None:
             max_lags = int(np.floor(12.0 * (T / 100.0) ** 0.25))
         # keep the widest regression estimable
         max_lags = max(0, min(int(max_lags), (T - 6) // 3))
-        chosen, ic_table = _select_lags(series, reg_trend, max_lags, criterion)
-        selection: str = criterion.upper()
+        if criterion == "seqt" and test_key == "adf":
+            from ._unit_root_ers import sequential_t
+
+            chosen, ic_table = sequential_t(series, reg_trend, max_lags)
+            selection: str = "sequential t (|t| >= 1.645)"
+        elif criterion in DFGLS_LAG_RULES:
+            ic_table = dfgls_lag_criteria(series, max_lags)
+            chosen = dfgls_stata_lag(ic_table, criterion)
+            selection = {"maic": "MAIC", "sic": "SIC", "seqt": "Ng-Perron seq t"}[
+                criterion
+            ]
+        else:
+            chosen, ic_table = _select_lags(series, reg_trend, max_lags, criterion)
+            selection = criterion.upper()
     else:
         chosen, ic_table, selection = int(lags), None, "fixed"
         if chosen < 0:
@@ -502,13 +678,62 @@ def unitroot(
                 recovery_hint="Pass lags=0 for the plain Dickey-Fuller test.",
             )
 
-    fit = _fit(series, chosen, reg_trend)
+    lag_table: Optional[pd.DataFrame] = None
+    if common_sample:
+        if max_lags is None:
+            raise MethodIncompatibility(
+                "unitroot: common_sample=True needs max_lags, the lag order "
+                "whose regression sample every other order is run on.",
+                recovery_hint="Pass max_lags=k (Stata: dfgls y, maxlag(k)).",
+            )
+        widest = int(max_lags)
+        if widest < chosen:
+            raise MethodIncompatibility(
+                f"unitroot: max_lags={max_lags!r} is below lags={chosen}; the "
+                "common sample is that of the largest lag order.",
+                recovery_hint="Pass max_lags >= lags.",
+            )
+        # drop the first (widest - p) points so every order uses the rows
+        # of the widest regression (as ``_select_lags`` does)
+        fits = {p: _fit(series[widest - p :], p, reg_trend) for p in range(widest + 1)}
+        fit = fits[chosen]
+        lag_table = pd.DataFrame(
+            {
+                "statistic": [float(f["t"]) for f in fits.values()],
+                "rho": [float(f["rho"]) for f in fits.values()],
+                "se": [float(f["se"]) for f in fits.values()],
+                "n_obs": [int(f["n"]) for f in fits.values()],
+            },
+            index=pd.Index(list(fits), name="lags"),
+        )
+        if test_key == "dfgls":
+            lag_table = lag_table.join(dfgls_lag_criteria(series, widest))
+        fit_series, origin = series[widest - chosen :], widest - chosen
+        fit = fits[chosen]
+    else:
+        fit_series, origin = series, 0
+        fit = _fit(series, chosen, reg_trend)
+    regression = regression_table(fit_series, chosen, reg_trend, trend_origin=origin)
     stat, n = float(fit["t"]), int(fit["n"])
+    z_rho: Optional[float] = None
     if test_key == "adf":
+        zeta = float(
+            regression.loc[
+                [("LD.y" if j == 1 else f"L{j}D.y") for j in range(1, chosen + 1)],
+                "coef",
+            ].sum()
+        )
+        z_rho = float(n * float(fit["rho"]) / (1.0 - zeta))
+    pvalue: Optional[float]
+    if test_key == "adf" and trend == "drift":
+        pvalue, cvs = drift_inference(stat, n - int(fit["K"]), _LEVELS)
+        reject = bool(stat < cvs[f"{level}%"]) if tabulated else bool(pvalue < alpha)
+        name = "ADF"
+    elif test_key == "adf":
         case = {"n": "nc", "c": "c", "ct": "ct"}[trend]
         cvs = {f"{lv}%": float(mackinnon_cv(case, 1, lv, n)) for lv in _LEVELS}
         adf_p = float(mackinnon1994_pvalue(stat, trend))
-        pvalue: Optional[float] = adf_p
+        pvalue = adf_p
         reject = bool(stat < cvs[f"{level}%"]) if tabulated else bool(adf_p < alpha)
         name = "ADF"
     else:
@@ -539,6 +764,9 @@ def unitroot(
         se=float(fit["se"]),
         trend=trend,
         ic_table=ic_table,
+        lag_table=lag_table,
+        regression=regression,
+        z_rho=z_rho,
     )
 
 
@@ -564,7 +792,12 @@ def _long_run_test(
         # "aic" is the default of sp.unitroot (it names the ADF rule): here
         # it means "not set". An information criterion does not choose a
         # Newey-West truncation lag, so other names are refused.
-        if lags.lower() not in ("aic", "auto"):
+        if test_key == "kpss" and lags.lower() == "hobijn":
+            Z = _deterministics(T, trend)
+            resid = series - Z @ np.linalg.lstsq(Z, series, rcond=None)[0]
+            chosen = hobijn_lags(resid)
+            selection = "Hobijn-Franses-Ooms automatic bandwidth"
+        elif lags.lower() not in ("aic", "auto"):
             rule = (
                 "floor(4 (T/100)^(2/9))"
                 if test_key == "pp"
@@ -573,11 +806,13 @@ def _long_run_test(
             raise MethodIncompatibility(
                 f"unitroot: unknown lag rule {lags!r} for the {name} test.",
                 recovery_hint="Pass an integer number of Newey-West lags, or "
-                f"leave lags unset (or lags='auto') for the rule {rule}.",
+                f"leave lags unset (or lags='auto') for the rule {rule}"
+                + (", or lags='hobijn' (automatic)." if test_key == "kpss" else "."),
             )
-        power = 2.0 / 9.0 if test_key == "pp" else 0.25
-        chosen = int(np.floor(4.0 * (T / 100.0) ** power))
-        selection = "Newey-West rule" if test_key == "pp" else "l4 rule"
+        else:
+            power = 2.0 / 9.0 if test_key == "pp" else 0.25
+            chosen = int(np.floor(4.0 * (T / 100.0) ** power))
+            selection = "Newey-West rule" if test_key == "pp" else "l4 rule"
     else:
         chosen, selection = int(lags), "fixed"
     if chosen < 0 or chosen >= T - 3:
@@ -599,6 +834,7 @@ def _long_run_test(
             reject=reject, alpha=float(alpha), lags=chosen,
             lag_selection=selection, n_obs=n, rho=fit["rho"], se=fit["se"],
             trend=trend, z_rho=fit["z_rho"],
+            regression=regression_table(series, 0, trend, level=True),
         )  # fmt: skip
     cvs = dict(KPSS_CV[trend])
     key = f"{100 * alpha:g}%"

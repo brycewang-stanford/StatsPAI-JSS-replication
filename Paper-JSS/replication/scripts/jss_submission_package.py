@@ -140,6 +140,13 @@ ROOT_INCLUDE_FILES = [
     # cites entries verified after the tag, which this tag's bib does not hold.
     ROOT / "paper.bib",
     ROOT / "tests" / "conftest.py",
+    # conftest.py imports ._heavy_tests (the heavy/nightly split, 1.61), so
+    # pytest cannot load it without the package marker and that module.
+    ROOT / "tests" / "__init__.py",
+    ROOT / "tests" / "_heavy_tests.py",
+    # tests/reference_parity/test_hansen_supf_table.py loads this generator
+    # at import; without it the module fails to collect.
+    ROOT / "scripts" / "generate_hansen_supf_table.py",
     # Section 5.5 quotes this screen as the case where the default DML
     # learner covers better than stacking; ship its script and result.
     ROOT / "tests" / "reliability" / "dml_learners.py",
@@ -363,7 +370,31 @@ PARITY_INCLUDE_FILES = {
 }
 
 
+#: Reference-parity fixtures the archive links instead of shipping (JSS's
+#: 50 MB upload limit); replication/scripts/external_fixtures.py decides
+#: which, from a file-access trace of every reproduction path.
+EXTERNAL_FIXTURE_MANIFEST = PAPER_DIR / "replication" / "external_fixtures.json"
+_EXTERNAL_FIXTURES: set[Path] | None = None
+
+
+def _external_fixtures() -> set[Path]:
+    global _EXTERNAL_FIXTURES
+    if _EXTERNAL_FIXTURES is None:
+        if EXTERNAL_FIXTURE_MANIFEST.exists():
+            data = json.loads(EXTERNAL_FIXTURE_MANIFEST.read_text(encoding="utf-8"))
+            _EXTERNAL_FIXTURES = {(ROOT / item["path"]).resolve() for item in data["files"]}
+        else:
+            _EXTERNAL_FIXTURES = set()
+    return _EXTERNAL_FIXTURES
+
+
 def _excluded(path: Path) -> bool:
+    if _excluded_before_external(path):
+        return True
+    return path.resolve() in _external_fixtures()
+
+
+def _excluded_before_external(path: Path) -> bool:
     if path in PARITY_INCLUDE_FILES:
         return False
     if any(part in EXCLUDED_PARTS for part in path.parts):
@@ -479,6 +510,21 @@ make reproduce-jss PYTHON=../.venv/bin/python
 - `tests/r_parity/results/parity_table_3way.md`: every parity row with its notes.
 - `tests/`: the tests behind the reproduction, not the whole suite.
 - `CHANGELOG.md`, `MIGRATION.md`: every output-changing correction.
+
+## Fixtures not in this archive
+
+JSS uploads are limited to 50 MB, so the archive leaves out the
+reference-parity fixtures that no reproduction step reads. They serve
+parity tests outside the article's evidence chain.
+`Paper-JSS/replication/EXTERNAL-FIXTURES.md` says which and why, and
+`Paper-JSS/replication/external_fixtures.json` lists each with its SHA-256.
+To restore them from the release source on GitHub
+(https://github.com/brycewang-stanford/StatsPAI), run
+
+```bash
+cd Paper-JSS
+../.venv/bin/python replication/fetch_external_fixtures.py
+```
 """
     return text.encode("ascii")
 
@@ -505,7 +551,17 @@ def _jss_archive_citation_bytes() -> bytes:
 ARCHIVE_SCHEMA_FILES = tuple(
     f"{prefix}{name}"
     for prefix in ("src/statspai/schemas/",)
-    for name in ("agent_cards.json", "functions.json", "index.json", "result.schema.json", "tools.json")
+    for name in (
+        "agent_cards.json",
+        "functions.json",
+        "index.json",
+        "result.schema.json",
+        "tools.json",
+        # Since 1.48.0: exact registry text for the import-time hot paths. It
+        # must be rendered from the archive's ASCII-normalised source too,
+        # or dump_schemas.py --check reports it stale inside the archive.
+        "registry_views.json",
+    )
 )
 
 
@@ -566,6 +622,58 @@ def _driver_referenced_files() -> list[Path]:
     return sorted(paths)
 
 
+#: A test that ships must be importable from the archive: the modules it
+#: imports from ``tests/`` (data builders, shared helpers, the package marker)
+#: ship with it. The 1.61.0 cold run found 21 reference-parity modules that
+#: failed to collect because their ``tests._book_*_data`` helpers were left out.
+def _test_module_imports(path: Path) -> set[Path]:
+    import ast
+
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (SyntaxError, UnicodeDecodeError):
+        return set()
+    package = path.parent
+    targets: list[Path] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if node.level:
+                base = package
+                for _ in range(node.level - 1):
+                    base = base.parent
+            elif node.module and node.module.split(".")[0] == "tests":
+                base = ROOT
+            else:
+                continue
+            parts = node.module.split(".") if node.module else []
+            targets.append(base.joinpath(*parts))
+            targets.extend(base.joinpath(*parts, alias.name) for alias in node.names)
+        elif isinstance(node, ast.Import):
+            targets.extend(
+                ROOT.joinpath(*alias.name.split("."))
+                for alias in node.names
+                if alias.name.split(".")[0] == "tests"
+            )
+    found: set[Path] = set()
+    for target in targets:
+        for candidate in (target.with_suffix(".py"), target / "__init__.py"):
+            if candidate.is_file() and ROOT / "tests" in candidate.parents:
+                found.add(candidate.resolve())
+    return found
+
+
+def _with_test_imports(files: Iterable[Path]) -> set[Path]:
+    """``files`` plus every tests/ module they import, transitively."""
+    result = set(files)
+    pending = [p for p in result if p.suffix == ".py" and ROOT / "tests" in p.parents]
+    while pending:
+        for module in _test_module_imports(pending.pop()):
+            if module not in result and not _excluded(module):
+                result.add(module)
+                pending.append(module)
+    return result
+
+
 def main() -> int:
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     if ARCHIVE.exists():
@@ -579,7 +687,11 @@ def main() -> int:
     candidates.extend(registry_evidence_files)
     candidates.extend(source_snapshot_listed_files)
     candidates.extend(_driver_referenced_files())
-    files = sorted({path.resolve() for path in candidates if not _excluded(path)})
+    files = sorted(
+        _with_test_imports(
+            {path.resolve() for path in candidates if not _excluded(path)}
+        )
+    )
     registry_evidence_rel = sorted(
         str(path.relative_to(ROOT))
         for path in registry_evidence_files

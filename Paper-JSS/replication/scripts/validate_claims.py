@@ -380,7 +380,7 @@ REQUIRED_SNIPPETS = {
         "page inventory",
     ],
         "Paper-JSS/RELEASE-CHECKLIST.md": [
-            "Last updated: 2026-09-23",
+            "Last updated: 2026-12-22",
             f"describes the tagged {_release_version()} release",
             "one methodological/T4 Track A row is classified",
             "One Track A row is methodological/T4 rather than deterministic",
@@ -617,7 +617,7 @@ def _dynamic_required_snippets(counts: dict[str, int]) -> dict[str, list[str]]:
         "Paper-JSS/RELEASE-CHECKLIST.md": [
             (f"{certified} registry symbols with certified/validated " "evidence"),
             (f"{unbacked_auto} stable auto-registered symbols still " "unbacked"),
-            "Last updated: 2026-09-23",
+            "Last updated: 2026-12-22",
             f"describes the tagged {_release_version()} release",
             (
                 "reports `PASS` across the upload-facing claim surface"
@@ -655,6 +655,9 @@ def _merge_required_snippets(
 
 
 def _normalise(text: str) -> str:
+    # Thousands separators are a matter of style (1,216 or 1216): compare
+    # the digits, so a count past 999 does not fail on formatting alone.
+    text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)
     return re.sub(r"\s+", " ", text).strip()
 
 

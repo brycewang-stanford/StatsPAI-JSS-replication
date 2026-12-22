@@ -68,16 +68,16 @@ RELEASE_VERSION = _package_version()
 # ``{V}`` is the release read from pyproject.toml; see _package_version.
 _REQUIRED_DISCLOSURE_TEMPLATES = {
     "Paper-JSS/manuscript/sections/01-introduction-compact.tex": [
-        "This article describes \\statspai{} \\StatsPAIVersion{}",
+        "All results refer to \\statspai{} \\StatsPAIVersion{}",
         "tag \\code{v\\StatsPAIVersion{}}",
     ],
     "Paper-JSS/manuscript/sections/05-parity-compact.tex": [
-        "release \\StatsPAIVersion{}",
+        "In \\StatsPAIVersion{} the register",
     ],
     "Paper-JSS/manuscript/sections/appendix.tex": [
     ],
     "Paper-JSS/manuscript/sections/08-computational-details-compact.tex": [
-        "release \\StatsPAIVersion{}",
+        "All results refer to \\statspai{} \\StatsPAIVersion{}",
         "tag \\code{v\\StatsPAIVersion{}}",
     ],
     "Paper-JSS/README.md": [
@@ -195,10 +195,10 @@ def _check_manifest(manifest: dict[str, Any], failures: list[str]) -> dict[str, 
     )
     if intro_path.exists():
         intro = _normalise(intro_path.read_text(encoding="utf-8"))
-        if "This article describes \\statspai{} \\StatsPAIVersion{}" not in intro:
+        if "All results refer to \\statspai{} \\StatsPAIVersion{}" not in intro:
             failures.append("introduction lacks a versioned release claim")
         stale = re.search(
-            r"This article describes \\statspai\{\}\s+(\d+\.\d+\.\d+)", intro
+            r"All results refer to \\statspai\{\}\s+(\d+\.\d+\.\d+)", intro
         )
         if stale:
             failures.append(

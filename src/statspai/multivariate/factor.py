@@ -88,6 +88,7 @@ class FactorResult(ResultProtocolMixin):
         self._correlation = fields.pop("correlation")
         self._means = fields.pop("means")
         self._scales = fields.pop("scales")
+        self._frame: Optional[pd.DataFrame] = fields.pop("frame", None)
         self.loadings: pd.DataFrame = fields.pop("loadings")
         self.uniqueness: pd.Series = fields.pop("uniqueness")
         self.eigenvalues: pd.DataFrame = fields.pop("eigenvalues")
@@ -226,12 +227,20 @@ class FactorResult(ResultProtocolMixin):
         )
         return out
 
-    def scores(self, data: pd.DataFrame) -> pd.DataFrame:
+    def scores(self, data: Optional[pd.DataFrame] = None) -> pd.DataFrame:
         """Regression-method factor scores, ``z R^{-1} S``, with ``z`` the
         variables standardised by the estimation sample's mean and standard
         deviation and ``S`` the correlations of the variables with the
         factors (the loadings, times the factor correlation after an
-        oblique rotation)."""
+        oblique rotation). Without ``data``: the estimation sample."""
+        if data is None:
+            if self._frame is None:
+                raise MethodIncompatibility(
+                    "FactorResult.scores: this result does not hold its "
+                    "estimation sample.",
+                    recovery_hint="Pass the data: scores(df).",
+                )
+            data = self._frame
         names = list(self.loadings.index)
         z = (data[names].astype(float) - self._means) / self._scales
         structure = self.loadings.to_numpy()
@@ -280,7 +289,7 @@ class FactorResult(ResultProtocolMixin):
 
 
 def _ml_loadings(
-    R: np.ndarray, k: int
+    R: np.ndarray, k: int, n_starts: int = 1, seed: Optional[int] = 0
 ) -> Tuple[np.ndarray, np.ndarray, float, Tuple[bool, int]]:
     """Loadings, uniquenesses and the minimised discrepancy
     ``log|S| - log|R| + tr(R S^{-1}) - p`` of the ``k``-factor model.
@@ -288,6 +297,10 @@ def _ml_loadings(
     For given uniquenesses ``psi`` the best loadings are known in closed
     form from the eigen-decomposition of ``Psi^{-1/2} R Psi^{-1/2}``, so the
     search is over ``psi`` only (Joreskog's concentrated likelihood).
+
+    The first start is R ``factanal``'s; ``n_starts - 1`` more are drawn
+    uniformly on (0, 1), as ``factanal(control = list(nstart = ))`` does,
+    and the fit with the smallest discrepancy is kept.
     """
     p = R.shape[0]
 
@@ -309,15 +322,24 @@ def _ml_loadings(
         out: np.ndarray = np.diag(inv @ (fitted - R) @ inv)
         return out
 
-    start = np.clip((1.0 - 0.5 * k / p) / np.diag(np.linalg.inv(R)), 0.005, 1.0)
-    fit = optimize.minimize(
-        objective,
-        start,
-        jac=gradient,
-        method="L-BFGS-B",
-        bounds=[(0.005, 1.0)] * p,
-        options={"maxiter": 2000, "ftol": 1e-15, "gtol": 1e-10},
-    )
+    first = np.clip((1.0 - 0.5 * k / p) / np.diag(np.linalg.inv(R)), 0.005, 1.0)
+    starts = [first]
+    if n_starts > 1:
+        draws = np.random.default_rng(seed).uniform(size=(n_starts - 1, p))
+        starts += [np.clip(row, 0.005, 1.0) for row in draws]
+    fit = None
+    for start in starts:
+        trial = optimize.minimize(
+            objective,
+            start,
+            jac=gradient,
+            method="L-BFGS-B",
+            bounds=[(0.005, 1.0)] * p,
+            options={"maxiter": 2000, "ftol": 1e-15, "gtol": 1e-10},
+        )
+        if fit is None or trial.fun < fit.fun:
+            fit = trial
+    assert fit is not None
     psi = np.asarray(fit.x, dtype=float)
     values, vectors = parts(psi)
     lead = vectors[:, :k] * np.sqrt(np.clip(values[:k] - 1.0, 0.0, None))
@@ -334,6 +356,9 @@ def factor(
     min_eigenvalue: Optional[float] = None,
     tol: float = 1e-8,
     maxiter: int = 1000,
+    n_starts: int = 1,
+    seed: Optional[int] = 0,
+    order: str = "r",
 ) -> FactorResult:
     """Exploratory factor analysis of the correlation matrix.
 
@@ -365,6 +390,25 @@ def factor(
         Iteration limit for ``'ipf'``. Reaching it raises a
         ``ConvergenceWarning``; ``converged`` and ``n_iter`` on the result
         say how the iterations ended.
+    n_starts : int, default 1
+        For ``'ml'``: the number of starting points for the search over the
+        uniquenesses. The first is R ``factanal``'s; the others are drawn
+        uniformly on (0, 1) (R's ``control = list(nstart = )``) and the fit
+        with the smallest discrepancy is kept. The likelihood can have
+        several local maxima, typically when a uniqueness reaches its
+        lower bound of 0.005 (a Heywood case); a single start then warns.
+    seed : int, optional, default 0
+        Seed of the random starting points (``n_starts > 1``).
+    order : {'r', 'stata'}, default 'r'
+        Order of the ``'ml'`` factors. ``'r'`` sorts them by the variance
+        they account for (the column sums of squared loadings), as R
+        ``factanal`` does. ``'stata'`` sorts them by the diagonal of
+        ``L' Psi^{-1} L`` (the eigenvalues of ``Psi^{-1/2} R Psi^{-1/2}``
+        minus one), as Stata's ``factor, ml`` does; the ``eigenvalue``
+        column then holds the sums of squared loadings in that order, which
+        need not decrease (Stata prints the same). The loadings are the
+        same columns either way. Other methods order by eigenvalue, where
+        the two rules agree.
 
     Returns
     -------
@@ -375,9 +419,10 @@ def factor(
     Notes
     -----
     Loadings are identified only up to an orthogonal rotation. What is
-    returned is the unrotated solution in which the factors are ordered by
-    the variance they account for and each column is signed to have a
-    positive sum; it reproduces Stata's ``factor``. No rotation is applied.
+    returned is the unrotated solution in which each column is signed to
+    have a positive sum. For ``'pf'``, ``'ipf'`` and ``'pcf'`` it reproduces
+    Stata's ``factor``. For ``'ml'`` the default order is R's; pass
+    ``order='stata'`` for Stata's column order. No rotation is applied.
 
     The likelihood-ratio statistics carry Bartlett's correction in the
     form Stata uses: the multiplier is ``n - (2p + 5) / 6`` for independence
@@ -401,6 +446,13 @@ def factor(
     True
     """
     method = str(method).lower()
+    order = str(order).strip().lower()
+    if order not in ("r", "stata"):
+        raise MethodIncompatibility(
+            f"sp.factor: order={order!r} is not 'r' or 'stata'.",
+            recovery_hint="order='r' sorts ML factors by explained variance "
+            "(factanal); order='stata' by diag(L' Psi^-1 L) (Stata).",
+        )
     if method not in _METHODS:
         raise MethodIncompatibility(
             f"sp.factor: method={method!r} is not one of {', '.join(_METHODS)}.",
@@ -445,10 +497,31 @@ def factor(
                 f"sp.factor: {k} factors are not identified from {p} variables.",
                 recovery_hint="Ask for fewer factors.",
             )
-        load, psi, discrepancy, (ml_ok, ml_iter) = _ml_loadings(R, k)
+        if isinstance(n_starts, bool) or int(n_starts) != n_starts or n_starts < 1:
+            raise MethodIncompatibility(
+                f"sp.factor: n_starts must be a whole number >= 1; got "
+                f"{n_starts!r}.",
+                recovery_hint="Use n_starts=20 to search from several starts.",
+            )
+        load, psi, discrepancy, (ml_ok, ml_iter) = _ml_loadings(
+            R, k, int(n_starts), seed
+        )
+        if int(n_starts) == 1 and np.any(psi <= 0.005 + 1e-9):
+            warnings.warn(
+                "sp.factor: a uniqueness is at its lower bound of 0.005 "
+                "(Heywood case). The likelihood often has several local "
+                "maxima here and one start may stop at an inferior one; "
+                "compare the fit with n_starts=20.",
+                ConvergenceWarning,
+                stacklevel=2,
+            )
         values = (load**2).sum(axis=0)
-        order = np.argsort(values)[::-1]
-        load, values = load[:, order], values[order]
+        if order == "stata":
+            weight = (load**2 / psi[:, None]).sum(axis=0)
+            perm = np.argsort(-weight, kind="stable")
+        else:
+            perm = np.argsort(values)[::-1]
+        load, values = load[:, perm], values[perm]
         load = load * np.where(load.sum(axis=0) < 0, -1.0, 1.0)
         shown = values
         loglik = -n / 2.0 * discrepancy
@@ -549,6 +622,7 @@ def factor(
         correlation=R,
         means=frame.mean(),
         scales=frame.std(ddof=1),
+        frame=frame,
         loadings=pd.DataFrame(load, index=names, columns=labels[: load.shape[1]]),
         uniqueness=pd.Series(uniqueness, index=names),
         eigenvalues=table,

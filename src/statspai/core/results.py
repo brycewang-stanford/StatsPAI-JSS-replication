@@ -2,6 +2,7 @@
 Unified results class for all econometric models
 """
 
+import re
 import warnings
 from html import escape as _html_escape
 from typing import (
@@ -21,7 +22,10 @@ import pandas as pd
 
 from .._export_path import checks_export_path
 from .._frame_input import accepts_frames
+from .._frame_output import BoundaryFrame, boundary_method, wrap_table_methods
 from ..exceptions import MethodIncompatibility
+from ._diag_keys import with_key_synonyms
+from ._method_access import array_method
 from ._result_access import DiDAccessorsMixin
 
 if TYPE_CHECKING:
@@ -390,7 +394,17 @@ def _params_vcov(result: Any) -> pd.DataFrame:
                 diagnostics={"n_params": int(len(se))},
             )
         V = np.array([[float(se[0]) ** 2]])
-    return pd.DataFrame(V, index=names, columns=names)
+    # a retired label (``vcov().loc["_cons", "_cons"]``) keeps answering
+    # for as long as ``params["_cons"]`` does
+    from ._term_names import aliased_frame
+
+    return aliased_frame(
+        pd.DataFrame(V, index=names, columns=names),
+        getattr(params, "_term_aliases", None)
+        or getattr(result, "_term_aliases", None),
+        getattr(result, "_term_owner", None),
+        getattr(result, "_term_renamed_in", None),
+    )
 
 
 def _event_study_with_ci(es: pd.DataFrame, alpha: float) -> pd.DataFrame:
@@ -424,6 +438,16 @@ def _event_study_with_ci(es: pd.DataFrame, alpha: float) -> pd.DataFrame:
     return out
 
 
+#: Estimand labels that are the overall ATT, so ``CausalResult.att`` may
+#: answer with ``.estimate``: ``ATT`` / ``ATET``, ``ATT (avg post)``,
+#: ``Overall ATT (...)``. ``ATT(g) per cohort`` and ``ATT(d) ...`` are not.
+_ATT_LABEL = re.compile(r"^(?:overall )?(?:att|atet)(?: \(.*\))?$", re.IGNORECASE)
+
+
+def _is_att_label(label: str) -> bool:
+    return bool(_ATT_LABEL.match(label))
+
+
 #: Names a statsmodels / linearmodels result uses, and where the same thing
 #: is on :class:`EconometricResults`. Read by ``__getattr__`` to say so.
 _FOREIGN_RESULT_NAMES: Dict[str, str] = {
@@ -440,14 +464,13 @@ _FOREIGN_RESULT_NAMES: Dict[str, str] = {
     "resids": "residuals are `.residuals()`",
     "fittedvalues": "fitted values are `.fitted_values()`",
     "fitted": "fitted values are `.fitted_values()`",
-    "llf": "it is `.diagnostics['Log-Likelihood']`; see `.glance()`",
-    "loglik": "it is `.diagnostics['Log-Likelihood']`; see `.glance()`",
+    "llf": "it is `.log_likelihood`",
+    "loglik": "it is `.log_likelihood`",
     "aic": "it is `.diagnostics['AIC']`; see `.glance()`",
     "bic": "it is `.diagnostics['BIC']`; see `.glance()`",
     "fvalue": "it is `.diagnostics['F-statistic']`",
     "f_pvalue": "it is `.diagnostics['Prob (F-statistic)']`",
     "f_statistic": "it is `.diagnostics['F-statistic']`",
-    "df_resid": "it is `.data_info['df_resid']`",
     "mse_resid": "it is `.data_info['rss'] / .data_info['df_resid']`",
     "scale": "it is `.data_info['rss'] / .data_info['df_resid']`",
     "ssr": "it is `.data_info['rss']`",
@@ -463,12 +486,56 @@ _FOREIGN_RESULT_NAMES: Dict[str, str] = {
 }
 
 
+#: Where likelihood estimators record the maximised log-likelihood, in
+#: the order :func:`lookup_log_likelihood` reads them.
+_LOG_LIKELIHOOD_KEYS = (
+    ("diagnostics", "Log-Likelihood"),
+    ("diagnostics", "log_likelihood"),
+    ("model_info", "ll"),
+    ("model_info", "log_likelihood"),
+)
+
+
+def lookup_log_likelihood(result: Any) -> float:
+    """The maximised log-likelihood a fit recorded (Stata ``e(ll)``).
+
+    Likelihood estimators store it under ``diagnostics['Log-Likelihood']``
+    (most), ``diagnostics['log_likelihood']`` (``truncreg``, ``tobit``) or
+    ``model_info['ll']``; this reads whichever the fit has. A fit that is
+    not estimated by likelihood raises ``AttributeError``, so
+    ``hasattr(result, "log_likelihood")`` reads as "it is known".
+    """
+    for store, key in _LOG_LIKELIHOOD_KEYS:
+        value = (getattr(result, store, None) or {}).get(key)
+        if isinstance(value, (int, float, np.integer, np.floating)):
+            return float(value)
+    raise AttributeError(
+        "log_likelihood: this fit recorded no log-likelihood (it is not "
+        "estimated by maximum likelihood)"
+    )
+
+
 class EconometricResults:
     """
     Unified results class for econometric models
 
     This class provides a consistent interface for accessing results
     from different econometric estimators, similar to R's broom package.
+
+    Notes
+    -----
+    Estimates and their summaries are attributes: ``params``,
+    ``std_errors``, ``tvalues``, ``pvalues``, ``nobs``, ``r2``,
+    ``diagnostics``. Quantities that take options are methods and must be
+    called: ``residuals()``, ``fitted_values()`` (both with
+    ``as_series=True`` for a Series on the rows the fit used), ``vcov()``,
+    ``conf_int()``, ``predict()``. statsmodels' ``resid``,
+    ``fittedvalues`` and ``cov_params`` are not attributes here; reading
+    one says where the value lives. Using an uncalled method as data
+    (``np.asarray(fit.vcov)``, ``df["e"] = fit.residuals``,
+    ``fit.residuals ** 2``) raises ``TypeError`` naming the call.
+    Time-series results such as ARIMA, GARCH and VAR keep ``residuals`` as
+    an array attribute.
 
     Examples
     --------
@@ -489,6 +556,12 @@ class EconometricResults:
     #: pickled before the attribute existed (or built via ``__new__``) valid.
     alpha: float = 0.05
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        # A subclass's own tidy() / glance() also hand polars to user code
+        # after sp.set_frame_output("polars").
+        wrap_table_methods(cls)
+
     def __getattr__(self, name: str) -> Any:
         # Reached only when normal lookup fails. A name statsmodels or
         # linearmodels uses for something this result does hold is answered
@@ -507,6 +580,32 @@ class EconometricResults:
         return None if n is None else int(n)
 
     @property
+    def log_likelihood(self) -> float:
+        """Maximised log-likelihood (Stata ``e(ll)``), wherever the fit
+        recorded it; ``AttributeError`` for a fit not estimated by
+        likelihood. See :func:`statspai.core.results.lookup_log_likelihood`.
+        """
+        return lookup_log_likelihood(self)
+
+    @log_likelihood.setter
+    def log_likelihood(self, value: float) -> None:
+        self.diagnostics["Log-Likelihood"] = float(value)
+
+    @property
+    def df_resid(self) -> float:
+        """Residual degrees of freedom (``data_info['df_resid']``).
+
+        statsmodels' name. A fit that recorded none has no ``df_resid``
+        (``AttributeError``), so ``hasattr`` reads as "it is known".
+        """
+        df = (getattr(self, "data_info", None) or {}).get("df_resid")
+        if df is None:
+            raise AttributeError(
+                "df_resid: this fit recorded no residual degrees of freedom"
+            )
+        return df
+
+    @property
     def n_obs(self) -> int:
         """Alias of :attr:`nobs`, the name :class:`CausalResult` uses.
 
@@ -523,6 +622,7 @@ class EconometricResults:
     def n_obs(self, value: Any) -> None:
         self.data_info["nobs"] = value
 
+    @array_method
     def vcov(self) -> pd.DataFrame:
         """Covariance matrix of :attr:`params`, labelled by coefficient.
 
@@ -597,7 +697,7 @@ class EconometricResults:
             and self.data_info.get("n_obs") is not None
         ):
             self.data_info["nobs"] = self.data_info["n_obs"]
-        self.diagnostics = diagnostics or {}
+        self.diagnostics = with_key_synonyms(diagnostics)
         # The significance level requested at fit time (``sp.logit(...,
         # alpha=0.1)``) is the default for every interval this object
         # reports. It used to be ignored: the stored bounds were always 95%.
@@ -627,16 +727,36 @@ class EconometricResults:
             return
         if (self.model_info or {}).get("inference") == "unavailable":
             return  # coef_only=True: NaN by request, not a singular variance
-        omitted = set((self.model_info or {}).get("omitted", ()) or ())
+        # entries are ``{'variable', 'reason'}`` records (regress, the
+        # likelihood estimators) or bare names (older result classes)
+        omitted = {
+            str(o.get("variable")) if isinstance(o, dict) else str(o)
+            for o in ((self.model_info or {}).get("omitted", ()) or ())
+        }
+        from ..exceptions import ConvergenceWarning, StatsPAIWarning
+
+        # ``{term: what to do}``: the estimator has no standard error for it
+        unavailable = dict((self.model_info or {}).get("se_unavailable") or {})
+        if unavailable:
+            omitted |= set(unavailable)
+            warnings.warn(
+                StatsPAIWarning(
+                    f"This estimator has no standard error for "
+                    f"{sorted(unavailable)}; it is reported as NaN.",
+                    recovery_hint=" ".join(dict.fromkeys(unavailable.values())),
+                    diagnostics={"terms": sorted(unavailable)},
+                ),
+                stacklevel=3,
+            )
         terms = [
-            str(t) for t, b in zip(self.params.index, bad) if b and t not in omitted
+            str(t)
+            for t, b in zip(self.params.index, bad)
+            if b and str(t) not in omitted
         ]
         if not terms:
             return
         if isinstance(self.model_info, dict):
             self.model_info["nonfinite_se_terms"] = terms
-        from ..exceptions import ConvergenceWarning
-
         warnings.warn(
             ConvergenceWarning(
                 f"Standard errors are not finite for {terms}: the variance "
@@ -883,7 +1003,9 @@ class EconometricResults:
         out._compute_statistics()
         return out
 
-    def conf_int(self, alpha: Optional[float] = None) -> pd.DataFrame:
+    def conf_int(
+        self, alpha: Optional[float] = None, method: str = "wald"
+    ) -> pd.DataFrame:
         """
         Return confidence intervals for parameters
 
@@ -892,12 +1014,25 @@ class EconometricResults:
         alpha : float, optional
             Significance level. Defaults to the fit-time level (0.05 unless
             the estimator was called with ``alpha=``).
+        method : {"wald", "profile"}, default "wald"
+            ``"profile"`` gives the profile-likelihood intervals of
+            ``sp.profile_ci`` (R ``confint(glm(...))``), for logit, probit,
+            cloglog, Poisson, negative binomial and GLM fits.
 
         Returns
         -------
         pd.DataFrame
             Confidence intervals
         """
+        if method == "profile":
+            from ..postestimation.profile_ci import profile_ci
+
+            return profile_ci(self, alpha=alpha)
+        if method != "wald":
+            raise MethodIncompatibility(
+                f"conf_int: method={method!r} is not one of 'wald', 'profile'.",
+                recovery_hint="method='profile' for profile-likelihood intervals.",
+            )
         alpha = self.alpha if alpha is None else alpha
         alpha = _validate_probability(alpha, name="alpha")
         stats = _scipy_stats()
@@ -955,6 +1090,7 @@ class EconometricResults:
     # Broom-style tidy interface (EconometricResults)
     # ------------------------------------------------------------------
 
+    @boundary_method
     def tidy(self, conf_level: Optional[float] = None) -> pd.DataFrame:
         """Return a long-format DataFrame of coefficients, broom-style.
 
@@ -1127,6 +1263,7 @@ class EconometricResults:
 
         return _lincom(self, expression, alpha=alpha)
 
+    @boundary_method
     def glance(self) -> pd.DataFrame:
         """Return a 1-row DataFrame of model-level statistics, broom-style.
 
@@ -1161,6 +1298,7 @@ class EconometricResults:
             "AIC": "aic",
             "BIC": "bic",
             "Log-Likelihood": "log_likelihood",
+            "Root MSE": "rmse",
         }
         for src, dst in key_map.items():
             if src in self.diagnostics and dst not in g:
@@ -1216,7 +1354,8 @@ class EconometricResults:
         alpha: float = 0.05,
         *,
         newdata: Optional[pd.DataFrame] = None,
-    ) -> Union[np.ndarray, pd.DataFrame]:
+        as_series: bool = False,
+    ) -> Union[np.ndarray, pd.Series, pd.DataFrame]:
         """
         Generate predictions from the fitted model.
 
@@ -1249,10 +1388,16 @@ class EconometricResults:
             One minus the coverage of the interval.
         newdata : pd.DataFrame, optional
             Alias of ``data`` (the R spelling).
+        as_series : bool, default False
+            ``True`` returns the point predictions as a ``pd.Series`` on the
+            row labels of ``data``, or of the rows the fit used when
+            ``data`` is None (:attr:`sample_index`), so that
+            ``df["yhat"] = fit.predict(as_series=True)`` also works when
+            rows were dropped for missing values.
 
         Returns
         -------
-        np.ndarray or pd.DataFrame
+        np.ndarray, pd.Series or pd.DataFrame
             The predictions (``"mean"``, ``"link"``), or a DataFrame with
             columns ``yhat``, ``se``, ``lower``, ``upper``.
 
@@ -1287,6 +1432,16 @@ class EconometricResults:
                     recovery_hint="Drop one of data= / newdata=.",
                 )
             data = newdata
+        if as_series and what in ("mean", "link"):
+            from ._fitted_series import sample_series
+
+            values = self.predict(data, what=what, alpha=alpha)
+            return sample_series(
+                values,
+                self.sample_index if data is None else data.index,
+                "predictions",
+                "predict()",
+            )
         inverse = self._inverse_link()
         from ..fixest._fixef import has_fixed_effects
 
@@ -1608,6 +1763,7 @@ class EconometricResults:
         idx = (getattr(self, "data_info", None) or {}).get("sample_index")
         return None if idx is None else pd.Index(idx)
 
+    @array_method(hint=", or result.residuals(as_series=True) for a Series")
     def residuals(self, as_series: bool = False) -> Any:
         """
         Residuals on the estimation sample.
@@ -1620,6 +1776,12 @@ class EconometricResults:
         'fd')`` they are the residuals of the transformed (within or
         first-differenced) model, so ``y`` is not ``fitted + residual``
         there; a first difference sits on the row of the later period.
+
+        The array has one value per row the fit used. After rows with
+        missing values were dropped it is shorter than the data, and
+        ``df["u"] = fit.residuals()`` stops in pandas ("Length of values
+        ... does not match length of index"). Write ``df["u"] =
+        fit.residuals(as_series=True)``: the dropped rows get NaN.
 
         Parameters
         ----------
@@ -1644,6 +1806,15 @@ class EconometricResults:
         >>> list(r.index)
         [0, 1, 3, 4]
         """
+        if isinstance(as_series, str):
+            raise MethodIncompatibility(
+                f"residuals({as_series!r}): this result has response "
+                "residuals only; the argument is as_series (True / False).",
+                recovery_hint=(
+                    "Pearson, deviance, Anscombe and working residuals are "
+                    "sp.glm(...).residuals(type=...)."
+                ),
+            )
         values = self.data_info.get("residuals")
         if not as_series:
             return values
@@ -1651,12 +1822,16 @@ class EconometricResults:
 
         return sample_series(values, self.sample_index, "residuals", "residuals()")
 
+    @array_method(hint=", or result.fitted_values(as_series=True) for a Series")
     def fitted_values(self, as_series: bool = False) -> Any:
         """
         Fitted values on the estimation sample.
 
         The predicted mean of the outcome (for a model with a link, on the
-        scale of the outcome); the same numbers as ``predict()``.
+        scale of the outcome); the same numbers as ``predict()``. To add
+        them to the data use ``df["yhat"] =
+        fit.fitted_values(as_series=True)``, which also works after rows
+        with missing values were dropped.
 
         Parameters
         ----------
@@ -4014,6 +4189,16 @@ class CausalResult(DiDAccessorsMixin):
         ),
     }
 
+    #: The matched sample after sp.match (set on the instance); polars for
+    #: user code after sp.set_frame_output("polars").
+    matched_data = BoundaryFrame()
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        # A subclass's own tidy() / glance() also hand polars to user code
+        # after sp.set_frame_output("polars").
+        wrap_table_methods(cls)
+
     def __init__(
         self,
         method: str,
@@ -4050,8 +4235,11 @@ class CausalResult(DiDAccessorsMixin):
         OOFBundle
             All retained repeats, row identities, predictions and scores.
             Requires an unweighted IRM ATE fit with ``store_oof=True``;
-            otherwise raises ValueError. Ordinary result serialization omits
-            this individual-level snapshot; use its explicit JSON exporter.
+            otherwise raises ValueError. A PLR or PLIV fit with
+            ``store_oof=True`` keeps a residual table instead, and this
+            method raises and points to :meth:`get_residuals`. Ordinary
+            result serialization omits this individual-level snapshot; use
+            its explicit JSON exporter.
 
         Examples
         --------
@@ -4068,7 +4256,7 @@ class CausalResult(DiDAccessorsMixin):
         return _get_result_oof(self)
 
     def get_residuals(self, rep: Optional[int] = None) -> pd.DataFrame:
-        """Return retained IRM residual/score rows, optionally for one repeat.
+        """Return retained DML residual/score rows, optionally for one repeat.
 
         Parameters
         ----------
@@ -4079,9 +4267,15 @@ class CausalResult(DiDAccessorsMixin):
         Returns
         -------
         pandas.DataFrame
-            Fresh row/fold identities, centered score ``psi``, outcome
-            residual ``y_minus_gd``, and treatment residual
-            ``d_minus_ps_raw``. Requires retained IRM ATE records.
+            For an IRM ATE fit: fresh row/fold identities, centered score
+            ``psi``, outcome residual ``y_minus_gd``, and treatment residual
+            ``d_minus_ps_raw``. For a PLR fit (``sp.dml(model='plr',
+            store_oof=True)``): ``rep``, ``row_id``, ``input_position``,
+            ``fold_id``, ``y``, ``d``, the out-of-fold predictions ``l_hat``
+            and ``m_hat``, the residuals ``y_resid`` and ``d_resid``, and
+            the score ``psi``. A PLIV fit adds ``z``, ``r_hat`` and
+            ``z_resid``; the IV-type score adds ``g_hat``. Requires a fit
+            with ``store_oof=True``.
 
         Examples
         --------
@@ -4100,6 +4294,27 @@ class CausalResult(DiDAccessorsMixin):
     # ------------------------------------------------------------------
     # Backward compatibility with EconometricResults
     # ------------------------------------------------------------------
+
+    @property
+    def att(self) -> float:
+        """The headline estimate, when the estimand is the ATT.
+
+        R ``did`` and Stata ``csdid`` users (and code written from their
+        habits) read the overall effect as ``.att``. The name is answered
+        only when it is true: for an ATT (``'ATT'``, ``'ATET'``,
+        ``'Overall ATT ...'``, ``'ATT (avg post)'``) it is
+        :attr:`estimate`. Any other estimand (ATE, LATE, a per-cohort or
+        dose-response label) raises ``AttributeError`` naming the estimand
+        and pointing to ``.estimate``, so ``hasattr(result, 'att')`` reads
+        as "this number is an ATT".
+        """
+        label = str(getattr(self, "estimand", "") or "").strip()
+        if _is_att_label(label):
+            return self.estimate
+        raise AttributeError(
+            f"'att': this result's estimand is {label!r}, not the ATT; "
+            "the headline number is `.estimate`"
+        )
 
     @property
     def params(self) -> pd.Series:
@@ -4140,6 +4355,7 @@ class CausalResult(DiDAccessorsMixin):
     def nobs(self, value: Any) -> None:
         self.n_obs = value
 
+    @array_method
     def vcov(self) -> pd.DataFrame:
         """Covariance matrix of :attr:`params`, labelled like ``params``.
 
@@ -4315,17 +4531,27 @@ class CausalResult(DiDAccessorsMixin):
         Estimator subclasses that assign ``self.weights`` directly
         (e.g. ``sp.sbw``) get their stored value back verbatim.
         Otherwise, synthetic-control-family results return their donor
-        weights from ``model_info`` coerced to a tidy DataFrame.
+        weights from ``model_info`` coerced to a tidy DataFrame, and a
+        ``sp.match`` result returns the matched-sample weight of each row
+        of the data (``model_info['matched_data']['_weight']``, 0 when
+        unmatched).
         """
         if "_weights_attr" in self.__dict__:
             return self.__dict__["_weights_attr"]
         w = self.model_info.get("weights")
         if w is None:
+            matched = self.model_info.get("matched_data")
+            if isinstance(matched, pd.DataFrame) and "_weight" in matched.columns:
+                # a matching result: the weight of each row of the data in
+                # the matched sample (0 for an unmatched row)
+                return matched["_weight"].fillna(0.0).rename("weight")
             raise MethodIncompatibility(
-                f"{self.method!r} result has no donor weights.",
+                f"{self.method!r} result has no unit weights.",
                 recovery_hint=(
-                    "Weights are produced by the synthetic-control "
-                    "family (sp.synth and friends)."
+                    "Weights are produced by the synthetic-control family "
+                    "(sp.synth and friends: donor weights), by the "
+                    "balancing estimators (sp.ebalance, sp.sbw) and by "
+                    "sp.match (model_info['matched_data']['_weight'])."
                 ),
             )
         if isinstance(w, pd.DataFrame):
@@ -4806,6 +5032,7 @@ class CausalResult(DiDAccessorsMixin):
             return float(stats.t.ppf(1 - alpha / 2, df_resid))
         return float(stats.norm.ppf(1 - alpha / 2))
 
+    @boundary_method
     def tidy(self, conf_level: Optional[float] = None) -> pd.DataFrame:
         """Long-format coefficient table, broom-compatible.
 
@@ -4972,6 +5199,7 @@ class CausalResult(DiDAccessorsMixin):
 
         return pd.DataFrame(rows)
 
+    @boundary_method
     def glance(self) -> pd.DataFrame:
         """1-row model-level summary, broom-compatible.
 

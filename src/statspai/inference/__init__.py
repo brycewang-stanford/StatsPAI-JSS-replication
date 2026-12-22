@@ -12,14 +12,18 @@ from .bitest import BiTestResult, bitest
 from .bootstrap import BootstrapResult, bootstrap
 from .conley import conley
 from .conley_sensitivity import ConleySensitivityResult, conley_sensitivity
+from .cronbach import CronbachAlphaResult, cronbach_alpha
 from .difference_in_means import difference_in_means
 from .effect_size import cor_test, esize
+from .fisher_test import fisher_test
 from .front_door import front_door
 from .g_computation import g_computation
+from .huber_location import HuberLocationResult, huber_location
 from .ibragimov_mueller import IbragimovMuellerResult, ibragimov_mueller
 from .ipw import ipw
 from .iv_wild import iv_wild_bootstrap
 from .jackknife import cr2_se, jackknife_se, wild_cluster_boot
+from .jarque_bera import JarqueBeraResult, jarque_bera
 from .lm_lin import lm_lin
 from .loneway import loneway
 from .meta_analysis import MetaAnalysisResult, meta_analysis
@@ -29,6 +33,7 @@ from .meta_regression import (
     meta_regression,
     trim_and_fill,
 )
+from .moulton import moulton
 from .multiway_cluster import (
     cluster_robust_se,
     cr3_jackknife_vcov,
@@ -65,6 +70,7 @@ __all__ = [
     "suest",
     "SuestResult",
     "fisher_exact",
+    "fisher_test",
     "FisherResult",
     "RITestResult",
     "ipw",
@@ -105,6 +111,8 @@ __all__ = [
     "ClassicTestResult",
     "ranksum",
     "signrank",
+    "huber_location",
+    "HuberLocationResult",
     "kwallis",
     "spearman",
     "cor_test",
@@ -115,8 +123,13 @@ __all__ = [
     "robvar",
     "oneway",
     "loneway",
+    "cronbach_alpha",
+    "CronbachAlphaResult",
+    "moulton",
     "sktest",
     "swilk",
+    "jarque_bera",
+    "JarqueBeraResult",
     "ci",
     "SDTestResult",
     "TTestResult",

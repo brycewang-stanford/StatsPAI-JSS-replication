@@ -31,7 +31,7 @@ References
 import re
 import warnings
 import zlib
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union, cast
 
 import numpy as np
 import pandas as pd
@@ -40,10 +40,14 @@ from scipy import stats
 from .._frame_input import accepts_frames
 from .._input_validation import MissingPolicy, checks_input
 from ..core._call_record import records_call
+from ..core._projection import _LARGE, TallGram
+from ..core._projection import gram_residualize as _gram_residualize
+from ..core._projection import group_sums as _group_sums
+from ..core._projection import residualize as _residualize
 from ..core._vcov_spec import markout_clusters
 from ..core.base import BaseEstimator, BaseModel
 from ..core.results import EconometricResults
-from ..core.utils import parse_formula
+from ..core.utils import parse_formula, refuse_bar_block
 from ..exceptions import (
     AssumptionWarning,
     ColumnNotFound,
@@ -51,6 +55,7 @@ from ..exceptions import (
     MethodIncompatibility,
     StatsPAIWarning,
 )
+from ._iv_hac import hac_meat, resolve_hac_options
 
 
 def _require_string(value: Any, name: str) -> str:
@@ -96,12 +101,17 @@ def _k_class_fit(
     kappa: float,
     robust: str = "nonrobust",
     cluster: Optional[pd.Series] = None,
+    hac: Optional[Tuple[str, int]] = None,
+    tall: Optional[TallGram] = None,
 ) -> Dict[str, Any]:
     """
     K-class IV estimator.
 
     When kappa = 1 this is 2SLS; when kappa equals the LIML eigenvalue
     this is LIML; when kappa = k_liml - a/(n-K) this is Fuller(a).
+    ``hac = (kernel, lags)`` with ``robust='hac'`` gives the HAC variance
+    (see :func:`_hac_cov`). ``tall`` is the factor of ``[X_exog, Z]`` when
+    the caller has it; on a large design it carries every projection below.
     """
     n = len(y)
     k2 = X_endog.shape[1]
@@ -122,11 +132,11 @@ def _k_class_fit(
         )
 
     # Full instrument matrix: [X_exog, Z]
-    W = np.column_stack([X_exog, Z])
-
-    # --- First stage (for diagnostics & projections) ---
-    WtW_inv = np.linalg.inv(W.T @ W)
-    proj = _projector(W, WtW_inv)
+    if tall is None:
+        W = np.column_stack([X_exog, Z])
+        tall = TallGram.of(W)
+    else:
+        W = tall.W
 
     first_stage_results = _first_stage_diagnostics(
         X_exog,
@@ -136,6 +146,8 @@ def _k_class_fit(
         m,
         robust=robust,
         cluster=cluster,
+        hac=hac,
+        tall=tall,
     )
 
     # --- K-class second stage ---
@@ -145,7 +157,11 @@ def _k_class_fit(
     k = X_actual.shape[1]
 
     # A = I - kappa * M_W = (1 - kappa) I + kappa P_W, applied, not formed.
-    PX = proj(X_actual)
+    if tall is not None:
+        # the exogenous columns are in the column space of W
+        PX = np.column_stack([X_exog, tall.project(X_endog)])
+    else:
+        PX = _projector(W, np.linalg.inv(W.T @ W))(X_actual)
     AX_k = (1.0 - kappa) * X_actual + kappa * PX
     XAX = X_actual.T @ AX_k
     XAy = AX_k.T @ y
@@ -169,9 +185,19 @@ def _k_class_fit(
     if kappa == 1.0:
         # 2SLS is least squares on the projected regressors; solving it by
         # an orthogonal factorisation keeps the digits the inverse loses
-        params = np.linalg.lstsq(PX, y, rcond=None)[0]
+        # (on a large design, by refined normal equations that do the same)
+        second = TallGram.of(PX) if tall is not None else None
+        if second is not None:
+            params = second.fit(y)[0]
+        else:
+            params = np.linalg.lstsq(PX, y, rcond=None)[0]
     else:
         params = np.linalg.solve(XAX, XAy)
+        if tall is not None:
+            # One step of refinement: with weak instruments this matrix is
+            # ill conditioned and the solve alone is good to nine digits.
+            left = AX_k.T @ (y - X_actual @ params)
+            params = params + np.linalg.solve(XAX, left)
 
     # Residuals always use actual endogenous regressors
     fitted_values = X_actual @ params
@@ -190,6 +216,8 @@ def _k_class_fit(
     AX = PX
     if cluster is not None:
         var_cov = _cluster_cov(AX, None, residuals, XAX_inv, cluster)
+    elif robust == "hac":
+        var_cov = _hac_cov(AX, residuals, XAX_inv, hac, n, k)
     elif robust != "nonrobust":
         var_cov = _robust_cov(AX, None, residuals, XAX_inv, robust, n, k)
     else:
@@ -207,10 +235,12 @@ def _k_class_fit(
     # Over-identification test. Sargan under i.i.d. errors; Hansen's J
     # (the ivreg2 convention) once the vcov is robust or clustered, where
     # Sargan is no longer valid.
-    sargan = _sargan_test(residuals, W, m, k2) if m > k2 else None
-    hansen = _hansen_j(y, X_actual, W, residuals, robust, cluster)
+    sargan = _sargan_test(residuals, W, m, k2, tall) if m > k2 else None
+    hansen = _hansen_j(
+        y, X_actual, W, residuals, robust, cluster, hac=hac, k_exog=X_exog.shape[1]
+    )
     # Durbin-Wu-Hausman endogeneity test
-    hausman = _hausman_test(y, X_exog, X_endog, W)
+    hausman = _hausman_test(y, X_exog, X_endog, W, tall)
 
     return {
         "params": params,
@@ -231,6 +261,9 @@ def _k_class_fit(
         "n_instruments": m,
         "n_endogenous": k2,
         "kappa": float(kappa),
+        # the structural and the instrument design, for data_info["iv"]
+        "X": X_actual,
+        "W": W,
     }
 
 
@@ -264,7 +297,9 @@ def _projector(
     return apply
 
 
-def _independent_instruments(X_exog: np.ndarray, Z: np.ndarray) -> List[int]:
+def _independent_instruments(
+    X_exog: np.ndarray, Z: np.ndarray, tall: Optional[TallGram] = None
+) -> List[int]:
     """Columns of ``Z`` that are not linear combinations of ``X_exog`` and
     the columns of ``Z`` before them.
 
@@ -280,12 +315,22 @@ def _independent_instruments(X_exog: np.ndarray, Z: np.ndarray) -> List[int]:
     m = Z.shape[1]
     if m == 0 or X_exog.shape[0] <= X_exog.shape[1] + m:
         return list(range(m))
+    if tall is not None:
+        # every pivot of [X_exog, Z] is certified a million times above the
+        # threshold used here
+        return list(range(m))
     if X_exog.shape[1]:
-        Qx, Rx = np.linalg.qr(X_exog)
-        diag = np.abs(np.diag(Rx))
-        if diag.min() <= 1e-9 * max(diag.max(), 1e-300):
-            return list(range(m))
-        rest = Z - Qx @ (Qx.T @ Z)
+        # certified normal equations first (full rank is part of the
+        # certificate); an orthogonal factorisation when they do not apply
+        fast = _gram_residualize(Z, X_exog)
+        if fast is not None:
+            rest = fast
+        else:
+            Qx, Rx = np.linalg.qr(X_exog)
+            diag = np.abs(np.diag(Rx))
+            if diag.min() <= 1e-9 * max(diag.max(), 1e-300):
+                return list(range(m))
+            rest = Z - Qx @ (Qx.T @ Z)
     else:
         rest = Z
     gram = rest.T @ rest
@@ -301,6 +346,14 @@ def _independent_instruments(X_exog: np.ndarray, Z: np.ndarray) -> List[int]:
             chol[r, r] = np.sqrt(left)
             keep.append(j)
     return keep
+
+
+def _instrument_factor(X_exog: np.ndarray, Z: np.ndarray) -> Optional[TallGram]:
+    """The :class:`TallGram` of ``[X_exog, Z]``, or ``None``."""
+    k = X_exog.shape[1] + Z.shape[1]
+    if X_exog.shape[0] * k * k < _LARGE:
+        return None  # before the columns are copied into one array
+    return TallGram.of(np.column_stack([X_exog, Z]))
 
 
 def _row_leverage(W: np.ndarray, WtW_inv: np.ndarray) -> np.ndarray:
@@ -327,21 +380,24 @@ def _liml_kappa(
     X_exog: np.ndarray,
     X_endog: np.ndarray,
     Z: np.ndarray,
+    tall: Optional[TallGram] = None,
 ) -> float:
     """
     Compute the LIML kappa — the smallest eigenvalue of (W0'M_exog W0)^{-1}(W0'M_Z W0),
     where W0 = [y, X_endog] and the projections are off exogenous variables.
 
-    This is the Anderson (1951) / Anderson-Rubin LIML formulation.
+    This is the Anderson (1951) / Anderson-Rubin LIML formulation. ``tall``
+    is the factor of ``[X_exog, Z]`` on a large design.
     """
     # W0 = [y, X_endog], and the excluded instruments, both with the
     # exogenous regressors partialled out.
+    if tall is None:
+        tall = _instrument_factor(X_exog, Z)
     W0 = np.column_stack([y, X_endog])
-    if X_exog.size:
-        W0 = W0 - X_exog @ np.linalg.lstsq(X_exog, W0, rcond=None)[0]
-        Zt = Z - X_exog @ np.linalg.lstsq(X_exog, Z, rcond=None)[0]
-    else:
-        Zt = Z
+    k1 = X_exog.shape[1] if X_exog.size else 0
+    if k1:
+        exog = None if tall is None else tall.leading(k1)
+        W0 = exog.residualize(W0) if exog is not None else _residualize(W0, X_exog)
 
     # B = W0' M_exog W0 and A = W0' M_full W0 = B - D, where
     # D = W0' P_Zt W0 is the part of W0 the excluded instruments explain.
@@ -354,13 +410,27 @@ def _liml_kappa(
     # 1.00000662005 where ivregress and ivreg2 both give 1.00000661921 on
     # the Angrist-Krueger sample, moving the coefficient by 1e-6).
     B = W0.T @ W0
-    # An orthonormal basis of the instruments' column space; singular
-    # directions (collinear instruments) are left out rather than given an
-    # arbitrary direction.
-    Q, sv, _ = np.linalg.svd(Zt, full_matrices=False)
-    if sv.size:
-        Q = Q[:, sv > sv.max() * max(Zt.shape) * np.finfo(float).eps]
-    QW = Q.T @ W0
+    if tall is not None:
+        # With W = [X_exog, Z] = Q L' and W0 orthogonal to X_exog, the last
+        # rows of L^{-1} W'W0 are Q_2'W0, Q_2 an orthonormal basis of the
+        # residualised instruments: nothing is differenced here either.
+        from scipy.linalg import solve_triangular
+
+        QW = solve_triangular(
+            tall.chol,
+            (tall.W.T @ W0) / tall.length[:, None],
+            lower=True,
+            check_finite=False,
+        )[k1:]
+    else:
+        Zt = _residualize(Z, X_exog) if k1 else Z
+        # An orthonormal basis of the instruments' column space; singular
+        # directions (collinear instruments) are left out rather than given
+        # an arbitrary direction.
+        Q, sv, _ = np.linalg.svd(Zt, full_matrices=False)
+        if sv.size:
+            Q = Q[:, sv > sv.max() * max(Zt.shape) * np.finfo(float).eps]
+        QW = Q.T @ W0
     D = QW.T @ QW
     A = B - D
 
@@ -394,8 +464,15 @@ def _liml_kappa(
 # ====================================================================== #
 
 
-#: Stata ``ivregress gmm``'s weight matrices (``hac`` has no counterpart).
-_GMM_WMATRIX = ("robust", "unadjusted", "cluster")
+#: Stata ``ivregress gmm``'s weight matrices (``hac`` with ``hac_lags=``).
+_GMM_WMATRIX = ("robust", "unadjusted", "cluster", "hac")
+
+#: display names of the ``sp.lrvar`` kernel keys, as Stata prints them
+_HAC_KERNEL_LABELS = {
+    "bartlett": "Bartlett",
+    "parzen": "Parzen",
+    "qs": "quadratic spectral",
+}
 
 
 def _resolve_gmm_wmatrix(
@@ -439,18 +516,32 @@ def _gmm_fit(
     cluster: Optional[pd.Series] = None,
     gmm_vcov: str = "sandwich",
     wmatrix: Optional[str] = None,
+    hac_kernel: Optional[str] = None,
+    hac_lags: Optional[int] = None,
+    iterate: bool = False,
+    tol: float = 1e-10,
+    max_iter: int = 300,
 ) -> Dict[str, Any]:
     """
     Efficient two-step GMM estimator for IV.
 
-    ``wmatrix`` is the weight matrix (``'unadjusted'``, ``'robust'`` or
-    ``'cluster'``); ``None`` derives it from ``cluster`` / ``robust`` as
-    :func:`_resolve_gmm_wmatrix` does. The variance is clustered whenever
-    ``cluster`` is given, whatever the weight matrix (Stata
-    ``wmatrix(robust) vce(cluster c)``).
+    ``wmatrix`` is the weight matrix (``'unadjusted'``, ``'robust'``,
+    ``'cluster'`` or ``'hac'``); ``None`` derives it from ``cluster`` /
+    ``robust`` as :func:`_resolve_gmm_wmatrix` does. The variance is
+    clustered whenever ``cluster`` is given, whatever the weight matrix
+    (Stata ``wmatrix(robust) vce(cluster c)``). With ``wmatrix='hac'``
+    (``hac_kernel`` / ``hac_lags`` as resolved by
+    ``_iv_hac.resolve_hac_options``) the sandwich variance uses the same
+    HAC estimator at the final residuals, as Stata's default
+    ``vce()`` after ``wmatrix(hac kernel #)``.
 
     Step 1: 2SLS to get initial residuals.
     Step 2: Re-estimate with optimal weighting matrix S^{-1}.
+
+    With ``iterate=True`` step 2 is repeated, each weight matrix built from
+    the residuals of the step before, until the coefficients stop moving
+    (``ivregress gmm, igmm``). The change is measured in standard errors of
+    the estimates, so the rule does not depend on units.
 
     Under homoskedasticity this equals 2SLS. Under heteroskedasticity
     and over-identification, this is more efficient.
@@ -478,43 +569,107 @@ def _gmm_fit(
     k = X_actual.shape[1]
 
     # Step 1: 2SLS for initial residuals
-    WtW_inv = np.linalg.inv(W.T @ W)
-    X_hat = np.column_stack([X_exog, _projector(W, WtW_inv)(X_endog)])
-    XhXh_inv = np.linalg.inv(X_hat.T @ X_hat)
-    beta_init = XhXh_inv @ X_hat.T @ y
+    tall = TallGram.of(W)
+    if tall is not None:
+        WtW_inv = tall.inverse()
+        X_hat = np.column_stack([X_exog, tall.project(X_endog)])
+        beta_init = np.linalg.solve(X_hat.T @ X_hat, X_hat.T @ y)
+    else:
+        WtW_inv = np.linalg.inv(W.T @ W)
+        X_hat = np.column_stack([X_exog, _projector(W, WtW_inv)(X_endog)])
+        XhXh_inv = np.linalg.inv(X_hat.T @ X_hat)
+        beta_init = XhXh_inv @ X_hat.T @ y
     resid_init = y - X_actual @ beta_init
 
     # Step 2: Optimal weighting matrix
     # S = (1/n) sum_i (Z_i * e_i)(Z_i * e_i)' for heteroskedastic case
     if wmatrix is None:
         wmatrix = _resolve_gmm_wmatrix(None, robust, cluster)
+    w_codes = None
     if wmatrix == "cluster":
         # Cluster-robust weighting matrix. With multiway clustering the
         # inclusion-exclusion matrix is not guaranteed PSD, so it cannot
         # serve as a GMM weight; ``ivreg2`` uses the first clustering
         # dimension for W and the multiway estimator only for the VCE.
         # We follow that convention.
-        _frame = _as_cluster_frame(cluster)
-        S, _ = _cluster_meat(W, resid_init, _cluster_codes(_frame, (0,)))
-        S /= n
-    elif wmatrix == "robust":
-        # Heteroskedasticity-robust weighting matrix
-        S = (W * resid_init[:, np.newaxis]).T @ (W * resid_init[:, np.newaxis]) / n
-    else:
-        # Homoskedastic weighting matrix
-        sigma2 = np.sum(resid_init**2) / n
-        S = sigma2 * (W.T @ W) / n
+        w_codes = _cluster_codes(_as_cluster_frame(cluster), (0,))
+        n_g = int(w_codes.max()) + 1
+        if n_g <= W.shape[1]:
+            # rank(S) <= G: there is no optimal weight matrix, and inverting
+            # S anyway returned an arbitrary estimate.
+            if m > k2:
+                raise DataInsufficient(
+                    f"method='gmm': {n_g} clusters cannot weight {W.shape[1]} "
+                    "moments (exogenous regressors plus instruments); the "
+                    "clustered weight matrix is singular.",
+                    recovery_hint=(
+                        "Use method='2sls' with cluster=, pass "
+                        "wmatrix='robust', or move dummies to absorb=, which "
+                        "takes them out of the moments."
+                    ),
+                    diagnostics={"n_clusters": n_g, "n_moments": int(W.shape[1])},
+                )
+            # exactly identified: any weight gives the IV estimate
+            wmatrix = "unadjusted"
+            gmm_vcov = "sandwich"
+    elif wmatrix == "hac" and (hac_kernel is None or hac_lags is None):
+        raise MethodIncompatibility(
+            "wmatrix='hac' needs hac_lags= (and optionally hac_kernel=).",
+            recovery_hint="Pass hac_lags=<int>.",
+        )
 
-    try:
-        S_inv = np.linalg.inv(S)
-    except np.linalg.LinAlgError:
-        warnings.warn("Optimal weighting matrix singular, using 2SLS weighting")
-        S_inv = WtW_inv * n
+    def _moments(resid: np.ndarray) -> np.ndarray:
+        if wmatrix == "cluster":
+            S, _ = _cluster_meat(W, resid, cast(np.ndarray, w_codes))
+            S /= n
+        elif wmatrix == "hac":
+            S = hac_meat(W, resid, str(hac_kernel), int(hac_lags or 0))
+        elif wmatrix == "robust":
+            # Heteroskedasticity-robust weighting matrix
+            S = (W * resid[:, np.newaxis]).T @ (W * resid[:, np.newaxis]) / n
+        else:
+            # Homoskedastic weighting matrix
+            sigma2 = np.sum(resid**2) / n
+            S = sigma2 * (W.T @ W) / n
+        return np.asarray(S)
 
-    # GMM estimator: beta = (X'W S^{-1} W'X)^{-1} X'W S^{-1} W'y
     XW = X_actual.T @ W
-    bread = np.linalg.inv(XW @ S_inv @ XW.T)
-    params = bread @ XW @ S_inv @ W.T @ y
+    Wy = W.T @ y
+
+    def _step(resid: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        try:
+            S_inv = np.linalg.inv(_moments(resid))
+        except np.linalg.LinAlgError:
+            warnings.warn("Optimal weighting matrix singular, using 2SLS weighting")
+            S_inv = WtW_inv * n
+        # GMM estimator: beta = (X'W S^{-1} W'X)^{-1} X'W S^{-1} W'y
+        bread = np.linalg.inv(XW @ S_inv @ XW.T)
+        return S_inv, bread, bread @ XW @ S_inv @ Wy
+
+    S_inv, bread, params = _step(resid_init)
+    n_steps, converged = 1, True
+    if iterate:
+        converged = False
+        for n_steps in range(2, max_iter + 1):
+            S_inv, bread, new = _step(y - X_actual @ params)
+            move = new - params
+            params = new
+            # squared change in units of the (efficient) standard errors
+            change = float(move @ np.linalg.solve(bread, move)) / n
+            if change <= tol**2:
+                converged = True
+                break
+        if not converged:
+            from ..exceptions import ConvergenceWarning
+
+            warnings.warn(
+                f"iv: iterated GMM did not settle in {max_iter} steps (last "
+                f"change {max(change, 0.0) ** 0.5:.2e} standard errors). The "
+                "weight matrix may have more than one fixed point; compare "
+                "with method='gmm' (two-step) or raise gmm_max_iter=.",
+                ConvergenceWarning,
+                stacklevel=4,
+            )
 
     fitted_values = X_actual @ params
     residuals = y - fitted_values
@@ -548,6 +703,8 @@ def _gmm_fit(
         if cluster is not None:
             Omega, _ = _cluster_meat(W, residuals, _codes)
             Omega = Omega / n
+        elif wmatrix == "hac":
+            Omega = hac_meat(W, residuals, str(hac_kernel), int(hac_lags or 0))
         else:
             We = W * residuals[:, np.newaxis]
             Omega = We.T @ We / n
@@ -567,7 +724,19 @@ def _gmm_fit(
     r_squared = 1 - rss / tss
 
     first_stage_results = _first_stage_diagnostics(
-        X_exog, X_endog, W, n, m, robust=robust, cluster=cluster
+        X_exog,
+        X_endog,
+        W,
+        n,
+        m,
+        robust=robust,
+        cluster=cluster,
+        hac=(
+            (str(hac_kernel), int(hac_lags))
+            if robust == "hac" and hac_lags is not None
+            else None
+        ),
+        tall=tall,
     )
 
     # Hansen J test (GMM overidentification)
@@ -580,7 +749,7 @@ def _gmm_fit(
     else:
         hansen_j = None
 
-    hausman = _hausman_test(y, X_exog, X_endog, W)
+    hausman = _hausman_test(y, X_exog, X_endog, W, tall)
 
     return {
         "params": params,
@@ -600,6 +769,10 @@ def _gmm_fit(
         "n_instruments": m,
         "n_endogenous": k2,
         "kappa": None,
+        # the weight matrix of the second step (residual tests read it)
+        "weight_matrix": S_inv,
+        "gmm_steps": n_steps,
+        "gmm_converged": converged,
     }
 
 
@@ -741,6 +914,10 @@ def _jive_fit(
 # ====================================================================== #
 
 
+#: ``rss_full <= rtol * rss_restricted`` marks an exact first stage.
+_EXACT_FIRST_STAGE_RTOL = 1e-20
+
+
 def _first_stage_diagnostics(
     X_exog: np.ndarray,
     X_endog: np.ndarray,
@@ -749,6 +926,8 @@ def _first_stage_diagnostics(
     m: int,
     robust: str = "nonrobust",
     cluster: Any = None,
+    hac: Optional[Tuple[str, int]] = None,
+    tall: Optional[TallGram] = None,
 ) -> List[Dict[str, Any]]:
     """First-stage F-statistic and partial R² for each endogenous variable.
 
@@ -764,24 +943,60 @@ def _first_stage_diagnostics(
     """
     k2 = X_endog.shape[1]
     kW = W.shape[1]
-    WtW_inv = np.linalg.inv(W.T @ W)
-    XeXe_inv = np.linalg.inv(X_exog.T @ X_exog)
+    if tall is not None:
+        # on a large design one factor of W serves both regressions
+        X_endog = np.asarray(X_endog, dtype=float)
+        WtW_inv = tall.inverse()
+        gamma, resid_w = tall.fit(X_endog)
+        exog = tall.leading(X_exog.shape[1])
+        resid_x = X_endog if exog is None else exog.residualize(X_endog)
+    else:
+        WtW_inv = np.linalg.inv(W.T @ W)
+        XeXe_inv = np.linalg.inv(X_exog.T @ X_exog)
     vce = "cluster" if cluster is not None else robust
 
     results = []
     for j in range(k2):
-        gamma_j = WtW_inv @ W.T @ X_endog[:, j]
-        resid_full = X_endog[:, j] - W @ gamma_j
+        if tall is not None:
+            gamma_j, resid_full = gamma[:, j], resid_w[:, j]
+            resid_restricted = resid_x[:, j]
+        else:
+            gamma_j = WtW_inv @ W.T @ X_endog[:, j]
+            resid_full = X_endog[:, j] - W @ gamma_j
 
-        gamma_r = XeXe_inv @ X_exog.T @ X_endog[:, j]
-        resid_restricted = X_endog[:, j] - X_exog @ gamma_r
+            gamma_r = XeXe_inv @ X_exog.T @ X_endog[:, j]
+            resid_restricted = X_endog[:, j] - X_exog @ gamma_r
 
         rss_full = resid_full @ resid_full
         rss_restricted = resid_restricted @ resid_restricted
         df_num = m
         df_denom = n - kW
 
-        if rss_full > 0 and df_denom > 0:
+        # An exact first stage leaves only rounding in rss_full, and the
+        # ratio then prints as F = 1e33. Compare with the restricted RSS
+        # (relative threshold, not == 0, so the cut does not depend on BLAS
+        # rounding): such a regressor is a linear combination of the
+        # instruments and exogenous regressors, F is infinite and 2SLS is
+        # OLS. Stata's ivregress refuses the model; we warn.
+        exact_fit = (
+            rss_restricted > 0
+            and df_denom > 0
+            and rss_full <= _EXACT_FIRST_STAGE_RTOL * rss_restricted
+        )
+        if exact_fit:
+            warnings.warn(
+                f"First stage of endogenous regressor #{j + 1} fits exactly "
+                f"(residual sum of squares {rss_full:.3g} against "
+                f"{rss_restricted:.3g} without the excluded instruments): the "
+                "regressor is a linear combination of the instruments and "
+                "exogenous regressors, so it is not endogenous, the IV "
+                "estimate equals OLS and the first-stage F is reported as "
+                "inf. Stata's ivregress refuses this model.",
+                AssumptionWarning,
+                stacklevel=4,
+            )
+            f_classic, p_classic = np.inf, 0.0
+        elif rss_full > 0 and df_denom > 0:
             f_classic = ((rss_restricted - rss_full) / df_num) / (rss_full / df_denom)
             p_classic = stats.f.sf(f_classic, df_num, df_denom)
         else:
@@ -797,6 +1012,8 @@ def _first_stage_diagnostics(
                     min(int(frame.iloc[:, c].nunique()) for c in range(frame.shape[1]))
                     - 1
                 )
+            elif robust == "hac":
+                V = _hac_cov(W, resid_full, WtW_inv, hac, n, kW)
             else:
                 V = _robust_cov(W, W, resid_full, WtW_inv, robust, n, kW)
             g_z = gamma_j[-m:]
@@ -844,11 +1061,12 @@ def _normalize_robust(robust: Any) -> str:
         key = robust.strip().lower()
         aliases = {"robust": "hc1", "white": "hc0"}
         key = aliases.get(key, key)
-        if key in ("nonrobust", "hc0", "hc1", "hc2", "hc3"):
+        if key in ("nonrobust", "hc0", "hc1", "hc2", "hc3", "hac"):
             return key
     raise MethodIncompatibility(
         f"Unknown robust option: {robust!r}. Use one of 'nonrobust', "
-        f"'hc0', 'hc1', 'hc2', 'hc3' (case-insensitive), True, or 'robust'.",
+        f"'hc0', 'hc1', 'hc2', 'hc3', 'hac' (case-insensitive), True, or "
+        "'robust'.",
         recovery_hint=(
             "Use robust='nonrobust', 'hc0', 'hc1', 'hc2', 'hc3', "
             "True, 'robust', or 'white'."
@@ -883,6 +1101,30 @@ def _robust_cov(
 
     meat = (X_hat * weights[:, None]).T @ X_hat
     return _as_float_array(bread @ meat @ bread)
+
+
+def _hac_cov(
+    X_hat: np.ndarray,
+    residuals: np.ndarray,
+    bread: np.ndarray,
+    hac: Optional[Tuple[str, int]],
+    n: int,
+    k: int,
+) -> np.ndarray:
+    """HAC sandwich ``n/(n-k) * bread (n S) bread`` of the scores ``X_hat u``.
+
+    ``S = hac_meat(X_hat, u, kernel, lags)`` is the kernel-weighted
+    long-run covariance over the rows in their order (Stata ``ivregress
+    ..., vce(hac kernel lags) small``; ``small=False`` removes the
+    ``n/(n-k)`` factor, giving ``ivreg2 ..., robust bw(lags + 1)``).
+    """
+    if hac is None:
+        raise MethodIncompatibility(
+            "robust='hac' needs hac_lags= (and optionally hac_kernel=).",
+            recovery_hint="Pass hac_lags=<int>.",
+        )
+    meat = n * hac_meat(X_hat, residuals, hac[0], int(hac[1]))
+    return _as_float_array((n / max(n - k, 1)) * (bread @ meat @ bread))
 
 
 def _normalise_cluster(cluster: Any) -> Optional[Tuple[str, ...]]:
@@ -949,14 +1191,13 @@ def _cluster_meat(
 ) -> Tuple[np.ndarray, int]:
     """Sum of outer products of within-cluster score sums.
 
-    Vectorised: scores are summed per cluster with ``np.add.at`` rather
+    Vectorised: scores are summed per cluster in one sparse product rather
     than looping over cluster ids, which matters for county-month panels
     with thousands of clusters.
     """
     scores = X_hat * residuals[:, np.newaxis]
     n_clusters = int(codes.max()) + 1 if codes.size else 0
-    sums = np.zeros((n_clusters, X_hat.shape[1]), dtype=float)
-    np.add.at(sums, codes, scores)
+    sums = _group_sums(scores, codes, n_clusters)
     return sums.T @ sums, n_clusters
 
 
@@ -977,6 +1218,15 @@ def _psd_project(V: np.ndarray) -> np.ndarray:
     return evecs @ np.diag(evals) @ evecs.T
 
 
+def _full_rank_moments(S: np.ndarray) -> bool:
+    """Whether a moment covariance can be inverted, whatever its units."""
+    d = np.sqrt(np.maximum(np.diag(S), 0.0))
+    if not np.isfinite(S).all() or not (d > 0).all():
+        return False
+    ev = np.linalg.eigvalsh(S / np.outer(d, d))
+    return bool(ev[0] > 1e-12 * ev[-1])
+
+
 def _hansen_j(
     y: np.ndarray,
     X: np.ndarray,
@@ -984,8 +1234,13 @@ def _hansen_j(
     resid: np.ndarray,
     robust: str,
     cluster: Any,
+    hac: Optional[Tuple[str, int]] = None,
+    k_exog: int = 0,
 ) -> Optional[Dict[str, float]]:
     """Hansen's J for a k-class fit under heteroskedasticity/clustering.
+
+    Under ``robust='hac'`` the moment covariance is the HAC one (``ivreg2
+    ..., robust bw()``'s J).
 
     The Sargan statistic assumes i.i.d. errors and is not valid once the
     vcov is robust or clustered; ``ivreg2`` therefore switches its
@@ -1001,24 +1256,45 @@ def _hansen_j(
     if df <= 0:
         return None
 
-    if cluster is not None:
-        frame = _as_cluster_frame(cluster)
-        from itertools import combinations
+    def _moment_cov(M: np.ndarray) -> Optional[np.ndarray]:
+        if cluster is not None:
+            frame = _as_cluster_frame(cluster)
+            from itertools import combinations
 
-        d = frame.shape[1]
-        S = np.zeros((m, m))
-        for size in range(1, d + 1):
-            sign = 1.0 if size % 2 == 1 else -1.0
-            for cols in combinations(range(d), size):
-                meat, _ = _cluster_meat(W, resid, _cluster_codes(frame, cols))
-                S += sign * meat
-        if d > 1:
-            S = _psd_project(S)
-    elif robust != "nonrobust":
-        Wu = W * resid[:, np.newaxis]
-        S = Wu.T @ Wu
-    else:
+            d = frame.shape[1]
+            S = np.zeros((M.shape[1], M.shape[1]))
+            for size in range(1, d + 1):
+                sign = 1.0 if size % 2 == 1 else -1.0
+                for cols in combinations(range(d), size):
+                    meat, _ = _cluster_meat(M, resid, _cluster_codes(frame, cols))
+                    S += sign * meat
+            return _psd_project(S) if d > 1 else S
+        if robust == "hac" and hac is not None:
+            return np.asarray(n * hac_meat(M, resid, hac[0], int(hac[1])))
+        if robust != "nonrobust":
+            Mu = M * resid[:, np.newaxis]
+            return np.asarray(Mu.T @ Mu)
+        return None
+
+    S = _moment_cov(W)
+    if S is None:
         return None  # caller keeps the Sargan statistic
+
+    if not _full_rank_moments(S):
+        # Fewer clusters than moments (or a dummy with a single one): the
+        # covariance of all the moments has no inverse, and ivreg2 prints
+        # no J. Concentrating the coefficients of the exogenous regressors
+        # out of the GMM criterion leaves the excluded instruments net of
+        # them, and the same J from their covariance alone (what ivreg2
+        # reports with partial()).
+        W = _residualize(W[:, k_exog:], W[:, :k_exog])
+        # same settings as the call above, which returned a matrix
+        S = cast(np.ndarray, _moment_cov(W))
+        if not _full_rank_moments(S):
+            return {"statistic": np.nan, "pvalue": np.nan, "df": int(df)}
+        exog = X[:, :k_exog]
+        X = _residualize(X[:, k_exog:], exog)
+        y = _residualize(y, exog)
 
     try:
         S_inv = np.linalg.inv(S)
@@ -1106,10 +1382,11 @@ def _sargan_test(
     W: np.ndarray,
     n_excluded: int,
     n_endog: int,
+    tall: Optional[TallGram] = None,
 ) -> Dict[str, float]:
     """Sargan test for overidentifying restrictions."""
     n = len(residuals)
-    WtW_inv = np.linalg.inv(W.T @ W)
+    WtW_inv = np.linalg.inv(W.T @ W) if tall is None else tall.inverse()
     Wr = W.T @ residuals
 
     stat = (Wr @ WtW_inv @ Wr) / (residuals @ residuals / n)
@@ -1124,6 +1401,7 @@ def _hausman_test(
     X_exog: np.ndarray,
     X_endog: np.ndarray,
     W: np.ndarray,
+    tall: Optional[TallGram] = None,
 ) -> Dict[str, float]:
     """Durbin-Wu-Hausman endogeneity test (regression-based)."""
     n = len(y)
@@ -1140,13 +1418,30 @@ def _hausman_test(
     X_exog = np.asarray(X_exog, dtype=np.float64)
     W = np.asarray(W, dtype=np.float64)
 
-    WtW_inv = np.linalg.inv(W.T @ W)
-    v_hat = np.empty_like(X_endog, dtype=np.float64)
-    for j in range(k2):
-        gamma_j = WtW_inv @ W.T @ X_endog[:, j]
-        v_hat[:, j] = X_endog[:, j] - W @ gamma_j
+    if tall is not None:
+        v_hat = tall.residualize(X_endog)
+    else:
+        WtW_inv = np.linalg.inv(W.T @ W)
+        v_hat = np.empty_like(X_endog, dtype=np.float64)
+        for j in range(k2):
+            gamma_j = WtW_inv @ W.T @ X_endog[:, j]
+            v_hat[:, j] = X_endog[:, j] - W @ gamma_j
 
     X_aug = np.column_stack([X_exog, X_endog, v_hat])
+    augmented = TallGram.of(X_aug) if tall is not None else None
+    if augmented is not None:
+        resid_aug = augmented.residualize(y)
+        original = augmented.leading(X_aug.shape[1] - k2)
+        assert original is not None  # X_endog has a column
+        resid_orig = original.residualize(y)
+        rss_aug = resid_aug @ resid_aug
+        df_denom = n - X_aug.shape[1]
+        if rss_aug > 0 and df_denom > 0:
+            f_stat = ((resid_orig @ resid_orig - rss_aug) / k2) / (rss_aug / df_denom)
+            f_pvalue = stats.f.sf(f_stat, k2, df_denom)
+        else:
+            f_stat = f_pvalue = np.nan
+        return {"statistic": f_stat, "pvalue": f_pvalue, "df": k2}
     X_orig = np.column_stack([X_exog, X_endog])
 
     try:
@@ -1180,6 +1475,7 @@ def _robust_endogeneity_tests(
     X_endog: np.ndarray,
     Z: np.ndarray,
     cluster: Optional[np.ndarray] = None,
+    tall: Optional[TallGram] = None,
 ) -> Dict[str, float]:
     """Endogeneity tests that stay valid under heteroskedasticity or
     clustering: what Stata ``estat endogenous`` reports after
@@ -1202,17 +1498,25 @@ def _robust_endogeneity_tests(
     y = np.asarray(y, dtype=np.float64)
     X_exog = np.asarray(X_exog, dtype=np.float64)
     X_endog = np.asarray(X_endog, dtype=np.float64)
-    W = np.column_stack([X_exog, np.asarray(Z, dtype=np.float64)])
     n, k2 = len(y), X_endog.shape[1]
     out: Dict[str, float] = {}
     try:
-        v_hat = X_endog - W @ np.linalg.lstsq(W, X_endog, rcond=None)[0]
+        if tall is not None:
+            v_hat = tall.residualize(X_endog)
+        else:
+            W = np.column_stack([X_exog, np.asarray(Z, dtype=np.float64)])
+            v_hat = _residualize(X_endog, W)
         X_orig = np.column_stack([X_exog, X_endog])
         X_aug = np.column_stack([X_orig, v_hat])
         ka = X_aug.shape[1]
-        beta = np.linalg.lstsq(X_aug, y, rcond=None)[0]
-        resid = y - X_aug @ beta
-        bread = np.linalg.inv(X_aug.T @ X_aug)
+        augmented = TallGram.of(X_aug) if tall is not None else None
+        if augmented is not None:
+            beta, resid = augmented.fit(y)
+            bread = augmented.inverse()
+        else:
+            beta = np.linalg.lstsq(X_aug, y, rcond=None)[0]
+            resid = y - X_aug @ beta
+            bread = np.linalg.inv(X_aug.T @ X_aug)
         scores = X_aug * resid[:, None]
         if cluster is None:
             df_denom = n - ka
@@ -1220,8 +1524,7 @@ def _robust_endogeneity_tests(
         else:
             codes, uniques = pd.factorize(np.asarray(cluster), sort=False)
             n_g = len(uniques)
-            sums = np.zeros((n_g, ka))
-            np.add.at(sums, codes, scores)
+            sums = _group_sums(scores, codes, n_g)
             df_denom = n_g - 1
             meat = sums.T @ sums * (n_g / (n_g - 1) * (n - 1) / (n - ka))
         if df_denom <= 0:
@@ -1236,8 +1539,8 @@ def _robust_endogeneity_tests(
             df_denom=float(df_denom),
         )
         if cluster is None:
-            u0 = y - X_orig @ np.linalg.lstsq(X_orig, y, rcond=None)[0]
-            r = v_hat - X_orig @ np.linalg.lstsq(X_orig, v_hat, rcond=None)[0]
+            u0 = _residualize(y, X_orig)
+            r = _residualize(v_hat, X_orig)
             g = r * u0[:, None]
             ones = np.ones(n)
             coef = np.linalg.lstsq(g, ones, rcond=None)[0]
@@ -1302,6 +1605,7 @@ _METHOD_LABELS = {
     "liml": "IV-LIML",
     "fuller": "IV-Fuller",
     "gmm": "IV-GMM (2-step)",
+    "igmm": "IV-GMM (iterated)",
     "jive": "IV-JIVE",
 }
 
@@ -1310,6 +1614,7 @@ _METHOD_DESCRIPTIONS = {
     "liml": "Limited Information Maximum Likelihood",
     "fuller": "Fuller Modified LIML",
     "gmm": "Efficient Two-Step GMM",
+    "igmm": "Iterated Efficient GMM",
     "jive": "Jackknife Instrumental Variables",
 }
 
@@ -1324,7 +1629,7 @@ class IVRegression(BaseModel):
     Instrumental Variables regression model.
 
     Supports multiple estimation methods via ``method`` parameter:
-    '2sls', 'liml', 'fuller', 'gmm', 'jive'.
+    '2sls', 'liml', 'fuller', 'gmm', 'igmm', 'jive'.
 
     Parameters
     ----------
@@ -1397,6 +1702,10 @@ class IVRegression(BaseModel):
         self.formula = _two_part_to_block_formula(formula)
         self.data = data
         self.method = method.lower()
+        # 'igmm' is the GMM path with its last step iterated to a fixed point
+        self._iterate_gmm = self.method == "igmm"
+        if self._iterate_gmm:
+            self.method = "gmm"
         self.fuller_alpha = fuller_alpha
         self.y = y
         self.X_exog = X_exog
@@ -1407,13 +1716,14 @@ class IVRegression(BaseModel):
         if self.method not in ("2sls", "liml", "fuller", "gmm", "jive"):
             raise MethodIncompatibility(
                 f"Unknown IV method '{method}'. "
-                f"Choose from: 2sls, liml, fuller, gmm, jive",
+                f"Choose from: 2sls, liml, fuller, gmm, igmm, jive",
                 recovery_hint=(
-                    "Use method='2sls', 'liml', 'fuller', 'gmm', or 'jive'."
+                    "Use method='2sls', 'liml', 'fuller', 'gmm', 'igmm' "
+                    "(iterated GMM), or 'jive'."
                 ),
                 diagnostics={
                     "method": method,
-                    "valid": ["2sls", "liml", "fuller", "gmm", "jive"],
+                    "valid": ["2sls", "liml", "fuller", "gmm", "igmm", "jive"],
                 },
             )
 
@@ -1429,6 +1739,7 @@ class IVRegression(BaseModel):
             )
         formula, data = _materialise_formula_terms(self.formula, self.data)
         self._term_names_shown = dict(data.attrs.get(_TERM_NAMES_ATTR, {}))
+        refuse_bar_block(formula, "sp.iv / sp.ivreg", IV_BAR_HINT)
         parsed = parse_formula(formula)
 
         if not parsed["endogenous"] or not parsed["instruments"]:
@@ -1573,14 +1884,16 @@ class IVRegression(BaseModel):
         **kwargs
             Three further options:
 
-            - ``weights_as`` ({'analytic', 'sampling'}, optional): what the
-              weights are. ``'analytic'`` (Stata ``[aw=]``) is what
+            - ``weights_as`` ({'analytic', 'frequency', 'sampling'},
+              optional): what the weights are. ``'analytic'`` (Stata ``[aw=]``) is what
               ``weights=`` alone already means. ``'sampling'`` (Stata
               ``[pw=]``) gives the same coefficients with the HC1
               variance, unless ``robust=`` or ``cluster=`` asks for
               another. Saying which also silences the warning about
               dispersed weights under the classical variance.
-              ``'frequency'`` is refused.
+              ``'frequency'`` (Stata ``[fw=]``, whole-number weights)
+              fits the data with each row repeated ``w`` times (formula
+              mode only).
             - ``weights`` (str or array-like, optional): analytic regression
               weights (Stata ``[aw=]``), a column name or one strictly
               positive value per estimation-sample row. Every estimator runs
@@ -1590,11 +1903,17 @@ class IVRegression(BaseModel):
             - ``alpha`` (float, default 0.05): significance level of the
               reported confidence intervals.
             - ``gmm_vcov`` (str, default 'sandwich'): ``method='gmm'`` only.
+            - ``wmatrix`` ({'robust', 'unadjusted', 'cluster', 'hac'}),
+              ``hac_lags`` (int >= 1) and ``hac_kernel`` ({'bartlett',
+              'parzen', 'quadraticspectral'}): ``method='gmm'`` only; the
+              GMM weight matrix, as documented in :func:`statspai.iv`.
 
         Returns
         -------
         EconometricResults
         """
+        if _wants_frequency(kwargs.get("weights"), kwargs.get("weights_as")):
+            return self._fit_frequency(robust, cluster, kwargs)
         # ``weights`` and ``alpha`` used to vanish here: the old signature
         # took **kwargs and read only ``gmm_vcov``, so sp.iv(..., weights=w)
         # returned the unweighted estimate and alpha= left the 95% CI as is.
@@ -1629,14 +1948,34 @@ class IVRegression(BaseModel):
                     "valid": ["sandwich", "efficient"],
                 },
             )
+        gmm_tol = kwargs.pop("gmm_tol", None)
+        gmm_max_iter = kwargs.pop("gmm_max_iter", None)
+        if (gmm_tol, gmm_max_iter) != (None, None) and not self._iterate_gmm:
+            raise MethodIncompatibility(
+                "gmm_tol= and gmm_max_iter= control iterated GMM; "
+                f"method={self.method!r} does not iterate.",
+                recovery_hint="Pass method='igmm', or drop them.",
+                diagnostics={"method": self.method},
+            )
+        gmm_tol = 1e-10 if gmm_tol is None else float(gmm_tol)
+        gmm_max_iter = 300 if gmm_max_iter is None else int(gmm_max_iter)
+        if not gmm_tol > 0 or gmm_max_iter < 2:
+            raise MethodIncompatibility(
+                "iv: gmm_tol must be positive and gmm_max_iter at least 2.",
+                recovery_hint="Leave them out for 1e-10 and 300.",
+                diagnostics={"gmm_tol": gmm_tol, "gmm_max_iter": gmm_max_iter},
+            )
         wmatrix = kwargs.pop("wmatrix", None)
+        hac_lags = kwargs.pop("hac_lags", None)
+        hac_kernel = kwargs.pop("hac_kernel", None)
         if wmatrix is not None:
             wmatrix = str(wmatrix).strip().lower()
             if wmatrix not in _GMM_WMATRIX:
                 raise MethodIncompatibility(
                     f"Unknown wmatrix={wmatrix!r}.",
-                    recovery_hint="Use wmatrix='robust', 'unadjusted' or "
-                    "'cluster' (Stata ivregress gmm's weight matrices).",
+                    recovery_hint="Use wmatrix='robust', 'unadjusted', "
+                    "'cluster' or 'hac' (Stata ivregress gmm's weight "
+                    "matrices).",
                     diagnostics={"wmatrix": wmatrix, "valid": list(_GMM_WMATRIX)},
                 )
             if self.method != "gmm":
@@ -1666,6 +2005,7 @@ class IVRegression(BaseModel):
                     "hc1",
                     "hc2",
                     "hc3",
+                    "hac",
                     "cluster",
                 ),
                 multiway=True,
@@ -1673,6 +2013,36 @@ class IVRegression(BaseModel):
             cluster = _se.cluster
             robust = "nonrobust" if _se.kind == "cluster" else _se.kind
         robust = _normalize_robust(robust)
+        if robust == "hac":
+            # robust='hac' (Stata vce(hac kernel #), ivreg2 robust bw(# + 1)):
+            # the HAC variance of the fit. Under GMM the weight matrix is
+            # the HAC one as well, as ivreg2 gmm2s robust bw() does.
+            if self.method == "jive":
+                raise MethodIncompatibility(
+                    "robust='hac' is implemented for 2SLS, LIML, Fuller and "
+                    "GMM, not JIVE.",
+                    recovery_hint="Use method='2sls' / 'liml' / 'gmm'.",
+                    diagnostics={"method": self.method},
+                )
+            if weights is not None:
+                raise MethodIncompatibility(
+                    "robust='hac' is not implemented with weights=.",
+                    recovery_hint="Drop weights=, or use robust='hc1'.",
+                )
+            if self.method == "gmm":
+                if wmatrix is None:
+                    wmatrix = "hac"
+                elif wmatrix != "hac":
+                    raise MethodIncompatibility(
+                        f"robust='hac' with wmatrix={wmatrix!r} is not "
+                        "implemented; under GMM robust='hac' selects the HAC "
+                        "weight matrix and variance.",
+                        recovery_hint="Drop wmatrix= (or pass wmatrix='hac').",
+                        diagnostics={"wmatrix": wmatrix},
+                    )
+        hac_kernel, hac_lags = resolve_hac_options(
+            wmatrix, hac_kernel, hac_lags, cluster, vce_hac=robust == "hac"
+        )
 
         n_missing_cluster = 0
         if self.formula is not None and self.data is not None:
@@ -1797,9 +2167,12 @@ class IVRegression(BaseModel):
         # drop them and say so, as Stata does, instead of failing on a
         # singular cross-product.
         omitted_instruments: List[str] = []
-        keep_z = _independent_instruments(
-            np.asarray(X_exog_fit, dtype=float), np.asarray(Z_fit, dtype=float)
-        )
+        X_exog_fit = np.asarray(X_exog_fit, dtype=float)
+        Z_fit = np.asarray(Z_fit, dtype=float)
+        # On a large design the factor of [X_exog, Z] answers this question
+        # and then serves every projection of the fit.
+        tall = _instrument_factor(X_exog_fit, Z_fit)
+        keep_z = _independent_instruments(X_exog_fit, Z_fit, tall)
         if len(keep_z) < np.shape(Z_fit)[1]:
             kept = set(keep_z)
             omitted_instruments = [
@@ -1892,10 +2265,16 @@ class IVRegression(BaseModel):
         y_orig = np.asarray(y_fit, dtype=float)
         if weights is not None:
             sw = np.sqrt(self._resolve_iv_weights(weights, len(y_fit)))
+        # read by the rank tests attached afterwards (iv/__init__.py)
+        self._sqrt_weights = sw
+        if sw is not None:
             y_fit = y_orig * sw
             X_exog_fit = X_exog_fit * sw[:, None]
             X_endog_fit = X_endog_fit * sw[:, None]
             Z_fit = Z_fit * sw[:, None]
+            tall = None
+        if tall is None:  # weighted, or an instrument left out above
+            tall = _instrument_factor(X_exog_fit, Z_fit)
 
         # --- Dispatch to estimation method ---
         method = self.method
@@ -1904,13 +2283,14 @@ class IVRegression(BaseModel):
             if method == "2sls":
                 kappa = 1.0
             elif method == "liml":
-                kappa = _liml_kappa(y_fit, X_exog_fit, X_endog_fit, Z_fit)
+                kappa = _liml_kappa(y_fit, X_exog_fit, X_endog_fit, Z_fit, tall)
             else:  # fuller
                 kappa_liml = _liml_kappa(
                     y_fit,
                     X_exog_fit,
                     X_endog_fit,
                     Z_fit,
+                    tall,
                 )
                 n = len(y_fit)
                 K = X_exog_fit.shape[1] + Z_fit.shape[1]
@@ -1924,6 +2304,12 @@ class IVRegression(BaseModel):
                 kappa=kappa,
                 robust=robust,
                 cluster=cluster_var,
+                hac=(
+                    (str(hac_kernel), int(hac_lags))
+                    if robust == "hac" and hac_lags is not None
+                    else None
+                ),
+                tall=tall,
             )
 
         elif method == "gmm":
@@ -1942,6 +2328,11 @@ class IVRegression(BaseModel):
                 cluster=cluster_var,
                 gmm_vcov=gmm_vcov,
                 wmatrix=gmm_weight,
+                hac_kernel=hac_kernel,
+                hac_lags=hac_lags,
+                iterate=self._iterate_gmm,
+                tol=gmm_tol,
+                max_iter=gmm_max_iter,
             )
 
         elif method == "jive":
@@ -1968,13 +2359,21 @@ class IVRegression(BaseModel):
             results["tss"] = float(np.sum(w * (y_orig - y_wbar) ** 2))
             results["r_squared"] = 1.0 - results["rss"] / results["tss"]
 
-        # Build results object
+        # Build results object. Estimated on [exog | endog]; reported as the
+        # intercept, the endogenous regressors, then the exogenous ones (R
+        # fixest's order; Stata's ivregress also lists the endogenous first).
+        # ``data_info['iv']`` keeps the estimation layout and its own names.
         all_names = self._exog_names + self._endog_names
-        params = pd.Series(results["params"], index=all_names)
-        std_errors = pd.Series(results["std_errors"], index=all_names)
+        order = _iv_report_order(self._exog_names, self._endog_names)
+        params = pd.Series(results["params"], index=all_names).iloc[order]
+        std_errors = pd.Series(results["std_errors"], index=all_names).iloc[order]
+        _V = results.get("var_cov")
+        if _V is not None and np.ndim(_V) == 2 and np.shape(_V)[0] == len(order):
+            results["var_cov"] = np.asarray(_V)[np.ix_(order, order)]
 
-        method_label = _METHOD_LABELS.get(method, method.upper())
-        method_desc = _METHOD_DESCRIPTIONS.get(method, method)
+        _shown = "igmm" if self._iterate_gmm else method
+        method_label = _METHOD_LABELS.get(_shown, method.upper())
+        method_desc = _METHOD_DESCRIPTIONS.get(_shown, method)
 
         model_info = {
             "model_type": method_label,
@@ -1988,6 +2387,19 @@ class IVRegression(BaseModel):
             # variance: the default 'nonrobust' still reports a sandwich
             model_info["gmm_vcov"] = gmm_vcov
             model_info["gmm_wmatrix"] = gmm_weight
+            if self._iterate_gmm:
+                model_info["gmm_steps"] = int(results["gmm_steps"])
+                model_info["gmm_converged"] = bool(results["gmm_converged"])
+            if gmm_weight == "hac":
+                model_info["gmm_hac_kernel"] = hac_kernel
+                model_info["gmm_hac_lags"] = hac_lags
+        if robust == "hac":
+            model_info["hac_kernel"] = hac_kernel
+            model_info["hac_lags"] = hac_lags
+            model_info["vcov_type"] = (
+                f"HAC ({_HAC_KERNEL_LABELS.get(str(hac_kernel), hac_kernel)} "
+                f"kernel, {hac_lags} lags; rows taken in time order)"
+            )
         if sw is not None:
             model_info["weights"] = weights if isinstance(weights, str) else "array"
             model_info["weight_type"] = "aweight"
@@ -2083,14 +2495,13 @@ class IVRegression(BaseModel):
         if method in ("2sls", "liml", "fuller"):
             data_info["iv"] = {
                 "y": np.asarray(y_fit, dtype=float),
-                "X": np.column_stack(
-                    [X_exog_fit, X_endog_fit]
-                ),  # structural design [exog | endog]
-                "W": np.column_stack(
-                    [X_exog_fit, Z_fit]
-                ),  # full instruments [exog | excluded]
+                "X": results.pop("X"),  # structural design [exog | endog]
+                "W": results.pop("W"),  # full instruments [exog | excluded]
                 "exog_names": list(self._exog_names),
                 "endog_names": list(self._endog_names),
+                # excluded instruments, in the column order of W[:, n_exog:]
+                # (sp.c_statistic / sp.iv_redundancy select subsets by name)
+                "instrument_names": list(self._instrument_names),
                 "var_names": list(self._exog_names) + list(self._endog_names),
                 "n_exog": X_exog_fit.shape[1],
                 "n_endog": X_endog_fit.shape[1],
@@ -2098,6 +2509,27 @@ class IVRegression(BaseModel):
                 # The arrays above are sqrt(w)-scaled when weighted; the
                 # refit-based SE helpers (CR2/CR3, two-way, Conley, WRE)
                 # have no weighted reference check yet and refuse them.
+                "weighted": sw is not None,
+            }
+        elif method == "gmm":
+            # The two-step GMM design, kept apart from ``data_info['iv']``:
+            # the helpers that read that key (WRE, CR2/CR3, Conley, Moulton,
+            # c_statistic ...) are derived for k-class fits. The residual
+            # tests sp.pagan_hall / sp.cumby_huizinga read this one and use
+            # the GMM residuals, as ivhettest / actest after ivreg2 gmm2s.
+            data_info["iv_gmm"] = {
+                "y": np.asarray(y_fit, dtype=float),
+                "X": np.column_stack([X_exog_fit, X_endog_fit]),
+                "W": np.column_stack([X_exog_fit, Z_fit]),
+                "params": np.asarray(results["params"], dtype=float),
+                "weight_matrix": np.asarray(results["weight_matrix"], dtype=float),
+                "exog_names": list(self._exog_names),
+                "endog_names": list(self._endog_names),
+                "instrument_names": list(self._instrument_names),
+                "var_names": list(self._exog_names) + list(self._endog_names),
+                "n_exog": X_exog_fit.shape[1],
+                "n_endog": X_endog_fit.shape[1],
+                "wmatrix": gmm_weight,
                 "weighted": sw is not None,
             }
 
@@ -2209,7 +2641,9 @@ class IVRegression(BaseModel):
             # The Wu-Hausman F assumes homoskedastic errors. Under a robust
             # or clustered covariance report the tests that do not.
             _cl_vec = None
-            _robust_endog_ok = str(robust).lower() != "nonrobust"
+            # the robust regression / score tests are heteroskedasticity-
+            # robust only; under HAC they would be mislabelled
+            _robust_endog_ok = str(robust).lower() not in ("nonrobust", "hac")
             if cluster_var is not None:
                 try:
                     _cl_frame = _as_cluster_frame(cluster_var)
@@ -2222,7 +2656,7 @@ class IVRegression(BaseModel):
                     _robust_endog_ok = False
             if _robust_endog_ok:
                 _re = _robust_endogeneity_tests(
-                    y_fit, X_exog_fit, X_endog_fit, Z_fit, cluster=_cl_vec
+                    y_fit, X_exog_fit, X_endog_fit, Z_fit, cluster=_cl_vec, tall=tall
                 )
                 if "regression_F" in _re:
                     diagnostics["Robust regression F (endogeneity)"] = _re[
@@ -2256,6 +2690,57 @@ class IVRegression(BaseModel):
         self._results = results_obj
         self.is_fitted = True
         return results_obj
+
+    def _fit_frequency(
+        self, robust: Any, cluster: Any, kwargs: Dict[str, Any]
+    ) -> EconometricResults:
+        """Stata ``[fw=]``: the fit of the data with each row repeated."""
+        options = dict(kwargs)
+        weights = options.pop("weights")
+        options.pop("weights_as")
+        if str(options.get("wmatrix", "")).strip().lower() == "hac" or (
+            isinstance(robust, str) and robust.strip().lower() == "hac"
+        ):
+            raise MethodIncompatibility(
+                "iv: frequency weights cannot be combined with wmatrix='hac' "
+                "or robust='hac'; repeated copies of a row have no time order.",
+                recovery_hint="Use the robust or cluster options.",
+                diagnostics={"weights_as": "frequency", "wmatrix": "hac"},
+            )
+        if self.formula is None:
+            raise MethodIncompatibility(
+                "iv: weights_as='frequency' needs (formula, data); it repeats "
+                "the rows of data.",
+                recovery_hint="Pass formula= and data=, or expand the arrays "
+                "yourself.",
+            )
+        data = self.data
+        expanded, source, cl = _expand_frequency_rows(
+            data, weights, cluster, entry="iv"
+        )
+        sub = IVRegression(
+            formula=self.formula,
+            data=expanded,
+            method="igmm" if self._iterate_gmm else self.method,
+            fuller_alpha=self.fuller_alpha,
+        )
+        result = sub.fit(robust=robust, cluster=cl, **options)
+        # this model now describes the expanded fit (the diagnostics read
+        # its arrays, which must match nobs)
+        self.__dict__.update(sub.__dict__)
+        return _tag_frequency_result(  # type: ignore[no-any-return]
+            result,
+            data,  # type: ignore[arg-type]
+            weights,
+            source,
+            function="sp.iv",
+            params={
+                "formula": self.formula,
+                "method": self.method,
+                "robust": robust,
+                "cluster": cluster if isinstance(cluster, str) else None,
+            },
+        )
 
     def _resolve_iv_weights(self, weights: Any, n: int) -> np.ndarray:
         """Align analytic weights with the estimation sample, normalised to n.
@@ -2485,8 +2970,14 @@ def _iv_absorb_preprocess(
     cluster_names: Optional[List[str]] = None,
     fe_tol: float = 1e-10,
     fe_maxiter: int = 1_000,
+    weights: Any = None,
 ) -> Dict[str, Any]:
     """Demean IV inputs by ``absorb_terms`` via the HDFE Phase 1 kernel.
+
+    With ``weights`` the group means are the weighted ones, so that scaling
+    the demeaned columns by ``sqrt(w)`` afterwards gives the weighted
+    regression on the fixed-effect dummies; ``"weights"`` in the returned
+    dict holds the weights of the rows kept.
 
     Returns a dict with the residualised matrices, var-name dictionary,
     cluster series (post-singleton-mask), and FE diagnostics. The
@@ -2502,6 +2993,11 @@ def _iv_absorb_preprocess(
 
     formula, data = _materialise_formula_terms(formula, data)
     term_names_shown = dict(data.attrs.get(_TERM_NAMES_ATTR, {}))
+    refuse_bar_block(
+        formula,
+        "sp.iv with absorb=",
+        "List every absorbed column in absorb= and leave the bar out.",
+    )
     parsed = parse_formula(formula)
     if not parsed["endogenous"] or not parsed["instruments"]:
         raise MethodIncompatibility(
@@ -2528,6 +3024,29 @@ def _iv_absorb_preprocess(
     # ``cluster="county"``) is the single most common panel spec — and
     # ``data[needed]`` would otherwise return duplicated columns, so that
     # ``clean[cluster_name]`` yields a DataFrame instead of a Series.
+    w_col: Optional[str] = None
+    if weights is not None:
+        if isinstance(weights, str):
+            if weights not in data.columns:
+                raise ColumnNotFound.from_missing(
+                    {"weights": weights},
+                    list(data.columns),
+                    message=f"weights='{weights}' is not a column in the data.",
+                )
+            w_col = weights
+        else:
+            w_arr = np.asarray(weights).ravel()
+            if len(w_arr) != len(data):
+                raise MethodIncompatibility(
+                    f"iv: weights has {len(w_arr)} entries and data "
+                    f"{len(data)} rows.",
+                    recovery_hint="With absorb=, pass one weight per row of "
+                    "data, or the name of a weight column.",
+                    diagnostics={"n_weights": len(w_arr), "n_rows": len(data)},
+                )
+            w_col = "__iv_weight__"
+            data = data.assign(**{w_col: w_arr})
+        needed.append(w_col)
     seen: set = set()
     needed = [c for c in needed if not (c in seen or seen.add(c))]
     missing = [v for v in needed if v not in data.columns]
@@ -2579,31 +3098,50 @@ def _iv_absorb_preprocess(
     # the AP loop runs once.
     stacked = np.column_stack([y, X_exog, X_endog, Z])
     fe_df = clean[absorb_terms]
-    stacked_dem, info = _demean(
-        stacked,
-        fe_df,
-        drop_singletons=True,
-        tol=1e-12,
-        max_iter=fe_maxiter,
-        tol_abs=fe_tol,
-    )
+    w_kept = None
+    if w_col is None:
+        stacked_dem, info = _demean(
+            stacked,
+            fe_df,
+            drop_singletons=True,
+            tol=1e-12,
+            max_iter=fe_maxiter,
+            tol_abs=fe_tol,
+        )
+        converged = all(info.converged)
+        gap = f" (max |dx| = {max(info.max_dx):.2e})"
+        keep_mask = info.keep_mask
+        n_kept = int(info.n_kept)
+        n_dropped = int(info.n_dropped)
+        fe_card = list(info.n_fe)
+    else:
+        from ..panel.hdfe import Absorber
+        from .ols import _validate_analytic_weights
 
-    if not all(info.converged):
+        w_all = _validate_analytic_weights(
+            np.asarray(clean[w_col], dtype=float), n_obs, context="IV analytic weights"
+        )
+        absorber = Absorber(fe_df, weights=w_all, tol=1e-12, maxiter=fe_maxiter)
+        stacked_dem = absorber.demean(stacked)
+        converged, gap = bool(absorber._converged), ""
+        keep_mask = absorber.keep_mask
+        n_kept = int(absorber.n_kept)
+        n_dropped = int(absorber.n_dropped)
+        fe_card = list(absorber.n_fe)
+        w_kept = w_all[keep_mask]
+
+    if not converged:
         from ..exceptions import ConvergenceWarning
 
         warnings.warn(
-            f"sp.iv(absorb=...): the fixed-effect sweep did not converge in "
-            f"{fe_maxiter} iterations (max |dx| = {max(info.max_dx):.2e}); the "
+            "sp.iv(absorb=...): the fixed-effect sweep did not converge in "
+            f"{fe_maxiter} iterations{gap}; the "
             "estimates are not those of the absorbed model. Raise fe_maxiter, "
             "or use sp.hdfe_ols('y ~ exog | fe | endog ~ z').",
             ConvergenceWarning,
             stacklevel=3,
         )
 
-    keep_mask = info.keep_mask
-    n_kept = int(info.n_kept)
-    n_dropped = int(info.n_dropped)
-    fe_card = list(info.n_fe)
     fe_dof = sum(int(g) - 1 for g in fe_card)
 
     # Slice out columns from the stacked residualised matrix.
@@ -2650,6 +3188,7 @@ def _iv_absorb_preprocess(
         "fe_dof": int(fe_dof),
         "fe_cardinality": fe_card,
         "absorb_terms": list(absorb_terms),
+        "weights": w_kept,
     }
 
 
@@ -2676,20 +3215,24 @@ def _iv_absorb_run(
     weighting matrix is computed on the residualised data.
     """
 
-    if kwargs.get("weights") is not None:
-        # Weighted absorption needs weighted within-transformations of every
-        # block, not sqrt(w)-scaling after unweighted demeaning; refuse
-        # rather than return a silently-unweighted or mis-weighted fit.
+    if isinstance(robust, str) and robust.strip().lower() == "hac":
         raise MethodIncompatibility(
-            "sp.iv(absorb=..., weights=...) is not supported: weighted "
-            "fixed-effect absorption is not implemented on the IV path.",
-            recovery_hint=(
-                "Add the fixed effects as dummies in the formula "
-                "(e.g. 'y ~ x + C(firm) + (d ~ z)') with weights=, or fit "
-                "the unweighted absorbed model."
-            ),
+            "robust='hac' is not implemented with absorb=: the HAC variance "
+            "needs the rows in time order, and the absorbed fit drops "
+            "singletons.",
+            recovery_hint="Put the fixed effects in the formula as dummies, "
+            "or use cluster= on the time variable.",
             diagnostics={"absorb": list(absorb_terms)},
         )
+    weights = kwargs.pop("weights", None)
+    weights_name = weights if isinstance(weights, str) else "array"
+    n_rows = len(data)
+    frequency = _wants_frequency(weights, kwargs.get("weights_as"))
+    if frequency:
+        # [fw=] is the fit of the replicated rows, singletons included: a
+        # row that stands for two observations is not a singleton.
+        data, _, _ = _expand_frequency_rows(data, weights, None, entry="iv")
+        weights, kwargs = None, {**kwargs, "weights_as": None}
     cluster_names = _normalise_cluster(cluster)
     if cluster is not None and cluster_names is None:
         raise MethodIncompatibility(
@@ -2707,8 +3250,11 @@ def _iv_absorb_run(
         data=data,
         absorb_terms=absorb_terms,
         cluster_names=list(cluster_names or []),
+        weights=weights,
     )
     cluster_df = pre["cluster_frame"]
+    if pre["weights"] is not None:
+        kwargs["weights"] = pre["weights"]
 
     model = IVRegression(
         method=method,
@@ -2767,6 +3313,15 @@ def _iv_absorb_run(
         result.model_info["fe_dof_charged"] = int(fe_dof_charged)
         result.model_info["fe_nested_in_cluster"] = list(nested_fe)
         result.model_info["n_dropped_singletons"] = int(pre["n_dropped"])
+        if weights is not None or frequency:
+            result.model_info["weights"] = weights_name
+        if frequency:
+            result.model_info.update(
+                weights_as="frequency",
+                weight_type="fweight",
+                weighted=True,
+                n_rows=int(n_rows),
+            )
 
     _restore_term_names(result, pre.get("term_names_shown"))
     return result, model, pre
@@ -2873,6 +3428,13 @@ def _minus_one_as_term(text: str) -> str:
             out.append(re.sub(pattern, "+ -", piece))
         offset += len(piece)
     return "".join(out)
+
+
+#: Where the columns after a bar belong in an IV model.
+IV_BAR_HINT = (
+    "Pass the columns to sp.iv(formula_without_the_bar, data=df, "
+    "absorb=[...]), or fit sp.feols('y ~ exog | fe | endog ~ z', data=df)."
+)
 
 
 def _two_part_to_block_formula(formula: Any) -> Any:
@@ -3019,6 +3581,8 @@ def _materialise_formula_terms(
 
     from patsy import NAAction, dmatrix
 
+    from ..core._factor_levels import fast_factor_levels
+    from ..core._formula_order import formula_ordered
     from ..core.utils import (
         _coerce_string_extension_dtypes,
         evaluate_formula_expression,
@@ -3054,19 +3618,29 @@ def _materialise_formula_terms(
     dep = single(dep_term)
     endog_terms = [single(t) for t in endog_terms]
 
-    def expand(terms: List[str]) -> List[str]:
+    def expand(terms: List[str], regressors: bool = False) -> List[str]:
         keep = [t for t in terms if t.replace(" ", "") in controls]
         build = [t for t in terms if t.replace(" ", "") not in controls]
         if all(plain(t) for t in build):
             return keep + build
+        # Without an intercept among the regressors (``- 1`` / ``0``) the
+        # first factor keeps every level, as in sp.regress and Stata's
+        # ``ibn.`` / R's ``factor(t) - 1``. The design used to be built
+        # with an intercept that was then discarded, which dropped a level
+        # as well: one regressor too few, a different fit.
+        no_const = regressors and any(
+            t.replace(" ", "") in ("-1", "0", "-0") for t in keep
+        )
+        rhs = ("0 + " if no_const else "1 + ") + r_formula_idioms(" + ".join(build))
         try:
-            design = dmatrix(
-                "1 + " + r_formula_idioms(" + ".join(build)),
-                frame,
-                eval_env=formula_eval_env(),
-                return_type="dataframe",
-                NA_action=NAAction(on_NA="drop"),
-            )
+            with fast_factor_levels():
+                design = dmatrix(
+                    rhs,
+                    frame,
+                    eval_env=formula_eval_env(),
+                    return_type="dataframe",
+                    NA_action=NAAction(on_NA="drop"),
+                )
         except Exception as exc:
             raise_if_formula_names_missing(" + ".join(build), frame, exc)
             raise MethodIncompatibility(
@@ -3074,6 +3648,8 @@ def _materialise_formula_terms(
                 recovery_hint="Check the column names inside C(...) / I(...).",
                 diagnostics={"formula": formula},
             ) from exc
+        # written order, as sp.regress and Stata (patsy puts factors first)
+        design = formula_ordered(design, rhs)
         names: List[str] = []
         for col in design.columns:
             if col == "Intercept":
@@ -3087,7 +3663,7 @@ def _materialise_formula_terms(
             names.append(safe)
         return keep + names
 
-    exog_names = expand(exog_terms)
+    exog_names = expand(exog_terms, regressors=True)
     # An interaction among the instruments brings the main-effect dummies
     # with it; where those are exogenous regressors already they are the
     # same columns, not further instruments.
@@ -3113,6 +3689,16 @@ def _formula_term_name(term: str) -> str:
     except (PatsyError, SyntaxError, IndexError):
         # a term the formula engine cannot name keeps the text it was given
         return term.strip()
+
+
+def _iv_report_order(
+    exog_names: Sequence[str], endog_names: Sequence[str]
+) -> List[int]:
+    """Positions in ``[exog | endog]`` of Intercept, endogenous, exogenous."""
+    n_ex = len(exog_names)
+    const = [j for j, nm in enumerate(exog_names) if str(nm) in ("Intercept", "const")]
+    rest = [j for j in range(n_ex) if j not in const]
+    return const + list(range(n_ex, n_ex + len(endog_names))) + rest
 
 
 def _restore_term_names(result: Any, shown: Optional[Dict[str, str]]) -> None:
@@ -3195,6 +3781,8 @@ def _ivregress_large_sample(result: EconometricResults, method: str) -> None:
     ``G/(G-1) * (N-1)/(N-K)`` cluster factor and t / F -- the convention
     ``sp.iv`` has always reported.
     """
+    if method == "igmm":
+        method = "gmm"
     if method not in ("2sls", "tsls", "iv", "liml", "gmm"):
         raise MethodIncompatibility(
             "small=False reproduces ivregress for 2SLS, LIML and GMM; "
@@ -3215,9 +3803,11 @@ def _ivregress_large_sample(result: EconometricResults, method: str) -> None:
     if n_cl is not None:
         g = int(n_cl)
         factor = (df_resid / (n - 1)) * ((g - 1) / g)
-    elif robust in ("nonrobust", "hc1") or method == "gmm":
+    elif robust in ("nonrobust", "hc1", "hac") or method == "gmm":
         # ``_gmm_fit`` carries n / (n - k) under every unclustered weight
-        # matrix, so ``ivregress gmm`` without ``small`` removes it.
+        # matrix, so ``ivregress gmm`` without ``small`` removes it; so does
+        # the HAC variance (``ivregress ..., vce(hac ...)`` without small,
+        # ``ivreg2 ..., robust bw()``).
         factor = df_resid / n
     elif robust == "hc0":
         factor = 1.0
@@ -3234,10 +3824,157 @@ def _ivregress_large_sample(result: EconometricResults, method: str) -> None:
     di.pop("df_inference", None)
     mi["small"] = False
     if n_cl is None and (
-        robust == "hc1" or (method == "gmm" and robust != "nonrobust")
+        robust == "hc1" or (method == "gmm" and robust not in ("nonrobust", "hac"))
     ):
         mi["robust"] = "hc0"
     result._compute_statistics()
+
+
+def _wants_frequency(weights: Any, weights_as: Any) -> bool:
+    """True for ``weights=`` read as Stata ``[fw=]``."""
+    return (
+        weights is not None
+        and weights_as is not None
+        and str(weights_as).strip().lower() == "frequency"
+    )
+
+
+def _expand_frequency_rows(
+    data: Any, weights: Any, cluster: Any, *, entry: str
+) -> Tuple[pd.DataFrame, np.ndarray, Any]:
+    """Repeat every row of ``data`` as often as its frequency weight says.
+
+    Stata defines ``[fw=]`` as replication: every number ``ivregress ...
+    [fw=w]`` reports (coefficients, ``N``, the degrees of freedom, the
+    classical, robust and cluster variances, the first stage) is the one of
+    the data with each row repeated ``w`` times. Returns the expanded
+    frame, the source row (position in ``data``) of each expanded row and
+    the cluster argument aligned with the expanded rows.
+    """
+    if not isinstance(data, pd.DataFrame):
+        raise MethodIncompatibility(
+            f"{entry}: weights_as='frequency' needs (formula, data) with a "
+            "DataFrame; it repeats the rows of data.",
+            recovery_hint="Pass formula= and data=, or expand the arrays yourself.",
+            diagnostics={"data_type": type(data).__name__},
+        )
+    if isinstance(weights, str):
+        if weights not in data.columns:
+            raise ColumnNotFound.from_missing(
+                {"weights": weights},
+                list(data.columns),
+                message=f"weights='{weights}' is not a column in the data.",
+            )
+        raw = data[weights].to_numpy()
+    else:
+        raw = np.asarray(weights).ravel()
+    try:
+        w = np.asarray(raw, dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise MethodIncompatibility(
+            f"{entry}: frequency weights must be numeric.",
+            recovery_hint="Pass a column of non-negative whole numbers.",
+        ) from exc
+    if w.shape[0] != len(data):
+        raise MethodIncompatibility(
+            f"{entry}: frequency weights have {w.shape[0]} entries and data has "
+            f"{len(data)} rows.",
+            recovery_hint="Pass one weight per row of data, or a column name.",
+            diagnostics={"n_weights": int(w.shape[0]), "n_rows": int(len(data))},
+        )
+    if not np.isfinite(w).all():
+        raise DataInsufficient(
+            f"{entry}: frequency weights contain NaN or infinite values.",
+            recovery_hint="Drop or impute the rows with a missing weight.",
+            diagnostics={"n_bad": int((~np.isfinite(w)).sum())},
+        )
+    bad = (w < 0) | (w != np.round(w))
+    if bad.any():
+        raise MethodIncompatibility(
+            f"{entry}: frequency weights (weights_as='frequency', Stata [fw=]) "
+            "must be non-negative whole numbers, the number of identical "
+            f"observations a row stands for; {int(bad.sum())} value(s) are "
+            "negative or fractional.",
+            recovery_hint="Use weights_as='analytic' for precision weights or "
+            "weights_as='sampling' for sampling weights.",
+            diagnostics={"n_bad": int(bad.sum())},
+        )
+    if not (w > 0).any():
+        raise DataInsufficient(
+            f"{entry}: every frequency weight is zero, so the sample is empty.",
+            recovery_hint="Pass a weight column with positive counts.",
+        )
+    counts = w.astype(np.int64)
+    n_obs = int(counts.sum())
+    if n_obs * max(data.shape[1], 1) > 200_000_000:
+        raise MethodIncompatibility(
+            f"{entry}: the frequency weights sum to {n_obs:,} observations; "
+            f"with {data.shape[1]} columns the expanded data is too large to "
+            "hold in memory.",
+            recovery_hint="Pass only the columns the model uses (data[[...]]).",
+            diagnostics={"n_obs": n_obs, "n_columns": int(data.shape[1])},
+        )
+    source = np.repeat(np.arange(len(data)), counts)
+    expanded = data.iloc[source].reset_index(drop=True)
+    if cluster is not None and not isinstance(cluster, str):
+        if isinstance(cluster, (list, tuple)) and all(
+            isinstance(c, str) for c in cluster
+        ):
+            pass
+        else:
+            frame = _as_cluster_frame(cluster)
+            if len(frame) != len(data):
+                raise MethodIncompatibility(
+                    f"{entry}: with frequency weights an array cluster= needs "
+                    "one entry per row of data.",
+                    recovery_hint="Pass the cluster as a column name.",
+                    diagnostics={
+                        "n_cluster": int(len(frame)),
+                        "n_rows": int(len(data)),
+                    },
+                )
+            cluster = frame.iloc[source].reset_index(drop=True)
+            if cluster.shape[1] == 1:
+                cluster = cluster.iloc[:, 0]
+    return expanded, source, cluster
+
+
+def _tag_frequency_result(
+    result: Any,
+    data: pd.DataFrame,
+    weights: Any,
+    source: np.ndarray,
+    *,
+    function: str,
+    params: Dict[str, Any],
+) -> Any:
+    """Record on a fit of the expanded rows that it is a ``[fw=]`` fit."""
+    mi = dict(result.model_info)
+    mi["weights_as"] = "frequency"
+    mi["weight_type"] = "fweight"
+    mi["weighted"] = True
+    mi["weights"] = weights if isinstance(weights, str) else "array"
+    used = result.data_info.get("sample_index")
+    rows = source if used is None else source[np.asarray(used, dtype=np.int64)]
+    # nobs is the sum of the frequencies (Stata e(N)); n_rows the rows of
+    # ``data`` behind them
+    mi["n_rows"] = int(np.unique(rows).size)
+    result.model_info = mi
+    result.data_info["frequency_source_index"] = data.index[rows]
+    from ..output._lineage import attach_provenance
+
+    attach_provenance(
+        result,
+        function=function,
+        params={
+            **params,
+            "weights": weights if isinstance(weights, str) else "<array>",
+            "weights_as": "frequency",
+        },
+        data=data,
+        overwrite=True,
+    )
+    return result
 
 
 def iv(
@@ -3250,6 +3987,8 @@ def iv(
     absorb: Optional[Union[str, List[str]]] = None,
     small: bool = True,
     _model_sink: Optional[List[Any]] = None,
+    weights: Any = None,
+    weights_as: Optional[str] = None,
     **kwargs: Any,
 ) -> EconometricResults:
     """
@@ -3265,6 +4004,9 @@ def iv(
       minimises MSE under normality.
     - ``'gmm'``  — Efficient two-step GMM. More efficient than 2SLS under
       heteroskedasticity when over-identified.
+    - ``'igmm'`` — Iterated GMM: the weight matrix is rebuilt from the
+      residuals of the step before until the coefficients settle (Stata
+      ``ivregress gmm ..., igmm``).
     - ``'jive'`` — Jackknife IV (Angrist, Imbens & Krueger 1999). Reduces
       many-instrument bias by using leave-one-out first-stage fitted
       values as the instruments (JIVE1, ``(Xh'X)^-1 Xh'y``).
@@ -3289,9 +4031,24 @@ def iv(
     data : pd.DataFrame
         Data containing all variables.
     method : str, default '2sls'
-        Estimation method: '2sls', 'liml', 'fuller', 'gmm', 'jive'.
+        Estimation method: '2sls', 'liml', 'fuller', 'gmm', 'igmm', 'jive'.
     robust : str, default 'nonrobust'
-        Standard-error type ('nonrobust', 'hc0', 'hc1', 'hc2', 'hc3').
+        Standard-error type ('nonrobust', 'hc0', 'hc1', 'hc2', 'hc3',
+        'hac'). ``'hac'`` (also ``vce='hac'``) needs ``hac_lags=`` (int
+        >= 1) and takes ``hac_kernel=`` ({'bartlett', 'parzen',
+        'quadraticspectral'}, default 'bartlett'): the heteroskedasticity-
+        and autocorrelation-consistent variance of Stata ``ivregress ...,
+        vce(hac kernel #)`` with ``# = hac_lags`` (``small=False``; the
+        default ``small=True`` adds ``ivregress``'s ``N / (N - K)``).
+        ``small=False`` is also ``ivreg2 ..., robust bw(hac_lags + 1)``:
+        the Bartlett weights are ``1 - j / (hac_lags + 1)``. The first-stage
+        F and Hansen's J then use the same HAC estimator, as ``estat
+        firststage`` and ``ivreg2`` do. 2SLS, LIML and Fuller (GMM: it
+        selects ``wmatrix='hac'``, as ``ivreg2 gmm2s robust bw()``); not
+        with ``cluster=``, ``absorb=`` or weights. The autocovariances run
+        over the rows in their order in the estimation sample: sort the
+        data by time and make sure no period is missing (Stata's ``tsset``
+        is not consulted).
     cluster : str or list of str, optional
         Variable name(s) for clustered standard errors. Several names —
         ``["county", "ym"]`` or the fixest spelling ``"county + ym"`` —
@@ -3312,7 +4069,11 @@ def iv(
         matching ``ivreghdfe``. The residual DOF charge follows
         ``reghdfe``: ``sum(G_k - 1)`` over fixed effects *not* nested
         within a clustering dimension, plus one for the absorbed
-        constant.
+        constant. With ``weights=`` the group means are the weighted ones,
+        so 2SLS and LIML equal the weighted regression on the dummies
+        (``ivreghdfe ... [aw=w]``). Fuller, GMM and JIVE use the number of
+        moments or the leverage of the absorbed model, as ``ivreghdfe``
+        does, and differ from a fit with the dummies spelled out.
     small : bool, default True
         Small-sample statistics, as Stata's ``ivregress ..., small``: the
         classical variance divides by ``N - K``, ``robust`` is HC1, a
@@ -3342,6 +4103,23 @@ def iv(
         ``fixest``, ``ivreg2, small`` and ``sp.ivreg`` report small-sample
         statistics too; only ``ivregress`` defaults to large-sample ones.
         ``result.inference_rule()`` and ``summary()`` state which applies.
+    weights : str or array-like, optional
+        Regression weights: a column name or one strictly positive value
+        per row. On their own they are analytic weights (Stata ``[aw=]``),
+        as in ``sp.regress``.
+    weights_as : {'analytic', 'frequency', 'sampling'}, optional
+        What ``weights`` are. ``'sampling'`` (Stata ``[pw=]``) gives the
+        same coefficients with the heteroskedasticity-robust variance
+        unless ``cluster=`` or another variance is asked for.
+        ``'frequency'`` (Stata ``[fw=]``) reads each weight as the number
+        of identical observations the row stands for: the fit is the one
+        of the data with every row repeated ``w`` times, so ``nobs`` is
+        ``sum(w)`` and the classical, robust and cluster variances and the
+        degrees of freedom are those of ``ivregress ... [fw=w]``. The
+        weights must be non-negative whole numbers, given as a column name
+        or one value per row of ``data``; ``model_info['n_rows']`` counts
+        the rows of ``data`` behind the fit. Not combined with
+        ``wmatrix='hac'``.
     **kwargs
         Estimator-specific options forwarded to the underlying fitter.
         The one most users reach for is ``gmm_vcov``
@@ -3362,6 +4140,28 @@ def iv(
         estimate 2SLS. Since 1.42 the default without a robust ``robust=``
         or ``cluster=`` is ``'robust'``, Stata's and linearmodels' (before,
         an over-identified call got ``'unadjusted'``, the 2SLS estimate).
+
+        ``wmatrix='hac'`` with ``hac_lags`` (int >= 1) and ``hac_kernel``
+        ({'bartlett', 'parzen', 'quadraticspectral'}, default
+        ``'bartlett'``) is ``ivregress gmm ..., wmatrix(hac kernel #)``
+        with ``# = hac_lags``: the kernel argument is
+        ``j / (hac_lags + 1)``, so Bartlett is Newey-West with
+        ``hac_lags`` lags (the ``hac_bandwidth = lags + 1`` of
+        ``sp.gmm``). The default ``gmm_vcov='sandwich'`` then uses the
+        same HAC estimator at the final residuals, which is Stata's
+        default ``vce()`` after ``wmatrix(hac ...)``; with ``small=False``
+        the numbers are Stata's, with the default ``small=True`` those of
+        the same command with ``small``. The autocovariances run over the
+        rows in their order in the estimation sample: sort the data by
+        time and make sure no period is missing (Stata's ``tsset`` is not
+        consulted). ``cluster=`` is refused with ``wmatrix='hac'``.
+
+        ``gmm_tol`` (float, default 1e-10) and ``gmm_max_iter`` (int,
+        default 300) are the stopping rule of ``method='igmm'``: the
+        largest change of the coefficients between two steps, measured in
+        standard errors. Stata stops earlier by default; ``ivregress gmm
+        ..., igmm eps(1e-13) weps(1e-13)`` reaches the same fixed point.
+        ``model_info['gmm_steps']`` counts the GMM steps taken.
 
     Returns
     -------
@@ -3394,7 +4194,7 @@ def iv(
     >>> result = sp.iv("wage ~ (education ~ parent_edu + distance) + experience",
     ...               data=df)
     >>> list(result.params.index)
-    ['Intercept', 'experience', 'education']
+    ['Intercept', 'education', 'experience']
     >>> text = result.summary()
 
     >>> # LIML (better with weak instruments)
@@ -3408,6 +4208,12 @@ def iv(
     >>> # Efficient GMM with robust SEs
     >>> result = sp.iv("wage ~ (education ~ parent_edu + distance) + experience",
     ...               data=df, method='gmm', robust='hc1')
+
+    >>> # Iterated GMM: the weight matrix is updated to a fixed point
+    >>> result = sp.iv("wage ~ (education ~ parent_edu + distance) + experience",
+    ...               data=df, method='igmm', robust='hc1')
+    >>> result.model_info["gmm_converged"]
+    True
 
     >>> # JIVE (many instruments)
     >>> result = sp.iv("wage ~ (education ~ z1 + z2 + z3 + z4 + z5) + experience",
@@ -3440,6 +4246,10 @@ def iv(
     - Hansen (1982), for GMM.
     - Angrist, Imbens & Krueger (1999), for JIVE.
     """
+    if weights is not None:
+        kwargs["weights"] = weights
+    if weights_as is not None:
+        kwargs["weights_as"] = weights_as
     absorb_terms = _normalise_absorb(absorb)
     if absorb_terms:
         if formula is None or data is None:
@@ -3508,6 +4318,23 @@ def iv(
 #: vce sentinels (case-insensitive) selecting the IV wild cluster bootstrap.
 _IV_WILD_VCOV = frozenset({"wild", "wildbootstrap", "wild_cluster", "wre", "boottest"})
 
+#: Standard-error kinds sp.ivreg accepts (listed when a spelling is unknown).
+_IVREG_SE_KINDS = (
+    "nonrobust",
+    "robust",
+    "hac",
+    "hc0",
+    "hc1",
+    "hc2",
+    "hc3",
+    "cluster",
+    "cr2",
+    "cr3",
+    "jackknife",
+    "wild",
+    "conley",
+)
+
 
 def _attach_weak_id(models: List[Any], result: Any, enabled: bool) -> None:
     """Attach the weak-identification statistics ``sp.iv`` reports.
@@ -3543,6 +4370,7 @@ def ivreg(
     conley_cutoff: Optional[float] = None,
     missing: MissingPolicy = "drop",
     augmented_diagnostics: bool = True,
+    small: bool = True,
     **kwargs: Any,
 ) -> EconometricResults:
     """
@@ -3561,12 +4389,26 @@ def ivreg(
         ``"y ~ exog1 + endog | exog1 + z1 + z2"``.
     data : pd.DataFrame
     robust : str, default 'nonrobust'
+        Standard-error type; ``vce=`` is the canonical spelling of the same
+        option. ``'nonrobust'``, ``'robust'`` (HC1), ``'hc0'`` -
+        ``'hc3'``, ``'hac'`` (with ``hac_lags=`` and optionally
+        ``hac_kernel=``) and ``'cluster'`` (with ``cluster=``) as in
+        :func:`statspai.iv`; and, for 2SLS only:
+
+        - ``'cr2'`` / ``'cr3'`` (``'jackknife'`` is ``'cr3'``), with
+          ``cluster=``: the bias-reduced cluster variances of R
+          ``clubSandwich`` (Bell-McCaffrey CR2, jackknife CR3), with
+          t(G - 1) inference;
+        - ``'wild'`` (also ``'wre'`` / ``'boottest'``), with ``cluster=``:
+          the WRE wild cluster bootstrap described under ``vce``;
+        - ``'conley'``, with ``conley_lat=`` / ``conley_lon=`` /
+          ``conley_cutoff=``: Conley spatial HAC.
     cluster : str, optional
     vce : str, optional
         Set ``vce="wild"`` (with ``cluster=``) to run the WRE wild cluster
         bootstrap (Davidson-MacKinnon 2010) on the endogenous coefficient —
         pinned to Stata ``boottest`` after ``ivreg2``. Otherwise ``vce`` is the
-        canonical alias for ``robust``.
+        canonical alias for ``robust`` and takes the values listed there.
     wild_reps, wild_weight_type, seed
         Controls for the ``vce="wild"`` path.
     conley_lat, conley_lon : str, optional
@@ -3593,6 +4435,16 @@ def ivreg(
         and the Montiel Olea-Pflueger effective F with one
         (``weakivtest``). They follow the variance of the fit.
         Coefficients and standard errors are the same either way.
+    small : bool, default True
+        Small-sample statistics, as Stata's ``ivregress ..., small``: the
+        classical variance divides by ``N - K``, ``robust`` is HC1, a
+        cluster variance carries ``G/(G-1) * (N-1)/(N-K)``, and inference
+        is t / F. Stata's ``ivregress 2sls`` default has no ``small``; to
+        match it pass ``small=False`` (``N`` divisor, HC0, no cluster
+        factor, z / chi2).
+    **kwargs
+        Passed to :func:`statspai.iv` (``weights=``, ``absorb=``,
+        ``method=`` ...).
 
     Returns
     -------
@@ -3642,10 +4494,61 @@ def ivreg(
         else:
             robust = _robust if _robust is not None else "nonrobust"
 
+    if _wants_frequency(kwargs.get("weights"), kwargs.get("weights_as")):
+        # Stata [fw=]: every variance below (wild, CR2 / CR3, Conley,
+        # two-way) is the one of the expanded rows, so expand and refit.
+        fw = kwargs.pop("weights")
+        kwargs.pop("weights_as")
+        expanded, source, cl = _expand_frequency_rows(data, fw, cluster, entry="ivreg")
+        res = ivreg(
+            formula,
+            expanded,
+            robust,
+            cl,
+            vce=vce,
+            wild_reps=wild_reps,
+            wild_weight_type=wild_weight_type,
+            seed=seed,
+            conley_lat=conley_lat,
+            conley_lon=conley_lon,
+            conley_cutoff=conley_cutoff,
+            missing=missing,
+            augmented_diagnostics=augmented_diagnostics,
+            small=small,
+            **kwargs,
+        )
+        tagged: EconometricResults = _tag_frequency_result(
+            res,
+            data,
+            fw,
+            source,
+            function="sp.ivreg",
+            params={
+                "formula": formula,
+                "robust": robust,
+                "vce": vce,
+                "cluster": cluster if isinstance(cluster, (str, list)) else None,
+            },
+        )
+        return tagged
+
     # Resolve the canonical `vce` alias; intercept the wild sentinel.
     se_kw = vce if vce is not None else robust
     # The fitted model, kept for the weak-identification statistics.
     _models: List[Any] = []
+    _special_se = isinstance(se_kw, str) and se_kw.strip().lower() in (
+        "wild",
+        "cr2",
+        "cr3",
+        "conley",
+        "jackknife",
+    )
+    if small is not True and (_special_se or isinstance(cluster, (list, tuple))):
+        raise MethodIncompatibility(
+            "ivreg: small=False is defined for the conventional, robust and "
+            "one-way clustered variances (ivregress).",
+            recovery_hint="Drop small=False for this standard-error choice.",
+        )
 
     def _two_sls_only(what: str) -> None:
         # The wild / CR2 / CR3 / Conley / two-way variances below are
@@ -3767,7 +4670,7 @@ def ivreg(
         from statspai.inference.iv_wild import iv_cr_vcov
 
         cr = iv_cr_vcov(base, data, cluster, kind=kind)
-        se = cr["std_errors"]
+        se = cr["std_errors"].reindex(base.params.index)
         base.std_errors = se
         # t(G - 1), the reference the one-way cluster variance of this
         # function already uses (ivregress, small); normal through 1.36.0.
@@ -3805,9 +4708,10 @@ def ivreg(
         from statspai.inference.iv_wild import iv_conley_vcov
 
         cv = iv_conley_vcov(base, data, conley_lat, conley_lon, conley_cutoff)
-        se = cv["std_errors"]
+        se = cv["std_errors"].reindex(base.params.index)
         base.std_errors = se
         z = base.params / se
+        base.tvalues = z
         base.pvalues = pd.Series(2 * _stats.norm.sf(np.abs(z)), index=base.params.index)
         crit = _stats.norm.ppf(0.975)
         base.conf_int_lower = base.params - crit * se
@@ -3843,9 +4747,10 @@ def ivreg(
         tw = iv_twoway_vcov(base, data, c1, c2)
         from scipy import stats as _stats
 
-        se = tw["std_errors"]
+        se = tw["std_errors"].reindex(base.params.index)
         base.std_errors = se
         z = base.params / se
+        base.tvalues = z
         base.pvalues = pd.Series(2 * _stats.norm.sf(np.abs(z)), index=base.params.index)
         crit = _stats.norm.ppf(0.975)
         base.conf_int_lower = base.params - crit * se
@@ -3861,6 +4766,19 @@ def ivreg(
         _attach_weak_id(_models, base, augmented_diagnostics)
         return base
 
+    if isinstance(se_kw, str):
+        # Name the variances this function adds (CR2 / CR3 / wild / Conley,
+        # intercepted above) in the error for an unknown spelling; the
+        # parser inside sp.iv knows only its own.
+        from ..core._vcov_spec import parse_se_request
+
+        parse_se_request(
+            se_kw,
+            cluster,
+            function="ivreg",
+            supported=_IVREG_SE_KINDS,
+            multiway=True,
+        )
     kwargs.setdefault("method", "2sls")
     # Reject leftovers rather than forwarding them into iv(**kwargs),
     # where an unrecognised option would vanish and silently return
@@ -3870,9 +4788,9 @@ def ivreg(
     reject_unknown_kwargs(
         kwargs,
         function="ivreg",
-        # ``small`` / ``iv_diag`` used to be listed here and then dropped
-        # downstream without effect; they are rejected until implemented.
-        known=("method", "alpha", "weights", "weights_as"),
+        # ``iv_diag`` used to be listed here and then dropped downstream
+        # without effect; it is rejected until implemented.
+        known=("method", "alpha", "weights", "weights_as", "hac_lags", "hac_kernel"),
     )
     result = iv(
         formula=formula,
@@ -3880,6 +4798,7 @@ def ivreg(
         robust=se_kw,
         cluster=cluster,
         _model_sink=_models,
+        small=small,
         **kwargs,
     )
     _attach_weak_id(_models, result, augmented_diagnostics)

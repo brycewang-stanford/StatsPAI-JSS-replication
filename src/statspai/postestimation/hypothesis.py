@@ -21,7 +21,8 @@ coefficient name as zero.
 from __future__ import annotations
 
 import re
-from typing import Any, List, Sequence, Tuple, Union
+import warnings
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -29,11 +30,14 @@ from scipy import stats as sp_stats
 
 from ..exceptions import MethodIncompatibility
 from ._covariance import coefficient_scale, inference_df, require_covariance
+from ._mtest import MTEST, separate_tests
 
 
 def test(
     result: Any,
     hypothesis: Union[str, Sequence[str]],
+    omitted: Literal["error", "skip"] = "error",
+    mtest: Optional[Literal["bonferroni", "holm", "sidak", "noadjust"]] = None,
 ) -> dict[str, Any]:
     """
     Wald test for linear restrictions on coefficients.
@@ -65,15 +69,41 @@ def test(
           calls ``C(race)[T.2]`` and ``grade:C(union)[T.1]``; ``"i.race"``
           on its own tests every level of the factor jointly (Stata's
           ``testparm i.race``).
+    omitted : {'error', 'skip'}, default 'error'
+        What to do with a restriction on a coefficient the fit omitted as
+        collinear. ``'error'`` refuses the test; ``'skip'`` drops those
+        restrictions and tests the rest, as Stata's ``test`` does
+        (``(1) o.judge_pre_8 = 0 ... constraint 1 dropped``); the dropped
+        ones are listed under ``omitted_dropped``.
+    mtest : {'bonferroni', 'holm', 'sidak', 'noadjust'}, optional
+        Also test each restriction on its own, with p-values adjusted for
+        testing them all: Stata's ``test ..., mtest()``. With ``m``
+        restrictions, ``'bonferroni'`` is ``min(1, m p)``, ``'sidak'``
+        ``1 - (1 - p)^m`` and ``'holm'`` the step-down version of the
+        first [@holm1979simple]; ``'noadjust'`` reports ``p`` alone. The
+        joint test is unchanged.
 
     Returns
     -------
     dict
         ``statistic`` (F when the fit has residual degrees of freedom, else
-        chi-squared), ``pvalue``, ``df`` = ``(q, df_resid or None)``,
+        chi-squared), ``pvalue``, ``df`` = ``(q, df_resid or None)`` and
+        the same two numbers as ``df1`` / ``df2`` (the names ``sp.estat``
+        tests use for an F statistic; ``df2`` is None for chi-squared),
         ``chi2`` (the Wald statistic), ``distribution`` (``"F"`` or
         ``"chi2"``) and ``hypothesis``. Linearly dependent restrictions are
         dropped, as Stata does; ``q`` counts the independent ones.
+        With ``mtest=``, ``mtest`` is a DataFrame with one row per
+        restriction: ``hypothesis``, ``statistic`` (F or chi-squared),
+        ``df``, ``p_value`` and ``p_adjusted``.
+
+    Notes
+    -----
+    Holm's adjusted p-values are made non-decreasing in the order of the
+    unadjusted ones, so that a restriction is never rejected while one with
+    a smaller p-value is not (the definition, and R's ``p.adjust``). Stata's
+    ``mtest(holm)`` prints ``(m - j + 1) p`` without that step; the two
+    differ only where an earlier product is larger.
 
     Raises
     ------
@@ -94,15 +124,32 @@ def test(
     >>> result = sp.regress("y ~ x1 + x2 + x3", data=df)
     >>> out = sp.test(result, "x1 = x2")        # beta1 = beta2?
     >>> sorted(out)
-    ['chi2', 'df', 'distribution', 'hypothesis', 'pvalue', 'statistic']
+    ['chi2', 'df', 'df1', 'df2', 'distribution', 'hypothesis', 'pvalue', 'statistic']
     >>> joint = sp.test(result, "x1 = x2 = 0")  # joint: beta1 = beta2 = 0?
     >>> bool(joint["pvalue"] < 0.05)
     True
     >>> restr = sp.test(result, "x1 + x2 = 1")  # beta1 + beta2 = 1?
+    >>> each = sp.test(result, "x1 x2 x3", mtest="holm")["mtest"]
+    >>> list(each["hypothesis"])
+    ['x1 = 0', 'x2 = 0', 'x3 = 0']
+
+    References
+    ----------
+    [@holm1979simple]
     """
+    if mtest is not None and mtest not in MTEST:
+        raise MethodIncompatibility(
+            f"test(): mtest={mtest!r} is not one of {list(MTEST)}.",
+            recovery_hint="E.g. sp.test(fit, 'x1 x2', mtest='holm').",
+        )
+    if omitted not in ("error", "skip"):
+        raise MethodIncompatibility(
+            f"test(): omitted={omitted!r} is not 'error' or 'skip'."
+        )
     result = coefficient_scale(result)
     params = _params(result)
-    R, r = _parse_hypothesis(hypothesis, params)
+    skipped: Optional[List[str]] = [] if omitted == "skip" else None
+    R, r = _parse_hypothesis(hypothesis, params, skipped)
     R, r = _independent_restrictions(R, r, str(hypothesis))
     V = require_covariance(result, R, f"test({hypothesis!r})")
 
@@ -131,7 +178,13 @@ def test(
             recovery_hint="Check for coefficients with zero variance.",
         ) from exc
 
+    extra: Dict[str, Any] = {"omitted_dropped": list(skipped)} if skipped else {}
     df_resid = inference_df(result)
+    if mtest is not None:
+        # one restriction at a time, so Hotelling's F is the F(1, B) itself
+        extra["mtest"] = separate_tests(
+            R, r, diff, np.diag(meat), float(df_resid), list(params.index), mtest
+        )
     if hotelling:
         # An orthogonal-series long-run variance with B terms (robust='ewc'):
         # W is Hotelling T2(q, B), and (B - q + 1) / (B q) * W is
@@ -142,9 +195,12 @@ def test(
             "statistic": f_stat,
             "pvalue": float(sp_stats.f.sf(f_stat, q, df2)),
             "df": (q, _df_out(df2)),
+            "df1": q,
+            "df2": _df_out(df2),
             "hypothesis": hypothesis,
             "chi2": wald,
             "distribution": "F",
+            **extra,
         }
     if np.isfinite(df_resid):
         f_stat = wald / q
@@ -152,17 +208,23 @@ def test(
             "statistic": f_stat,
             "pvalue": float(sp_stats.f.sf(f_stat, q, df_resid)),
             "df": (q, _df_out(df_resid)),
+            "df1": q,
+            "df2": _df_out(df_resid),
             "hypothesis": hypothesis,
             "chi2": wald,
             "distribution": "F",
+            **extra,
         }
     return {
         "statistic": wald,
         "pvalue": float(sp_stats.chi2.sf(wald, q)),
         "df": (q, None),
+        "df1": q,
+        "df2": None,
         "hypothesis": hypothesis,
         "chi2": wald,
         "distribution": "chi2",
+        **extra,
     }
 
 
@@ -185,6 +247,11 @@ def lincom(
         - ``"x1 - x2"`` — beta_x1 - beta_x2
         - ``"2*x1 + 3*x2"`` — 2*beta_x1 + 3*beta_x2
         - ``"_cons + x1"`` — intercept plus slope
+        - ``"2*(x1 + x2) - x3"``, ``"(x1 - x2)/2"`` — parentheses group
+          as in arithmetic; a group may be multiplied or divided by
+          numbers only. A product of coefficients, a ratio of them or a
+          function (``exp(x1)``) is not linear and is refused:
+          use :func:`nlcom`.
     alpha : float, default 0.05
         Significance level.
 
@@ -264,6 +331,8 @@ def lincom(
 _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
 _MANTISSA_E = re.compile(r"(?:\d+\.?\d*|\.\d+)[eE]")
 _B_SYNTAX = re.compile(r"_b\[(.+)\]")
+#: Stata's equation-qualified name ``[eq]var`` (``eq:var`` here)
+_EQ_SYNTAX = re.compile(r"\[\s*([^\]\s]+)\s*\]\s*(\S.*)")
 #: Spellings of the intercept across StatsPAI estimators and Stata.
 _INTERCEPT_NAMES = ("_cons", "Intercept", "const", "(Intercept)")
 
@@ -271,6 +340,16 @@ _INTERCEPT_NAMES = ("_cons", "Intercept", "const", "(Intercept)")
 def _params(result: Any) -> pd.Series:
     params = result.params
     if isinstance(params, pd.Series):
+        aliases = getattr(params, "_term_aliases", None)
+        if aliases:
+            # labels retired in 1.48 (``year[82]``, ``_cons``) still name
+            # their coefficient in a hypothesis; a copy would drop them
+            owner = getattr(params, "_term_owner", None)
+            versions = getattr(params, "_term_renamed_in", None) or {}
+            params = params.copy(deep=False)
+            params.attrs["term_aliases"] = dict(aliases)
+            params.attrs["term_owner"] = owner
+            params.attrs["term_renamed_in"] = dict(versions)
         omitted = (getattr(result, "model_info", None) or {}).get("omitted")
         if omitted:
             # a shallow copy carries the dropped terms to _resolve_name
@@ -354,6 +433,10 @@ def _factor_matches(name: str, names: List[str]) -> List[int]:
     return hits
 
 
+class _OmittedTerm(MethodIncompatibility):
+    """A restriction names a coefficient the fit omitted (collinear)."""
+
+
 def _resolve_name(name: str, params: pd.Series, expression: str) -> int:
     names = list(params.index)
     if name in names:
@@ -361,10 +444,24 @@ def _resolve_name(name: str, params: pd.Series, expression: str) -> int:
     b = _B_SYNTAX.fullmatch(name)
     if b is not None:
         return _resolve_name(b.group(1).strip(), params, expression)
+    eq_match = _EQ_SYNTAX.fullmatch(name)
+    if eq_match is not None:
+        eq_name = f"{eq_match.group(1)}:{eq_match.group(2).strip()}"
+        if eq_name in names:
+            return names.index(eq_name)
+        if eq_match.group(2).strip() in _INTERCEPT_NAMES:
+            return _resolve_name(eq_name, params, expression)
     if name in _INTERCEPT_NAMES:
         for alias in _INTERCEPT_NAMES:
             if alias in names:
                 return names.index(alias)
+    eq, colon, term = name.rpartition(":")
+    if colon and eq and term in _INTERCEPT_NAMES:
+        # one equation's constant in a system (Stata's _b[eq:_cons] is
+        # sp.sureg's eq:Intercept)
+        for alias in _INTERCEPT_NAMES:
+            if f"{eq}:{alias}" in names:
+                return names.index(f"{eq}:{alias}")
     shown = [str(n) for n in params.attrs.get("display", names)]
     hits = _factor_matches(name, shown)
     if len(hits) == 1:
@@ -382,12 +479,13 @@ def _resolve_name(name: str, params: pd.Series, expression: str) -> int:
         # Stata keeps the term at 0 and drops the constraint ("constraint
         # dropped"); a test of it is not a test of anything identified
         reason = f" ({omitted[name]})" if omitted[name] else ""
-        raise MethodIncompatibility(
+        raise _OmittedTerm(
             f"{name!r} in {expression!r} was omitted from the model{reason}, "
             "so a restriction on it is not estimable.",
-            recovery_hint="Restate the hypothesis on an identified combination: "
-            "with x2 = c*x1 omitted, the coefficient on x1 is the effect of "
-            "x1 + c*x2.",
+            recovery_hint="Restate the hypothesis on an identified combination "
+            "(with x2 = c*x1 omitted, the coefficient on x1 is the effect of "
+            "x1 + c*x2), or pass omitted='skip' to drop the restrictions on "
+            "omitted terms as Stata's test does ('constraint dropped').",
             diagnostics={"omitted": dict(omitted)},
         )
     for token, real in zip(names, shown):
@@ -426,42 +524,167 @@ def _split_terms(expression: str) -> List[Tuple[float, str]]:
     return terms
 
 
-def _parse_linear(expression: str, params: pd.Series) -> Tuple[np.ndarray, float]:
-    """Parse a linear expression into ``(coefficient vector, constant)``."""
+#: A parenthesised group already reduced to a linear form:
+#: ``(weights, constant, involves a coefficient)``.
+_Form = Tuple[np.ndarray, float, bool]
+_INNER_GROUP = re.compile(r"\(([^()]*)\)")
+_FORM_TOKEN = re.compile(r"\s*spform\d+zz\s*")
+
+
+def _parse_linear_flat(
+    expression: str, params: pd.Series, forms: Dict[str, _Form], shown: str
+) -> _Form:
+    """Parse a linear expression without parentheses.
+
+    ``forms`` maps the placeholders of parenthesised groups (already
+    reduced) to their linear forms; ``shown`` is the expression as the
+    user wrote it, for messages.
+    """
     c = np.zeros(len(params), dtype=float)
     constant = 0.0
-    for sign, term in _split_terms(expression):
-        factors = [f.strip() for f in term.split("*")]
+    any_names = False
+    for sign, raw_term in _split_terms(expression):
+        factors = [f.strip() for f in raw_term.split("*")]
+        # a reduced group is shown as "(...)", not as its placeholder
+        term = _FORM_TOKEN.sub("(...)", raw_term) if forms else raw_term
         if any(not f for f in factors):
-            raise MethodIncompatibility(
-                f"Cannot parse term {term!r} in {expression!r}."
-            )
-        coef, names = sign, []
+            if "**" in raw_term:
+                raise MethodIncompatibility(
+                    f"{term!r} in {shown!r} raises to a power; test and "
+                    "lincom take linear combinations only.",
+                    recovery_hint="Use sp.nlcom(result, expression) for a "
+                    "nonlinear function of the coefficients.",
+                )
+            raise MethodIncompatibility(f"Cannot parse term {term!r} in {shown!r}.")
+        coef = sign
+        linear: List[Tuple[np.ndarray, float]] = []
         for factor in factors:
             # `x/5`: division by a number (Stata's `lincom exp + exp2/5`)
             factor, *divisors = [part.strip() for part in factor.split("/")]
-            if any(not _NUMBER.fullmatch(d) or float(d) == 0 for d in divisors):
-                raise MethodIncompatibility(
-                    f"{term!r} in {expression!r} divides by something other "
-                    "than a non-zero number; test and lincom take linear "
-                    "combinations only (sp.nlcom takes ratios of coefficients)."
-                )
             for d in divisors:
-                coef /= float(d)
+                if d in forms and not forms[d][2]:
+                    value = forms[d][1]  # a parenthesised number, `x/(2*3)`
+                elif _NUMBER.fullmatch(d):
+                    value = float(d)
+                else:
+                    value = 0.0
+                if value == 0:
+                    raise MethodIncompatibility(
+                        f"{term!r} in {shown!r} divides by something other "
+                        "than a non-zero number; test and lincom take linear "
+                        "combinations only (sp.nlcom takes ratios of coefficients)."
+                    )
+                coef /= value
             if _NUMBER.fullmatch(factor):
                 coef *= float(factor)
+            elif factor in forms:
+                weights, shift, has_names = forms[factor]
+                if has_names:
+                    linear.append((weights, shift))
+                else:
+                    coef *= shift
             else:
-                names.append(factor)
-        if len(names) > 1:
+                unit = np.zeros(len(params), dtype=float)
+                unit[_resolve_name(factor, params, shown)] = 1.0
+                linear.append((unit, 0.0))
+        if len(linear) > 1:
             raise MethodIncompatibility(
-                f"{term!r} in {expression!r} multiplies coefficients together; "
+                f"{term!r} in {shown!r} multiplies coefficients together; "
                 "test and lincom take linear combinations only (use nlcom-style "
-                "delta-method tools for nonlinear functions)."
+                "delta-method tools for nonlinear functions: sp.nlcom)."
             )
-        if names:
-            c[_resolve_name(names[0], params, expression)] += coef
+        if linear:
+            c += coef * linear[0][0]
+            constant += coef * linear[0][1]
+            any_names = True
         else:
             constant += coef
+    return c, constant, any_names
+
+
+#: the repr of a numpy scalar, ``np.float64(30.0)`` (numpy >= 2), which an
+#: f-string with ``!r`` or ``str(list_of_scalars)`` writes into an expression
+_NUMPY_SCALAR = re.compile(
+    r"(?<![\w.])(?:np|numpy)\.(?:float|int|uint)\d*\(\s*"
+    r"([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*\)"
+)
+
+
+def _parse_linear(expression: str, params: pd.Series) -> Tuple[np.ndarray, float]:
+    """Parse a linear expression into ``(coefficient vector, constant)``.
+
+    Parentheses group as in arithmetic, ``2*(a + b) - c`` or
+    ``(a - b)/2``: each innermost group is reduced to a linear form and
+    replaced by a placeholder until none is left (a loop, so the depth of
+    nesting is not limited by the interpreter's recursion limit). A group
+    may be multiplied or divided by numbers only; a product of two groups
+    that hold coefficients, a division by one, or a function call
+    (``exp(a)``) is not linear and is refused with a pointer to
+    ``sp.nlcom``. A numpy scalar written as its repr
+    (``np.float64(30.0)``) is read as the number it holds.
+    """
+    expression = _NUMPY_SCALAR.sub(
+        lambda m: f"({m.group(1)})" if m.group(1)[0] in "+-" else m.group(1),
+        expression,
+    )
+    if "(" not in expression and ")" not in expression:
+        c, constant, _ = _parse_linear_flat(expression, params, {}, expression)
+        return c, constant
+
+    shown = expression
+    for token, real in zip(params.index, params.attrs.get("display", params.index)):
+        shown = shown.replace(str(token), str(real))
+    forms: Dict[str, _Form] = {}
+
+    def keep(form: _Form) -> str:
+        key = f"spform{len(forms)}zz"
+        forms[key] = form
+        return f" {key} "
+
+    def coefficient(name: str) -> str:
+        unit = np.zeros(len(params), dtype=float)
+        unit[_resolve_name(name.strip(), params, shown)] = 1.0
+        return keep((unit, 0.0, True))
+
+    # ``_b[name]`` may hold parentheses of its own; ``(Intercept)`` is a
+    # spelling of the constant, not a group
+    from .nlcom import _swap_b_references
+
+    text = _swap_b_references(expression, coefficient)
+    text = text.replace("(Intercept)", " _cons ")
+    while True:
+        group = _INNER_GROUP.search(text)
+        if group is None:
+            break
+        before = text[: group.start()].rstrip()
+        after = text[group.end() :].lstrip()
+        if before and (before[-1].isalnum() or before[-1] in "_]."):
+            called = re.search(r"[\w.\]\[]+$", before)
+            raise MethodIncompatibility(
+                f"lincom / test: {shown!r} applies "
+                f"{called.group(0) if called else before[-1]!r} to a "
+                "parenthesised expression. Linear combinations take "
+                "+ - , multiplication and division by numbers, and "
+                "parentheses; a function of coefficients is not linear.",
+                recovery_hint="Use sp.nlcom(result, expression) for a "
+                "nonlinear function (delta method), or write the product "
+                "with '*'.",
+            )
+        if after and (after[0].isalnum() or after[0] in "_(."):
+            raise MethodIncompatibility(
+                f"Cannot parse {shown!r}: an operator is missing after a "
+                "closing parenthesis.",
+                recovery_hint="Write the product with '*', e.g. 2*(a + b).",
+            )
+        if not group.group(1).strip():
+            raise MethodIncompatibility(f"Cannot parse {shown!r}: empty parentheses.")
+        inner = _parse_linear_flat(group.group(1), params, forms, shown)
+        text = text[: group.start()] + keep(inner) + text[group.end() :]
+    if "(" in text or ")" in text:
+        raise MethodIncompatibility(
+            f"Cannot parse {shown!r}: the parentheses do not balance."
+        )
+    c, constant, _ = _parse_linear_flat(text, params, forms, shown)
     return c, constant
 
 
@@ -494,9 +717,12 @@ def _shield_names(text: str, params: pd.Series) -> Tuple[str, pd.Series]:
     """
     names = [str(n) for n in params.index]
     tokens = list(names)
+    retired: Dict[str, List[str]] = {}
+    for old, new in (params.attrs.get("term_aliases") or {}).items():
+        retired.setdefault(str(new), []).append(str(old))
     order = sorted(
-        (i for i, n in enumerate(names) if not _SIMPLE_NAME.match(n)),
-        key=lambda i: -len(names[i]),
+        (i for i, n in enumerate(names) if not _SIMPLE_NAME.match(n) or n in retired),
+        key=lambda i: -max(len(s) for s in [names[i], *retired.get(names[i], [])]),
     )
     for i in order:
         # ``I(x**2)`` names the coefficient the design calls ``I(x ** 2)``:
@@ -517,6 +743,29 @@ def _shield_names(text: str, params: pd.Series) -> Tuple[str, pd.Series]:
             text, hits = re.subn(pattern, token, text)
             if hits:
                 tokens[i] = token
+        for spelling in retired.get(names[i], []):
+            pieces = re.findall(r"\w+|[^\w\s]", spelling)
+            pattern = r"\s*".join(re.escape(piece) for piece in pieces)
+            if not pieces or pieces[0][0].isalnum() or pieces[0][0] == "_":
+                pattern = r"(?<![\w.])" + pattern
+            if pieces and (pieces[-1][-1].isalnum() or pieces[-1][-1] == "_"):
+                pattern += r"(?!\w)"
+            text, hits = re.subn(pattern, token, text)
+            if hits:
+                tokens[i] = token
+                from ..core._term_names import renamed_message
+
+                versions = params.attrs.get("term_renamed_in") or {}
+                warnings.warn(
+                    renamed_message(
+                        params.attrs.get("term_owner"),
+                        spelling,
+                        names[i],
+                        versions.get(spelling),
+                    ),
+                    DeprecationWarning,
+                    stacklevel=4,
+                )
     shielded = pd.Series(np.asarray(params, dtype=float), index=tokens)
     shielded.attrs["display"] = names
     if params.attrs.get("omitted"):
@@ -527,6 +776,7 @@ def _shield_names(text: str, params: pd.Series) -> Tuple[str, pd.Series]:
 def _parse_hypothesis(
     hypothesis: Any,
     params: pd.Series,
+    skipped: Optional[List[str]] = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Parse a hypothesis string into the restriction matrix R and vector r.
@@ -545,7 +795,19 @@ def _parse_hypothesis(
                 "test() takes a hypothesis string or a list of them, e.g. "
                 "['x1 = 0', 'x2 = x3']."
             )
-        stacked = [_parse_hypothesis(h, params) for h in hypothesis]
+        stacked = []
+        for h in hypothesis:
+            try:
+                stacked.append(_parse_hypothesis(h, params, skipped))
+            except _OmittedTerm:
+                if skipped is None:
+                    raise
+                if h not in skipped:
+                    skipped.append(h)
+        if not stacked:
+            raise MethodIncompatibility(
+                f"Every restriction in {hypothesis!r} involves an omitted term."
+            )
         return (
             np.vstack([rows for rows, _ in stacked]),
             np.concatenate([values for _, values in stacked]),
@@ -576,7 +838,13 @@ def _parse_hypothesis(
     values: List[float] = []
     for group in groups:
         if "=" in group:
-            g_rows, g_values = _parse_equality_chain(group, params)
+            try:
+                g_rows, g_values = _parse_equality_chain(group, params)
+            except _OmittedTerm:
+                if skipped is None:
+                    raise
+                skipped.append(group.strip())
+                continue
         else:
             # Stata's `test x1 x2`: every listed coefficient equals zero.
             g_rows, g_values = [], []
@@ -585,7 +853,13 @@ def _parse_hypothesis(
                 shown = params.attrs.get("display", list(params.index))
                 several = _factor_matches(name, [str(n) for n in shown])
                 if len(several) < 2 or name in params.index:
-                    several = [_resolve_name(name, params, hypothesis)]
+                    try:
+                        several = [_resolve_name(name, params, hypothesis)]
+                    except _OmittedTerm:
+                        if skipped is None:
+                            raise
+                        skipped.append(name)
+                        continue
                 for position in several:
                     row = np.zeros(len(params), dtype=float)
                     row[position] = 1.0
@@ -594,6 +868,11 @@ def _parse_hypothesis(
         rows.extend(g_rows)
         values.extend(g_values)
     if not rows:
+        if skipped:
+            raise _OmittedTerm(
+                f"Every restriction in {hypothesis!r} involves an omitted "
+                f"term ({', '.join(skipped)}); nothing is left to test."
+            )
         raise MethodIncompatibility(f"Cannot parse hypothesis {hypothesis!r}.")
     return np.vstack(rows), np.asarray(values, dtype=float)
 
